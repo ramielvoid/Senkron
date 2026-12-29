@@ -45,9 +45,48 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
              isOptionalString(data, 'photoUrl', 1000) &&
+             (!('friendCode' in data) || isValidRoomCode(data.friendCode)) &&
              (!('roomsJoinedCount' in data) || (data.roomsJoinedCount is int && data.roomsJoinedCount >= 0 && data.roomsJoinedCount <= 100000)) &&
              isValidTimestampBound(data.createdAt) &&
              isValidTimestampBound(data.updatedAt);
+    }
+
+    function isValidFriendCodeLookup(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             isOptionalString(data, 'photoUrl', 1000) &&
+             isValidTimestampBound(data.createdAt);
+    }
+
+    function isValidFriendship(data) {
+      return data.memberUids is list && data.memberUids.size() == 2 &&
+             data.memberUids[0] is string && data.memberUids[1] is string &&
+             data.memberUids[0] != data.memberUids[1] &&
+             data.requesterId is string && data.requesterId.size() >= 1 && data.requesterId.size() <= 128 &&
+             data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 60 &&
+             isOptionalString(data, 'requesterPhotoUrl', 1000) &&
+             data.recipientId is string && data.recipientId.size() >= 1 && data.recipientId.size() <= 128 &&
+             data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 60 &&
+             isOptionalString(data, 'recipientPhotoUrl', 1000) &&
+             data.requesterId != data.recipientId &&
+             data.requesterId in data.memberUids &&
+             data.recipientId in data.memberUids &&
+             (data.status == 'PENDING' || data.status == 'ACCEPTED') &&
+             isValidTimestampBound(data.createdAt) &&
+             isValidTimestampBound(data.updatedAt);
+    }
+
+    function isValidRoomInvite(data) {
+      return data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+             isOptionalString(data, 'senderPhotoUrl', 1000) &&
+             data.recipientId is string && data.recipientId.size() >= 1 && data.recipientId.size() <= 128 &&
+             data.senderId != data.recipientId &&
+             data.roomId is string && isValidId(data.roomId) &&
+             data.roomTitle is string && data.roomTitle.size() >= 2 && data.roomTitle.size() <= 80 &&
+             isValidRoomCode(data.roomCode) &&
+             (data.status == 'PENDING' || data.status == 'DISMISSED') &&
+             isValidTimestampBound(data.createdAt);
     }
 
     function isValidRoom(data) {
@@ -131,7 +170,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'photoUrl', 'roomsJoinedCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'photoUrl', 'friendCode', 'roomsJoinedCount', 'createdAt', 'updatedAt']) &&
                        isValidUserProfile(incoming());
 
       allow update: if isSignedIn() &&
@@ -140,9 +179,114 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'roomsJoinedCount', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'friendCode', 'roomsJoinedCount', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- 1B. FRIEND CODE POINT LOOKUPS (get only, zero list scraping) ---
+    match /friend_codes/{friendCode} {
+      allow get: if isSignedIn() && isValidRoomCode(friendCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidRoomCode(friendCode) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'photoUrl', 'createdAt']) &&
+                       isValidFriendCodeLookup(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidRoomCode(friendCode) &&
+                       isValidFriendCodeLookup(incoming()) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl']);
+
+      allow delete: if isSignedIn() &&
+                       isValidRoomCode(friendCode) &&
+                       existing().userId == request.auth.uid;
+    }
+
+    // --- 1C. FRIENDSHIPS (Requests & Accepted Pairs) ---
+    match /friendships/{friendshipId} {
+      allow get: if isSignedIn() &&
+                    isValidId(friendshipId) &&
+                    request.auth.uid in existing().memberUids;
+
+      allow list: if isSignedIn() &&
+                     request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(friendshipId) &&
+                       incoming().requesterId == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().keys().hasAll([
+                         'memberUids', 'requesterId', 'requesterName',
+                         'recipientId', 'recipientName', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'memberUids', 'requesterId', 'requesterName', 'requesterPhotoUrl',
+                         'recipientId', 'recipientName', 'recipientPhotoUrl', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidFriendship(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(friendshipId) &&
+                       isValidFriendship(incoming()) &&
+                       existing().status == 'PENDING' &&
+                       incoming().status == 'ACCEPTED' &&
+                       existing().recipientId == request.auth.uid &&
+                       incoming().requesterId == existing().requesterId &&
+                       incoming().recipientId == existing().recipientId &&
+                       incoming().memberUids == existing().memberUids &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(friendshipId) &&
+                       request.auth.uid in existing().memberUids;
+    }
+
+    // --- 1D. ROOM INVITES (Direct friend-to-friend room invitations) ---
+    match /room_invites/{inviteId} {
+      allow get: if isSignedIn() &&
+                    isValidId(inviteId) &&
+                    (existing().recipientId == request.auth.uid || existing().senderId == request.auth.uid);
+
+      allow list: if isSignedIn() &&
+                     (resource.data.recipientId == request.auth.uid || resource.data.senderId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(inviteId) &&
+                       incoming().senderId == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().keys().hasAll([
+                         'senderId', 'senderName', 'recipientId',
+                         'roomId', 'roomTitle', 'roomCode', 'status', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'senderId', 'senderName', 'senderPhotoUrl', 'recipientId',
+                         'roomId', 'roomTitle', 'roomCode', 'status', 'createdAt'
+                       ]) &&
+                       isValidRoomInvite(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(inviteId) &&
+                       isValidRoomInvite(incoming()) &&
+                       existing().recipientId == request.auth.uid &&
+                       incoming().senderId == existing().senderId &&
+                       incoming().recipientId == existing().recipientId &&
+                       incoming().roomId == existing().roomId &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().status == 'DISMISSED' &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(inviteId) &&
+                       (existing().recipientId == request.auth.uid || existing().senderId == request.auth.uid);
     }
 
     // --- 2. ROOM CODE POINT LOOKUPS (get only, zero list scraping) ---

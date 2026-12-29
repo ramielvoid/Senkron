@@ -87,21 +87,33 @@ class SenkronRepository(
             val safePhoto = photoUrl?.trim()?.takeIf { it.isNotBlank() }?.take(1000)
 
             if (!snap.exists()) {
+                val friendCode = generateRoomCode()
                 val payload = mapOf(
                     "userId" to uid,
                     "displayName" to safeName,
                     "photoUrl" to safePhoto,
+                    "friendCode" to friendCode,
                     "roomsJoinedCount" to 0L,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
-                ref.set(payload).await()
+                val friendCodePayload = mapOf(
+                    "userId" to uid,
+                    "displayName" to safeName,
+                    "photoUrl" to safePhoto,
+                    "createdAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                val batch = db.batch()
+                batch.set(ref, payload)
+                batch.set(db.collection("friend_codes").document(friendCode), friendCodePayload)
+                batch.commit().await()
                 Result.success(
                     UserProfile(
                         id = uid,
                         userId = uid,
                         displayName = safeName,
                         photoUrl = safePhoto,
+                        friendCode = friendCode,
                         roomsJoinedCount = 0L
                     )
                 )
@@ -110,7 +122,31 @@ class SenkronRepository(
                     UserProfile::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 ) ?: UserProfile(id = uid, userId = uid, displayName = safeName, photoUrl = safePhoto)
-                Result.success(existing)
+                if (existing.friendCode.isNullOrBlank()) {
+                    // Backfill friendCode for pre-existing users
+                    val friendCode = generateRoomCode()
+                    val resolvedName = existing.displayName.ifBlank { safeName }
+                    val resolvedPhoto = existing.photoUrl ?: safePhoto
+                    val friendCodePayload = mapOf(
+                        "userId" to uid,
+                        "displayName" to resolvedName,
+                        "photoUrl" to resolvedPhoto,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }
+                    val batch = db.batch()
+                    batch.update(
+                        ref,
+                        mapOf(
+                            "friendCode" to friendCode,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    batch.set(db.collection("friend_codes").document(friendCode), friendCodePayload)
+                    batch.commit().await()
+                    Result.success(existing.copy(friendCode = friendCode))
+                } else {
+                    Result.success(existing)
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -120,7 +156,7 @@ class SenkronRepository(
         }
     }
 
-    suspend fun updateDisplayName(newName: String): Result<Unit> {
+    suspend fun updateDisplayName(newName: String, currentFriendCode: String? = null): Result<Unit> {
         var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
         return try {
             val uid = requireUserId()
@@ -134,6 +170,14 @@ class SenkronRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            val code = currentFriendCode?.takeIf { it.length == 6 }
+            if (code != null) {
+                runCatching {
+                    db.collection("friend_codes").document(code).update(
+                        mapOf("displayName" to cleaned)
+                    ).await()
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -812,6 +856,190 @@ class SenkronRepository(
             db.collection("rooms").document(roomId)
                 .collection("queue").document(itemId)
                 .delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- FRIENDS & ROOM INVITES ---
+
+    private fun friendshipDocId(uidA: String, uidB: String): String {
+        return if (uidA < uidB) "${uidA}_$uidB" else "${uidB}_$uidA"
+    }
+
+    fun observeFriendships(userId: String): Flow<List<Friendship>> = flow {
+        require(userId.isNotBlank()) { "userId must not be blank" }
+        emitAll(
+            db.collection("friendships")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        Friendship::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+                }
+                .logFirestoreErrors(userId, OperationType.LIST, "friendships")
+        )
+    }
+
+    fun observeIncomingRoomInvites(userId: String): Flow<List<RoomInvite>> = flow {
+        require(userId.isNotBlank()) { "userId must not be blank" }
+        emitAll(
+            db.collection("room_invites")
+                .whereEqualTo("recipientId", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        RoomInvite::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                        .filter { it.statusEnum == RoomInviteStatus.PENDING }
+                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                }
+                .logFirestoreErrors(userId, OperationType.LIST, "room_invites")
+        )
+    }
+
+    suspend fun sendFriendRequestByCode(
+        rawCode: String,
+        myDisplayName: String,
+        myPhotoUrl: String?
+    ): Result<String> {
+        val code = rawCode.trim().uppercase().filter { it.isLetterOrDigit() }
+        if (code.length != 6) {
+            return Result.failure(IllegalArgumentException("Arkadaş kodu 6 karakter olmalıdır."))
+        }
+        var path = "friend_codes/$code"
+        return try {
+            val uid = requireUserId()
+            val lookupSnap = db.collection("friend_codes").document(code).get().await()
+            if (!lookupSnap.exists()) {
+                return Result.failure(IllegalArgumentException("'$code' koduna sahip bir kullanıcı bulunamadı."))
+            }
+            val targetUid = lookupSnap.getString("userId")?.takeIf { it.isNotBlank() }
+                ?: return Result.failure(IllegalArgumentException("Kullanıcı kaydı geçersiz."))
+            if (targetUid == uid) {
+                return Result.failure(IllegalArgumentException("Kendi arkadaş kodunu ekleyemezsin."))
+            }
+            val targetName = lookupSnap.getString("displayName")?.ifBlank { "İzleyici" }?.take(60) ?: "İzleyici"
+            val targetPhoto = lookupSnap.getString("photoUrl")?.takeIf { it.isNotBlank() }?.take(1000)
+
+            val pairId = friendshipDocId(uid, targetUid)
+            val pairRef = db.collection("friendships").document(pairId)
+            path = pairRef.path
+            val existingSnap = runCatching { pairRef.get().await() }.getOrNull()
+            if (existingSnap != null && existingSnap.exists()) {
+                val status = existingSnap.getString("status")
+                return if (status == FriendshipStatus.ACCEPTED.name) {
+                    Result.failure(IllegalStateException("$targetName zaten arkadaş listenizde."))
+                } else {
+                    Result.failure(IllegalStateException("Zaten bekleyen bir arkadaşlık isteği var."))
+                }
+            }
+
+            val cleanMyName = myDisplayName.trim().ifBlank { "İzleyici" }.take(60)
+            val cleanMyPhoto = myPhotoUrl?.trim()?.takeIf { it.isNotBlank() }?.take(1000)
+            val members = if (uid < targetUid) listOf(uid, targetUid) else listOf(targetUid, uid)
+
+            val payload = mapOf(
+                "memberUids" to members,
+                "requesterId" to uid,
+                "requesterName" to cleanMyName,
+                "requesterPhotoUrl" to cleanMyPhoto,
+                "recipientId" to targetUid,
+                "recipientName" to targetName,
+                "recipientPhotoUrl" to targetPhoto,
+                "status" to FriendshipStatus.PENDING.name,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+
+            pairRef.set(payload).await()
+            Result.success(targetName)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acceptFriendRequest(friendshipId: String): Result<Unit> {
+        val path = "friendships/$friendshipId"
+        return try {
+            requireUserId()
+            db.collection("friendships").document(friendshipId).update(
+                mapOf(
+                    "status" to FriendshipStatus.ACCEPTED.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeFriendship(friendshipId: String): Result<Unit> {
+        val path = "friendships/$friendshipId"
+        return try {
+            requireUserId()
+            db.collection("friendships").document(friendshipId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendRoomInvite(
+        room: Room,
+        recipientId: String,
+        senderName: String,
+        senderPhotoUrl: String?
+    ): Result<Unit> {
+        val path = "room_invites"
+        return try {
+            val uid = requireUserId()
+            require(recipientId.isNotBlank() && recipientId != uid) { "Geçersiz alıcı." }
+            val cleanSender = senderName.trim().ifBlank { "İzleyici" }.take(60)
+            val cleanPhoto = senderPhotoUrl?.trim()?.takeIf { it.isNotBlank() }?.take(1000)
+            val payload = mapOf(
+                "senderId" to uid,
+                "senderName" to cleanSender,
+                "senderPhotoUrl" to cleanPhoto,
+                "recipientId" to recipientId,
+                "roomId" to room.id,
+                "roomTitle" to room.title.take(80),
+                "roomCode" to room.roomCode,
+                "status" to RoomInviteStatus.PENDING.name,
+                "createdAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            db.collection("room_invites").document().set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun dismissRoomInvite(inviteId: String): Result<Unit> {
+        val path = "room_invites/$inviteId"
+        return try {
+            requireUserId()
+            db.collection("room_invites").document(inviteId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

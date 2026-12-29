@@ -19,9 +19,8 @@ import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Group
-import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
@@ -54,10 +53,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.ControlMode
+import com.example.data.Friendship
 import com.example.data.MediaUrlParser
 import com.example.data.Room
-import com.example.data.VideoSourceType
 import com.example.ui.components.SourceTypeBadge
+import com.example.ui.components.UserAvatar
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.ObsidianCard
@@ -95,13 +95,13 @@ fun AddVideoSheet(
                 .padding(bottom = 28.dp)
         ) {
             Text(
-                text = "Video Ekle veya Değiştir",
+                text = "Link Ekle",
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "YouTube linki ya da direkt MP4 / HLS (.m3u8) bağlantısı yapıştır.",
+                text = "İzlemek istediğin video bağlantısını yapıştır.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -111,8 +111,8 @@ fun AddVideoSheet(
             OutlinedTextField(
                 value = url,
                 onValueChange = { url = it },
-                label = { Text("Video bağlantısı") },
-                placeholder = { Text("https://youtube.com/watch?v=... veya .mp4") },
+                label = { Text("Link") },
+                placeholder = { Text("https://...") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
@@ -126,7 +126,7 @@ fun AddVideoSheet(
                 value = title,
                 onValueChange = { if (it.length <= 160) title = it },
                 label = { Text("Başlık (isteğe bağlı)") },
-                placeholder = { Text("Videoya özel bir isim ver") },
+                placeholder = { Text("İsteğe bağlı isim") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
@@ -149,7 +149,7 @@ fun AddVideoSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -205,72 +205,10 @@ fun AddVideoSheet(
             if (!canPlayImmediately) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Not: Bu odada hemen oynatma yetkisi sadece kurucuya ait. Videoyu sıraya ekleyebilirsin.",
+                    text = "Not: Bu odada hemen oynatma yetkisi sadece kurucuya ait. Bağlantıyı sıraya ekleyebilirsin.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-            HorizontalDivider(color = BorderSubtle)
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Text(
-                text = "Hızlı Test Videoları",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MediaUrlParser.quickSamples.forEach { sample ->
-                    Surface(
-                        color = ObsidianElevated,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, BorderSubtle),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                url = sample.url
-                                title = sample.title
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (sample.sourceType == VideoSourceType.YOUTUBE) {
-                                    Icons.Rounded.PlayCircle
-                                } else {
-                                    Icons.Rounded.Movie
-                                },
-                                contentDescription = null,
-                                tint = if (sample.sourceType == VideoSourceType.YOUTUBE) CoralPrimary else TealSync,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = sample.title,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = sample.badge,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = "Seç",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = TealSync
-                            )
-                        }
-                    }
-                }
             }
         }
     }
@@ -466,6 +404,120 @@ fun RoomSettingsSheet(
                         color = MaterialTheme.colorScheme.error,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InviteFriendsSheet(
+    currentUserId: String,
+    friends: List<Friendship>,
+    roomMemberUids: List<String>,
+    onDismiss: () -> Unit,
+    onInviteFriend: (Friendship) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ObsidianCard,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.action_invite_friend),
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Arkadaşlarını bu izleme odasına anında davet et.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+
+            if (friends.isEmpty()) {
+                Surface(
+                    color = ObsidianElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Henüz arkadaş listen boş. Lobi ekranındaki Arkadaşlar sekmesinden arkadaş ekleyebilirsin.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    friends.forEach { friendship ->
+                        val friendUid = friendship.otherUid(currentUserId)
+                        val friendName = friendship.otherName(currentUserId)
+                        val friendPhoto = friendship.otherPhotoUrl(currentUserId)
+                        val alreadyInRoom = friendUid in roomMemberUids
+                        Surface(
+                            color = ObsidianElevated,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                UserAvatar(
+                                    displayName = friendName,
+                                    photoUrl = friendPhoto,
+                                    size = 40.dp
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = friendName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (alreadyInRoom) {
+                                    Text(
+                                        text = "Odada",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TealSync
+                                    )
+                                } else {
+                                    Button(
+                                        onClick = { onInviteFriend(friendship) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
+                                        modifier = Modifier.testTag("invite_friend_$friendUid")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Mail,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text("Davet Et", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

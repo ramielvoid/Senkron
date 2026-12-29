@@ -95,13 +95,23 @@ private class SenkronYTBridge(
     }
 }
 
-private fun buildYouTubeEmbedHtml(videoId: String): String {
+private fun buildYouTubeEmbedHtml(
+    videoId: String,
+    originHost: String,
+    useNoCookie: Boolean
+): String {
     val safeId = videoId.replace(Regex("[^a-zA-Z0-9_-]"), "")
+    val safeOrigin = "https://$originHost"
+    val embedHost = if (useNoCookie) "https://www.youtube-nocookie.com" else "https://www.youtube.com"
+    val iframeSrc =
+        "$embedHost/embed/$safeId?enablejsapi=1&playsinline=1&controls=0&rel=0&modestbranding=1&disablekb=1&iv_load_policy=3&origin=$safeOrigin&widget_referrer=$safeOrigin"
     return """
         <!DOCTYPE html>
         <html>
         <head>
+            <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+            <meta name="referrer" content="strict-origin-when-cross-origin">
             <style>
                 html, body {
                     margin: 0;
@@ -117,28 +127,29 @@ private fun buildYouTubeEmbedHtml(videoId: String): String {
                     left: 0;
                     width: 100%;
                     height: 100%;
+                    border: 0;
                 }
             </style>
         </head>
         <body>
-            <div id="player"></div>
+            <iframe
+                id="player"
+                src="$iframeSrc"
+                referrerpolicy="strict-origin-when-cross-origin"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                allowfullscreen
+                frameborder="0">
+            </iframe>
             <script src="https://www.youtube.com/iframe_api"></script>
             <script>
                 var player;
                 var isReady = false;
                 var pendingAction = null;
-                function onYouTubeIframeAPIReady() {
+                var progressTimer = null;
+
+                function attachPlayer() {
+                    if (player || typeof YT === 'undefined' || !YT.Player) return;
                     player = new YT.Player('player', {
-                        videoId: '$safeId',
-                        playerVars: {
-                            'playsinline': 1,
-                            'controls': 0,
-                            'rel': 0,
-                            'modestbranding': 1,
-                            'disablekb': 1,
-                            'iv_load_policy': 3,
-                            'origin': 'https://www.youtube.com'
-                        },
                         events: {
                             'onReady': function() {
                                 isReady = true;
@@ -148,7 +159,8 @@ private fun buildYouTubeEmbedHtml(videoId: String): String {
                                     pendingAction = null;
                                     syncState(a.playing, a.posSec, a.rate);
                                 }
-                                setInterval(function() {
+                                if (progressTimer) clearInterval(progressTimer);
+                                progressTimer = setInterval(function() {
                                     if (player && isReady && typeof player.getCurrentTime === 'function') {
                                         var pos = player.getCurrentTime() || 0;
                                         var dur = player.getDuration() || 0;
@@ -157,11 +169,16 @@ private fun buildYouTubeEmbedHtml(videoId: String): String {
                                 }, 500);
                             },
                             'onError': function(e) {
-                                if (window.SenkronYT) window.SenkronYT.onPlayerError(e.data || -1);
+                                if (window.SenkronYT) window.SenkronYT.onPlayerError(e && e.data ? e.data : -1);
                             }
                         }
                     });
                 }
+
+                function onYouTubeIframeAPIReady() {
+                    attachPlayer();
+                }
+
                 function syncState(playing, posSec, rate) {
                     if (!isReady || !player) {
                         pendingAction = { playing: playing, posSec: posSec, rate: rate };
@@ -182,19 +199,7 @@ private fun buildYouTubeEmbedHtml(videoId: String): String {
                         }
                     } catch (err) {}
                 }
-                function loadNewVideo(vid, posSec, playing) {
-                    if (!isReady || !player) {
-                        pendingAction = { playing: playing, posSec: posSec, rate: 1.0 };
-                        return;
-                    }
-                    try {
-                        if (playing) {
-                            player.loadVideoById(vid, posSec);
-                        } else {
-                            player.cueVideoById(vid, posSec);
-                        }
-                    } catch (err) {}
-                }
+
                 function forceSeek(posSec) {
                     if (isReady && player) {
                         try { player.seekTo(posSec, true); } catch (err) {}
@@ -204,6 +209,14 @@ private fun buildYouTubeEmbedHtml(videoId: String): String {
         </body>
         </html>
     """.trimIndent()
+}
+
+private fun cleanWebViewUserAgent(rawUa: String?): String {
+    val fallback =
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    if (rawUa.isNullOrBlank()) return fallback
+    // Strip the WebView '; wv' marker so YouTube embeds use the standard mobile browser flow
+    return rawUa.replace("; wv)", ")").replace("; wv;", ";").replace("Version/4.0 ", "")
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -220,16 +233,23 @@ fun YouTubeSyncPlayer(
 ) {
     val context = LocalContext.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val appHost = remember(context) { context.packageName.ifBlank { "com.aistudio.senkronwatch.krmvqt" } }
+    val baseUrl = remember(appHost) { "https://$appHost/" }
+
     val videoId = room.youtubeId?.takeIf { MediaUrlParser.isSafeYouTubeId(it) }
         ?: MediaUrlParser.extractYouTubeId(room.mediaUrl)
 
     var isReady by remember(videoId) { mutableStateOf(false) }
     var ytErrorCode by remember(videoId) { mutableIntStateOf(0) }
+    var useNoCookie by remember(videoId) { mutableStateOf(false) }
+    var autoTriedFallback by remember(videoId) { mutableStateOf(false) }
+    var reloadKey by remember(videoId) { mutableIntStateOf(0) }
     var localPosMs by remember { mutableLongStateOf(0L) }
     var localDurMs by remember { mutableLongStateOf(0L) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     val safeVideoId = videoId ?: ""
+    val loadTag = "$safeVideoId|$useNoCookie|$reloadKey"
 
     if (safeVideoId.isEmpty()) {
         Box(
@@ -240,7 +260,7 @@ fun YouTubeSyncPlayer(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "Geçerli bir YouTube video kimliği bulunamadı.",
+                text = "Geçerli bir video bağlantısı bulunamadı.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White
             )
@@ -288,8 +308,9 @@ fun YouTubeSyncPlayer(
                             mediaPlaybackRequiresUserGesture = false
                             allowFileAccess = false
                             allowContentAccess = false
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             cacheMode = WebSettings.LOAD_DEFAULT
-                            userAgentString = settings.userAgentString
+                            userAgentString = cleanWebViewUserAgent(userAgentString)
                         }
                         webChromeClient = WebChromeClient()
                         webViewClient = object : WebViewClient() {
@@ -301,43 +322,59 @@ fun YouTubeSyncPlayer(
                                 val allowed = host.endsWith("youtube.com") ||
                                     host.endsWith("youtube-nocookie.com") ||
                                     host.endsWith("googlevideo.com") ||
-                                    host.endsWith("ytimg.com")
+                                    host.endsWith("ytimg.com") ||
+                                    host.endsWith("ggpht.com") ||
+                                    host.endsWith("gstatic.com") ||
+                                    host == appHost.lowercase()
                                 return !allowed
                             }
                         }
                         addJavascriptInterface(
                             SenkronYTBridge(
                                 mainHandler = mainHandler,
-                                onReady = { isReady = true },
+                                onReady = {
+                                    isReady = true
+                                    ytErrorCode = 0
+                                },
                                 onProgress = { pos, dur ->
                                     localPosMs = pos
                                     if (dur > 0L) localDurMs = dur
                                     onProgress(pos, dur)
                                 },
-                                onError = { code -> ytErrorCode = code }
+                                onError = { code ->
+                                    if (!autoTriedFallback && (code == 152 || code == 153 || code == 150 || code == 101)) {
+                                        // Automatically retry once with privacy-enhanced embed host
+                                        autoTriedFallback = true
+                                        isReady = false
+                                        ytErrorCode = 0
+                                        useNoCookie = !useNoCookie
+                                    } else {
+                                        ytErrorCode = code
+                                    }
+                                }
                             ),
                             "SenkronYT"
                         )
                         loadDataWithBaseURL(
-                            "https://www.youtube.com",
-                            buildYouTubeEmbedHtml(safeVideoId),
+                            baseUrl,
+                            buildYouTubeEmbedHtml(safeVideoId, appHost, useNoCookie),
                             "text/html",
                             "utf-8",
                             null
                         )
-                        tag = safeVideoId
+                        tag = loadTag
                         webViewRef = this
                     }
                 },
                 update = { wv ->
                     val currentTag = wv.tag as? String
-                    if (currentTag != safeVideoId) {
-                        wv.tag = safeVideoId
+                    if (currentTag != loadTag) {
+                        wv.tag = loadTag
                         isReady = false
                         ytErrorCode = 0
                         wv.loadDataWithBaseURL(
-                            "https://www.youtube.com",
-                            buildYouTubeEmbedHtml(safeVideoId),
+                            baseUrl,
+                            buildYouTubeEmbedHtml(safeVideoId, appHost, useNoCookie),
                             "text/html",
                             "utf-8",
                             null
@@ -367,9 +404,9 @@ fun YouTubeSyncPlayer(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         val message = when (ytErrorCode) {
-                            101, 150 -> "Bu video sahibi tarafından uygulama içinde gömülü oynatmaya kapatılmış."
-                            100 -> "Bu YouTube videosu bulunamadı veya silinmiş."
-                            else -> "YouTube oynatıcı yüklenirken bir hata oluştu ($ytErrorCode)."
+                            101, 150, 152, 153 -> "Bu video uygulama içinde gömülü oynatmaya izin vermiyor (kod: $ytErrorCode)."
+                            100 -> "Bu video bulunamadı veya silinmiş."
+                            else -> "Oynatıcı yüklenirken bir hata oluştu ($ytErrorCode)."
                         }
                         Text(
                             text = message,
@@ -378,24 +415,49 @@ fun YouTubeSyncPlayer(
                             textAlign = TextAlign.Center
                         )
                         Spacer(modifier = Modifier.size(12.dp))
-                        Button(
-                            onClick = {
-                                val intent = Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("https://www.youtube.com/watch?v=$safeVideoId")
-                                )
-                                runCatching { context.startActivity(intent) }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
-                            modifier = Modifier.testTag("open_in_youtube_button")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = stringResource(R.string.action_open_youtube))
+                            Button(
+                                onClick = {
+                                    ytErrorCode = 0
+                                    isReady = false
+                                    useNoCookie = !useNoCookie
+                                    reloadKey += 1
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = TealSync),
+                                modifier = Modifier.testTag("retry_yt_embed_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sync,
+                                    contentDescription = null,
+                                    tint = ObsidianBg,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(text = "Tekrar Dene", color = ObsidianBg)
+                            }
+
+                            Button(
+                                onClick = {
+                                    val intent = Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse("https://www.youtube.com/watch?v=$safeVideoId")
+                                    )
+                                    runCatching { context.startActivity(intent) }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
+                                modifier = Modifier.testTag("open_in_youtube_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(text = stringResource(R.string.action_open_youtube))
+                            }
                         }
                     }
                 }

@@ -8,6 +8,7 @@
         "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
         "displayName": { "type": "string", "description": "Display name shown in rooms and chat." },
         "photoUrl": { "type": "string", "description": "Optional avatar photo URL." },
+        "friendCode": { "type": "string", "description": "6-character uppercase unique friend code." },
         "roomsJoinedCount": { "type": "integer", "description": "Counter of rooms joined by the user." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on edit via FieldValue.serverTimestamp()." }
@@ -115,6 +116,53 @@
         "lastSeenAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on presence heartbeat." }
       },
       "required": ["roomId", "userId", "displayName", "role", "visibility", "memberUids", "joinedAt", "lastSeenAt"]
+    },
+    "FriendCodeLookup": {
+      "title": "FriendCodeLookup",
+      "description": "Point-lookup document mapping a 6-character friend code to public user identity without exposing private user lists.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "displayName": { "type": "string", "description": "Public display name." },
+        "photoUrl": { "type": "string", "description": "Optional avatar URL." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." }
+      },
+      "required": ["userId", "displayName", "createdAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Friend request or accepted friendship between two users.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array", "description": "Exact pair of two distinct member UIDs." },
+        "requesterId": { "type": "string", "description": "UID of the user who sent the friend request." },
+        "requesterName": { "type": "string", "description": "Display name of the requester." },
+        "requesterPhotoUrl": { "type": "string", "description": "Optional avatar URL of the requester." },
+        "recipientId": { "type": "string", "description": "UID of the user who received the friend request." },
+        "recipientName": { "type": "string", "description": "Display name of the recipient." },
+        "recipientPhotoUrl": { "type": "string", "description": "Optional avatar URL of the recipient." },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED"], "description": "Current friendship status." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on request creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on acceptance." }
+      },
+      "required": ["memberUids", "requesterId", "requesterName", "recipientId", "recipientName", "status", "createdAt", "updatedAt"]
+    },
+    "RoomInvite": {
+      "title": "RoomInvite",
+      "description": "In-app watch room invitation sent from one user to a friend.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "description": "UID of the inviter." },
+        "senderName": { "type": "string", "description": "Display name of the inviter." },
+        "senderPhotoUrl": { "type": "string", "description": "Optional avatar URL of the inviter." },
+        "recipientId": { "type": "string", "description": "UID of the invited friend." },
+        "roomId": { "type": "string", "description": "Target room document ID." },
+        "roomTitle": { "type": "string", "description": "Title of the room." },
+        "roomCode": { "type": "string", "description": "6-character invite code for the room." },
+        "status": { "type": "string", "enum": ["PENDING", "DISMISSED"], "description": "Invite status." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." }
+      },
+      "required": ["senderId", "senderName", "recipientId", "roomId", "roomTitle", "roomCode", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -129,6 +177,18 @@
     "/room_codes/{roomCode}": {
       "schema": { "$ref": "#/entities/RoomCodeLookup" },
       "description": "Direct point lookup from 6-character invite code to room ID."
+    },
+    "/friend_codes/{friendCode}": {
+      "schema": { "$ref": "#/entities/FriendCodeLookup" },
+      "description": "Direct point lookup from 6-character friend code to public user identity."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Friend requests and accepted friendships between two users."
+    },
+    "/room_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/RoomInvite" },
+      "description": "In-app watch room invitations between friends."
     },
     "/rooms/{roomId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },

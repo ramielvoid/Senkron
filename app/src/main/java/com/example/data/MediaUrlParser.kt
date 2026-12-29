@@ -10,50 +10,10 @@ data class ParsedMedia(
     val youtubeId: String? = null
 )
 
-data class SampleStream(
-    val title: String,
-    val url: String,
-    val sourceType: VideoSourceType,
-    val badge: String,
-    val youtubeId: String? = null
-)
-
 object MediaUrlParser {
 
     private val YOUTUBE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
     private val YOUTUBE_WATCH_PATH_REGEX = Regex("^/(?:embed|shorts|live|v)/([a-zA-Z0-9_-]{11})")
-
-    /**
-     * Real open-license public test videos (Blender Foundation & Google sample streams)
-     * plus a YouTube stream so users can immediately try synchronized playback.
-     */
-    val quickSamples: List<SampleStream> = listOf(
-        SampleStream(
-            title = "Big Buck Bunny (MP4)",
-            url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
-            sourceType = VideoSourceType.DIRECT,
-            badge = "MP4"
-        ),
-        SampleStream(
-            title = "Sintel (MP4)",
-            url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
-            sourceType = VideoSourceType.DIRECT,
-            badge = "MP4"
-        ),
-        SampleStream(
-            title = "Tears of Steel (HLS)",
-            url = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
-            sourceType = VideoSourceType.DIRECT,
-            badge = "HLS"
-        ),
-        SampleStream(
-            title = "Me at the zoo (YouTube)",
-            url = "https://www.youtube.com/watch?v=jNQXAC9IVRw",
-            sourceType = VideoSourceType.YOUTUBE,
-            badge = "YT",
-            youtubeId = "jNQXAC9IVRw"
-        )
-    )
 
     fun extractYouTubeId(raw: String): String? {
         val trimmed = raw.trim()
@@ -117,7 +77,7 @@ object MediaUrlParser {
         val host = uri?.host
         if (uri == null || (scheme != "http" && scheme != "https") || host.isNullOrBlank() || !host.contains(".")) {
             return Result.failure(
-                IllegalArgumentException("Geçerli bir YouTube veya direkt video (MP4/HLS) bağlantısı girin.")
+                IllegalArgumentException("Geçerli bir video bağlantısı girin.")
             )
         }
 

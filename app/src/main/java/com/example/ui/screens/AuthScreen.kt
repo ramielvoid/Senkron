@@ -28,7 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayCircle
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -73,16 +72,22 @@ fun AuthScreen(
         null
     }
 
+    val logoPreviewPainter = if (LocalInspectionMode.current) {
+        painterResource(R.drawable.ic_senkron_fg)
+    } else {
+        null
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianBg)
     ) {
-        // Atmospheric top hero banner blending into obsidian background
+        // Atmospheric top hero banner blending seamlessly into obsidian background
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 10f)
+                .aspectRatio(4f / 3f)
                 .align(Alignment.TopCenter)
         ) {
             AsyncImage(
@@ -99,8 +104,8 @@ fun AuthScreen(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0x330B0E14),
-                                Color(0xAA0B0E14),
+                                Color(0x440B0E14),
+                                Color(0x990B0E14),
                                 ObsidianBg
                             )
                         )
@@ -117,65 +122,76 @@ fun AuthScreen(
                 .widthIn(max = 520.dp)
                 .align(Alignment.Center),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Bottom
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Spacer(modifier = Modifier.height(120.dp))
-
-            // Brand emblem + title
-            Surface(
-                color = ObsidianCard,
-                shape = RoundedCornerShape(22.dp),
-                border = BorderStroke(1.dp, BorderSubtle),
-                modifier = Modifier.size(72.dp)
+            // Prominent centered brand logo filling the upper focal space
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(top = 28.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Sync,
+                Surface(
+                    color = Color(0xFF11151E),
+                    shape = RoundedCornerShape(30.dp),
+                    border = BorderStroke(1.5.dp, TealSync.copy(alpha = 0.45f)),
+                    shadowElevation = 18.dp,
+                    modifier = Modifier.size(116.dp)
+                ) {
+                    AsyncImage(
+                        model = R.drawable.ic_senkron_fg,
                         contentDescription = stringResource(R.string.cd_brand_logo),
-                        tint = TealSync,
-                        modifier = Modifier.size(40.dp)
+                        placeholder = logoPreviewPainter,
+                        error = logoPreviewPainter,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(30.dp))
                     )
+                }
+
+                Spacer(modifier = Modifier.height(22.dp))
+
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.displaySmall,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = stringResource(R.string.brand_tagline),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TealSync
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Text(
+                    text = stringResource(R.string.auth_subtitle),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                )
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AuthFeaturePill(Icons.Rounded.PlayCircle, stringResource(R.string.feature_youtube), CoralPrimary)
+                    AuthFeaturePill(Icons.Rounded.Movie, stringResource(R.string.feature_direct), TealSync)
+                    AuthFeaturePill(Icons.Rounded.Forum, stringResource(R.string.feature_chat), Color(0xFFB8B0FF))
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(28.dp))
 
-            Text(
-                text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.displaySmall,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = stringResource(R.string.brand_tagline),
-                style = MaterialTheme.typography.titleMedium,
-                color = TealSync
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(
-                text = stringResource(R.string.auth_subtitle),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 8.dp)
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                AuthFeaturePill(Icons.Rounded.PlayCircle, stringResource(R.string.feature_youtube), CoralPrimary)
-                AuthFeaturePill(Icons.Rounded.Movie, stringResource(R.string.feature_direct), TealSync)
-                AuthFeaturePill(Icons.Rounded.Forum, stringResource(R.string.feature_chat), Color(0xFFB8B0FF))
-            }
-
-            Spacer(modifier = Modifier.height(32.dp))
 
             errorMessage?.let { msg ->
                 Surface(
@@ -212,7 +228,8 @@ fun AuthScreen(
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars))
+                Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars))
+            }
         }
     }
 }

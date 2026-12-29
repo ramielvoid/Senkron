@@ -3,8 +3,10 @@ package com.example.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ControlMode
+import com.example.data.Friendship
 import com.example.data.MediaUrlParser
 import com.example.data.Room
+import com.example.data.RoomInvite
 import com.example.data.RoomVisibility
 import com.example.data.SenkronRepository
 import com.example.data.UiState
@@ -74,6 +76,36 @@ class LobbyViewModel(
 
     val publicRooms: StateFlow<UiState<List<Room>>> = repository.observePublicRooms(currentUserId)
         .map<List<Room>, UiState<List<Room>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(UiState.Error(friendlyFirestoreMessage(firestoreError ?: error)))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
+    val friendships: StateFlow<UiState<List<Friendship>>> = repository.observeFriendships(currentUserId)
+        .map<List<Friendship>, UiState<List<Friendship>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(UiState.Error(friendlyFirestoreMessage(firestoreError ?: error)))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
+    val roomInvites: StateFlow<UiState<List<RoomInvite>>> = repository.observeIncomingRoomInvites(currentUserId)
+        .map<List<RoomInvite>, UiState<List<RoomInvite>>> { UiState.Success(it) }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -199,15 +231,85 @@ class LobbyViewModel(
             _events.tryEmit(LobbyEvent.ShowMessage("Görünen ad en az 2 karakter olmalıdır.", isError = true))
             return
         }
+        val currentCode = (userProfile.value as? UiState.Success)?.data?.friendCode
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.updateDisplayName(cleaned)
+            val result = repository.updateDisplayName(cleaned, currentCode)
             _isBusy.value = false
             result.onSuccess {
                 _events.tryEmit(LobbyEvent.ShowMessage("Profil adınız güncellendi."))
             }.onFailure { err ->
                 _events.tryEmit(LobbyEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
             }
+        }
+    }
+
+    fun sendFriendRequest(rawCode: String) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.sendFriendRequestByCode(
+                rawCode = rawCode,
+                myDisplayName = currentDisplayName(),
+                myPhotoUrl = currentPhotoUrl()
+            )
+            _isBusy.value = false
+            result.onSuccess { targetName ->
+                _events.tryEmit(LobbyEvent.ShowMessage("$targetName kullanıcısına arkadaşlık isteği gönderildi."))
+            }.onFailure { err ->
+                _events.tryEmit(LobbyEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun acceptFriendRequest(friendship: Friendship) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.acceptFriendRequest(friendship.id)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit(LobbyEvent.ShowMessage("${friendship.requesterName} arkadaş listene eklendi!"))
+            }.onFailure { err ->
+                _events.tryEmit(LobbyEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun removeFriendship(friendship: Friendship) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.removeFriendship(friendship.id)
+            _isBusy.value = false
+            result.onFailure { err ->
+                _events.tryEmit(LobbyEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun acceptRoomInvite(invite: RoomInvite) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val joinResult = repository.joinRoomByCode(
+                rawCode = invite.roomCode,
+                displayName = currentDisplayName(),
+                photoUrl = currentPhotoUrl()
+            )
+            repository.dismissRoomInvite(invite.id)
+            _isBusy.value = false
+            joinResult.onSuccess { roomId ->
+                _events.tryEmit(LobbyEvent.OpenRoom(roomId))
+            }.onFailure { err ->
+                _events.tryEmit(LobbyEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun dismissRoomInvite(invite: RoomInvite) {
+        viewModelScope.launch {
+            repository.dismissRoomInvite(invite.id)
         }
     }
 }

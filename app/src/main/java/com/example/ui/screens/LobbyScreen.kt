@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.MeetingRoom
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Add
@@ -43,6 +44,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,6 +92,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.FriendshipStatus
 import com.example.data.MediaUrlParser
 import com.example.data.Room
 import com.example.data.RoomVisibility
@@ -110,6 +114,7 @@ import com.example.ui.theme.TealSyncContainer
 import com.example.ui.theme.VioletRoom
 import com.example.ui.viewmodel.LobbyEvent
 import com.example.ui.viewmodel.LobbyViewModel
+import kotlinx.coroutines.launch
 
 private enum class LobbyTab(
     val labelRes: Int,
@@ -118,6 +123,7 @@ private enum class LobbyTab(
 ) {
     MY_ROOMS(R.string.tab_my_rooms, Icons.Rounded.MeetingRoom, Icons.Outlined.MeetingRoom),
     DISCOVER(R.string.tab_discover, Icons.Rounded.Explore, Icons.Outlined.Explore),
+    FRIENDS(R.string.tab_friends, Icons.Rounded.Group, Icons.Outlined.Group),
     PROFILE(R.string.tab_profile, Icons.Rounded.Person, Icons.Outlined.Person)
 }
 
@@ -132,12 +138,23 @@ fun LobbyScreen(
     val myRoomsState by viewModel.myRooms.collectAsStateWithLifecycle()
     val publicRoomsState by viewModel.publicRooms.collectAsStateWithLifecycle()
     val userProfileState by viewModel.userProfile.collectAsStateWithLifecycle()
+    val friendshipsState by viewModel.friendships.collectAsStateWithLifecycle()
+    val roomInvitesState by viewModel.roomInvites.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(LobbyTab.MY_ROOMS) }
     var showCreateSheet by remember { mutableStateOf(false) }
     var showJoinSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    val pendingFriendsCount = remember(friendshipsState, roomInvitesState, viewModel.currentUserId) {
+        val incomingReq = (friendshipsState as? UiState.Success)?.data
+            ?.count { it.statusEnum == FriendshipStatus.PENDING && it.recipientId == viewModel.currentUserId }
+            ?: 0
+        val invites = (roomInvitesState as? UiState.Success)?.data?.size ?: 0
+        incomingReq + invites
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
@@ -185,10 +202,20 @@ fun LobbyScreen(
                             selected = selected,
                             onClick = { currentTab = tab },
                             icon = {
-                                Icon(
-                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = stringResource(tab.labelRes)
-                                )
+                                BadgedBox(
+                                    badge = {
+                                        if (tab == LobbyTab.FRIENDS && pendingFriendsCount > 0) {
+                                            Badge(containerColor = CoralPrimary) {
+                                                Text(pendingFriendsCount.toString())
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = stringResource(tab.labelRes)
+                                    )
+                                }
                             },
                             label = { Text(stringResource(tab.labelRes)) },
                             colors = NavigationRailItemDefaults.colors(
@@ -236,10 +263,20 @@ fun LobbyScreen(
                                     selected = selected,
                                     onClick = { currentTab = tab },
                                     icon = {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = stringResource(tab.labelRes)
-                                        )
+                                        BadgedBox(
+                                            badge = {
+                                                if (tab == LobbyTab.FRIENDS && pendingFriendsCount > 0) {
+                                                    Badge(containerColor = CoralPrimary) {
+                                                        Text(pendingFriendsCount.toString())
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = stringResource(tab.labelRes)
+                                            )
+                                        }
                                     },
                                     label = {
                                         Text(
@@ -282,6 +319,24 @@ fun LobbyScreen(
                             roomsState = publicRoomsState,
                             onRoomClick = { viewModel.openOrJoinRoom(it) },
                             onCreateClick = { showCreateSheet = true }
+                        )
+
+                        LobbyTab.FRIENDS -> FriendsTab(
+                            currentUserId = viewModel.currentUserId,
+                            myFriendCode = profile?.friendCode,
+                            friendshipsState = friendshipsState,
+                            invitesState = roomInvitesState,
+                            isBusy = isBusy,
+                            onSendFriendRequest = { viewModel.sendFriendRequest(it) },
+                            onAcceptRequest = { viewModel.acceptFriendRequest(it) },
+                            onRemoveFriendship = { viewModel.removeFriendship(it) },
+                            onAcceptInvite = { viewModel.acceptRoomInvite(it) },
+                            onDismissInvite = { viewModel.dismissRoomInvite(it) },
+                            onNotify = { msg ->
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(msg)
+                                }
+                            }
                         )
 
                         LobbyTab.PROFILE -> ProfileTab(
@@ -985,13 +1040,13 @@ private fun ProfileTab(
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Text(
-                        text = "Desteklenen Formatlar",
+                        text = "Nasıl Çalışır?",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "• YouTube bağlantıları (watch, youtu.be, shorts, live)\n• Direkt video dosyaları (MP4, WebM, MOV)\n• Canlı ve uyarlanabilir akışlar (HLS .m3u8)",
+                        text = "Herhangi bir video veya canlı yayın bağlantısını odaya yapıştırarak arkadaşlarınla aynı anda senkronize izleyebilirsin.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

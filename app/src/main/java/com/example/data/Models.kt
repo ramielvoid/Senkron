@@ -70,6 +70,7 @@ data class UserProfile(
     val userId: String = "",
     val displayName: String = "",
     val photoUrl: String? = null,
+    val friendCode: String? = null,
     val roomsJoinedCount: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -175,4 +176,68 @@ data class RoomMember(
     @ServerTimestamp val lastSeenAt: Timestamp? = null
 ) {
     val roleEnum: MemberRole get() = MemberRole.fromRaw(role)
+}
+
+enum class FriendshipStatus {
+    PENDING,
+    ACCEPTED;
+
+    companion object {
+        fun fromRaw(raw: String?): FriendshipStatus =
+            entries.firstOrNull { it.name == raw } ?: PENDING
+    }
+}
+
+enum class RoomInviteStatus {
+    PENDING,
+    DISMISSED;
+
+    companion object {
+        fun fromRaw(raw: String?): RoomInviteStatus =
+            entries.firstOrNull { it.name == raw } ?: PENDING
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class Friendship(
+    @DocumentId val id: String = "",
+    val memberUids: List<String> = emptyList(),
+    val requesterId: String = "",
+    val requesterName: String = "",
+    val requesterPhotoUrl: String? = null,
+    val recipientId: String = "",
+    val recipientName: String = "",
+    val recipientPhotoUrl: String? = null,
+    val status: String = FriendshipStatus.PENDING.name,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val statusEnum: FriendshipStatus get() = FriendshipStatus.fromRaw(status)
+
+    fun otherUid(myUid: String): String =
+        if (requesterId == myUid) recipientId else requesterId
+
+    fun otherName(myUid: String): String =
+        if (requesterId == myUid) recipientName else requesterName
+
+    fun otherPhotoUrl(myUid: String): String? =
+        if (requesterId == myUid) recipientPhotoUrl else requesterPhotoUrl
+}
+
+@Keep
+@IgnoreExtraProperties
+data class RoomInvite(
+    @DocumentId val id: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val senderPhotoUrl: String? = null,
+    val recipientId: String = "",
+    val roomId: String = "",
+    val roomTitle: String = "",
+    val roomCode: String = "",
+    val status: String = RoomInviteStatus.PENDING.name,
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val statusEnum: RoomInviteStatus get() = RoomInviteStatus.fromRaw(status)
 }

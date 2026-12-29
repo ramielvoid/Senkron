@@ -362,3 +362,100 @@ test("Messages, queue, and member subcollections enforce membership and query pa
     aliceDb.collection("rooms").doc("room_chat_1").collection("members").where("visibility", "==", "PUBLIC").get()
   );
 });
+
+test("Friend codes lookup: point get succeeds, list denied, owner-only update", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = pastDate(5000);
+
+  await assertSucceeds(
+    aliceDb.collection("friend_codes").doc("FRD123").set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      createdAt: now,
+    })
+  );
+
+  await assertSucceeds(bobDb.collection("friend_codes").doc("FRD123").get());
+  await assertFails(bobDb.collection("friend_codes").get());
+  await assertFails(bobDb.collection("friend_codes").doc("FRD123").update({ displayName: "Hack" }));
+  await assertSucceeds(aliceDb.collection("friend_codes").doc("FRD123").update({ displayName: "Alice K." }));
+});
+
+test("Friendships lifecycle: send request, outsider denied, recipient accepts, delete", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = pastDate(5000);
+  const pairId = `${ALICE_UID}_${BOB_UID}`;
+
+  await assertSucceeds(
+    aliceDb.collection("friendships").doc(pairId).set({
+      memberUids: [ALICE_UID, BOB_UID],
+      requesterId: ALICE_UID,
+      requesterName: "Alice",
+      recipientId: BOB_UID,
+      recipientName: "Bob",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Outsider cannot read or list
+  await assertFails(charlieDb.collection("friendships").doc(pairId).get());
+  await assertFails(charlieDb.collection("friendships").get());
+
+  // Aligned list queries succeed
+  await assertSucceeds(aliceDb.collection("friendships").where("memberUids", "array-contains", ALICE_UID).get());
+  await assertSucceeds(bobDb.collection("friendships").where("memberUids", "array-contains", BOB_UID).get());
+
+  // Requester cannot self-accept
+  await assertFails(
+    aliceDb.collection("friendships").doc(pairId).update({
+      status: "ACCEPTED",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Recipient can accept
+  await assertSucceeds(
+    bobDb.collection("friendships").doc(pairId).update({
+      status: "ACCEPTED",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Either member can remove friendship
+  await assertSucceeds(aliceDb.collection("friendships").doc(pairId).delete());
+});
+
+test("Room invites: sender creates, recipient lists and dismisses, outsider denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = pastDate(5000);
+
+  await assertSucceeds(
+    aliceDb.collection("room_invites").doc("inv_1").set({
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      recipientId: BOB_UID,
+      roomId: "room_1",
+      roomTitle: "Film Gecesi",
+      roomCode: "SNK482",
+      status: "PENDING",
+      createdAt: now,
+    })
+  );
+
+  // Outsider denied
+  await assertFails(charlieDb.collection("room_invites").doc("inv_1").get());
+  await assertFails(charlieDb.collection("room_invites").get());
+
+  // Recipient lists aligned query & dismisses
+  await assertSucceeds(bobDb.collection("room_invites").where("recipientId", "==", BOB_UID).get());
+  await assertSucceeds(bobDb.collection("room_invites").doc("inv_1").update({ status: "DISMISSED" }));
+  await assertSucceeds(bobDb.collection("room_invites").doc("inv_1").delete());
+});
+

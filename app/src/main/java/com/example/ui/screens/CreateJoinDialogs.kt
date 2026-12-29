@@ -16,8 +16,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
@@ -50,7 +48,6 @@ import com.example.R
 import com.example.data.ControlMode
 import com.example.data.MediaUrlParser
 import com.example.data.RoomVisibility
-import com.example.data.VideoSourceType
 import com.example.ui.components.SourceTypeBadge
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CoralPrimary
@@ -141,8 +138,8 @@ fun CreateRoomSheet(
             OutlinedTextField(
                 value = videoUrl,
                 onValueChange = { videoUrl = it },
-                label = { Text("Başlangıç video bağlantısı (isteğe bağlı)") },
-                placeholder = { Text("YouTube, .mp4 veya .m3u8") },
+                label = { Text("Link ekle (isteğe bağlı)") },
+                placeholder = { Text("https://...") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
@@ -156,42 +153,10 @@ fun CreateRoomSheet(
                     SourceTypeBadge(detectedMedia.sourceType)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (detectedMedia.sourceType == VideoSourceType.YOUTUBE) {
-                            "YouTube videosu algılandı"
-                        } else {
-                            "Direkt video bağlantısı algılandı"
-                        },
+                        text = "Link algılandı",
                         style = MaterialTheme.typography.bodySmall,
                         color = TealSync
                     )
-                }
-            } else if (videoUrl.isBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Hızlı örnek ekle:",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MediaUrlParser.quickSamples.take(2).forEach { sample ->
-                        FilterChip(
-                            selected = false,
-                            onClick = { videoUrl = sample.url },
-                            label = { Text(sample.badge) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (sample.sourceType == VideoSourceType.YOUTUBE) {
-                                        Icons.Rounded.PlayCircle
-                                    } else {
-                                        Icons.Rounded.Movie
-                                    },
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        )
-                    }
                 }
             }
 

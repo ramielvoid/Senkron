@@ -141,12 +141,14 @@ fun RoomScreen(
     val messagesState by viewModel.messagesState.collectAsStateWithLifecycle()
     val queueState by viewModel.queueState.collectAsStateWithLifecycle()
     val membersState by viewModel.membersState.collectAsStateWithLifecycle()
+    val acceptedFriends by viewModel.acceptedFriends.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(RoomTab.CHAT) }
     var isFullscreen by remember { mutableStateOf(false) }
     var showAddVideoSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showInviteFriendsSheet by remember { mutableStateOf(false) }
     var floatingEmoji by remember { mutableStateOf<Pair<String, Long>?>(null) }
 
     BackHandler {
@@ -358,6 +360,7 @@ fun RoomScreen(
                                         onAddVideoClick = { showAddVideoSheet = true },
                                         onPlayQueueItem = { viewModel.playFromQueue(it) },
                                         onRemoveQueueItem = { viewModel.removeFromQueue(it) },
+                                        onInviteFriendsClick = { showInviteFriendsSheet = true },
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxHeight()
@@ -418,6 +421,7 @@ fun RoomScreen(
                                         onAddVideoClick = { showAddVideoSheet = true },
                                         onPlayQueueItem = { viewModel.playFromQueue(it) },
                                         onRemoveQueueItem = { viewModel.removeFromQueue(it) },
+                                        onInviteFriendsClick = { showInviteFriendsSheet = true },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .weight(1f)
@@ -462,6 +466,18 @@ fun RoomScreen(
                             onDeleteRoom = {
                                 showSettingsSheet = false
                                 viewModel.deleteRoom()
+                            }
+                        )
+                    }
+
+                    if (showInviteFriendsSheet) {
+                        InviteFriendsSheet(
+                            currentUserId = viewModel.currentUserId,
+                            friends = acceptedFriends,
+                            roomMemberUids = room.memberUids,
+                            onDismiss = { showInviteFriendsSheet = false },
+                            onInviteFriend = { friendship ->
+                                viewModel.inviteFriendToRoom(friendship)
                             }
                         )
                     }
@@ -620,7 +636,7 @@ private fun RoomVideoViewport(
                     ) {
                         Icon(Icons.Rounded.AddLink, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Video Ekle")
+                        Text(stringResource(R.string.action_add_link))
                     }
                 }
             }
@@ -756,6 +772,7 @@ private fun RoomSocialPanel(
     onAddVideoClick: () -> Unit,
     onPlayQueueItem: (QueueItem) -> Unit,
     onRemoveQueueItem: (QueueItem) -> Unit,
+    onInviteFriendsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val queueCount = (queueState as? UiState.Success)?.data?.size ?: 0
@@ -837,6 +854,7 @@ private fun RoomSocialPanel(
                 room = room,
                 membersState = membersState,
                 currentUserId = currentUserId,
+                onInviteFriendsClick = onInviteFriendsClick,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -1127,7 +1145,7 @@ private fun QueuePanel(
                         ) {
                             Icon(Icons.Rounded.AddLink, null, Modifier.size(18.dp), tint = ObsidianBg)
                             Spacer(Modifier.width(6.dp))
-                            Text("Video Ekle", color = ObsidianBg, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.action_add_link), color = ObsidianBg, fontWeight = FontWeight.Bold)
                         }
                     }
                 } else {
@@ -1199,6 +1217,7 @@ private fun MembersPanel(
     room: Room,
     membersState: UiState<List<RoomMember>>,
     currentUserId: String,
+    onInviteFriendsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -1219,6 +1238,25 @@ private fun MembersPanel(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    item {
+                        Button(
+                            onClick = onInviteFriendsClick,
+                            colors = ButtonDefaults.buttonColors(containerColor = TealSync),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("room_invite_friends_button")
+                        ) {
+                            Icon(Icons.Rounded.Group, null, Modifier.size(18.dp), tint = ObsidianBg)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.action_invite_friend),
+                                color = ObsidianBg,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                     items(membersState.data, key = { it.id }) { member ->
                         val isHostMember = member.roleEnum == MemberRole.HOST || member.userId == room.hostId
                         Surface(

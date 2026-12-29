@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ChatMessage
 import com.example.data.ControlMode
+import com.example.data.Friendship
+import com.example.data.FriendshipStatus
 import com.example.data.MediaUrlParser
 import com.example.data.MessageKind
 import com.example.data.ParsedMedia
@@ -148,6 +150,15 @@ class RoomViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = UiState.Loading
+        )
+
+    val acceptedFriends: StateFlow<List<Friendship>> = repository.observeFriendships(currentUserId)
+        .map { list -> list.filter { it.statusEnum == FriendshipStatus.ACCEPTED } }
+        .catch { emit(emptyList()) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
         )
 
     private fun currentRoom(): Room? = (roomState.value as? UiState.Success)?.data
@@ -380,6 +391,25 @@ class RoomViewModel(
             _isBusy.value = false
             result.onSuccess {
                 _events.tryEmit(RoomEvent.CloseRoom)
+            }.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun inviteFriendToRoom(friendship: Friendship) {
+        val room = currentRoom() ?: return
+        val friendUid = friendship.otherUid(currentUserId)
+        val friendName = friendship.otherName(currentUserId)
+        viewModelScope.launch {
+            val result = repository.sendRoomInvite(
+                room = room,
+                recipientId = friendUid,
+                senderName = userDisplayName,
+                senderPhotoUrl = userPhotoUrl
+            )
+            result.onSuccess {
+                _events.tryEmit(RoomEvent.ShowMessage("$friendName odaya davet edildi!"))
             }.onFailure { err ->
                 _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
             }
