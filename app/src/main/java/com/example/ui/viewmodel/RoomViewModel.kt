@@ -1,0 +1,388 @@
+package com.example.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ChatMessage
+import com.example.data.ControlMode
+import com.example.data.MediaUrlParser
+import com.example.data.MessageKind
+import com.example.data.ParsedMedia
+import com.example.data.QueueItem
+import com.example.data.Room
+import com.example.data.RoomMember
+import com.example.data.SenkronRepository
+import com.example.data.UiState
+import com.example.data.friendlyFirestoreMessage
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+sealed interface RoomEvent {
+    data object CloseRoom : RoomEvent
+    data class ShowMessage(val message: String, val isError: Boolean = false) : RoomEvent
+    data class FloatingReaction(val emoji: String, val id: Long) : RoomEvent
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class RoomViewModel(
+    private val repository: SenkronRepository,
+    val roomId: String,
+    val currentUserId: String,
+    private val userDisplayName: String,
+    private val userPhotoUrl: String?
+) : ViewModel() {
+
+    private val _events = MutableSharedFlow<RoomEvent>(extraBufferCapacity = 8)
+    val events: SharedFlow<RoomEvent> = _events.asSharedFlow()
+
+    private val _localPositionMs = MutableStateFlow(0L)
+    val localPositionMs: StateFlow<Long> = _localPositionMs.asStateFlow()
+
+    private val _localDurationMs = MutableStateFlow(0L)
+    val localDurationMs: StateFlow<Long> = _localDurationMs.asStateFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private var lastReactionIdSeen: String? = null
+
+    val roomState: StateFlow<UiState<Room?>> = repository.observeRoom(currentUserId, roomId)
+        .map<Room?, UiState<Room?>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(UiState.Error(friendlyFirestoreMessage(firestoreError ?: error)))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
+    private val roomVisibilityFlow = roomState
+        .map { (it as? UiState.Success)?.data?.visibilityEnum }
+        .filterNotNull()
+        .distinctUntilChanged()
+
+    val messagesState: StateFlow<UiState<List<ChatMessage>>> = roomVisibilityFlow
+        .flatMapLatest { visibility ->
+            repository.observeMessages(currentUserId, roomId, visibility)
+                .map<List<ChatMessage>, UiState<List<ChatMessage>>> { list ->
+                    val latestReaction = list.lastOrNull { it.kindEnum == MessageKind.REACTION }
+                    if (latestReaction != null && latestReaction.id != lastReactionIdSeen) {
+                        val isInitialLoad = lastReactionIdSeen == null
+                        lastReactionIdSeen = latestReaction.id
+                        if (!isInitialLoad) {
+                            _events.tryEmit(
+                                RoomEvent.FloatingReaction(
+                                    emoji = latestReaction.text,
+                                    id = System.nanoTime()
+                                )
+                            )
+                        }
+                    }
+                    UiState.Success(list)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    emit(UiState.Error(friendlyFirestoreMessage(firestoreError ?: error)))
+                }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
+    val queueState: StateFlow<UiState<List<QueueItem>>> = roomVisibilityFlow
+        .flatMapLatest { visibility ->
+            repository.observeQueue(currentUserId, roomId, visibility)
+                .map<List<QueueItem>, UiState<List<QueueItem>>> { UiState.Success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    emit(UiState.Error(friendlyFirestoreMessage(firestoreError ?: error)))
+                }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
+    val membersState: StateFlow<UiState<List<RoomMember>>> = roomVisibilityFlow
+        .flatMapLatest { visibility ->
+            repository.observeMembers(currentUserId, roomId, visibility)
+                .map<List<RoomMember>, UiState<List<RoomMember>>> { UiState.Success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    emit(UiState.Error(friendlyFirestoreMessage(firestoreError ?: error)))
+                }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
+    private fun currentRoom(): Room? = (roomState.value as? UiState.Success)?.data
+
+    fun updateLocalProgress(positionMs: Long, durationMs: Long) {
+        _localPositionMs.value = positionMs.coerceAtLeast(0L)
+        if (durationMs > 0L) {
+            _localDurationMs.value = durationMs
+        }
+    }
+
+    fun togglePlayPause(positionMs: Long = _localPositionMs.value) {
+        val room = currentRoom() ?: return
+        if (!room.canControl(currentUserId)) {
+            _events.tryEmit(RoomEvent.ShowMessage("Oynatma kontrolü sadece kurucuya açık.", isError = true))
+            return
+        }
+        if (room.mediaUrl.isBlank()) {
+            _events.tryEmit(RoomEvent.ShowMessage("Önce bir video bağlantısı ekleyin.", isError = true))
+            return
+        }
+        val targetPlaying = !room.playing
+        viewModelScope.launch {
+            val result = repository.updatePlaybackState(
+                roomId = room.id,
+                playing = targetPlaying,
+                positionMs = positionMs,
+                durationMs = _localDurationMs.value.takeIf { it > 0L },
+                playbackRate = room.playbackRate,
+                currentSyncNonce = room.syncNonce,
+                actorName = userDisplayName
+            )
+            result.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        val room = currentRoom() ?: return
+        if (!room.canControl(currentUserId)) {
+            _events.tryEmit(RoomEvent.ShowMessage("Oynatma kontrolü sadece kurucuya açık.", isError = true))
+            return
+        }
+        val clamped = if (_localDurationMs.value > 0L) {
+            positionMs.coerceIn(0L, _localDurationMs.value)
+        } else {
+            positionMs.coerceAtLeast(0L)
+        }
+        _localPositionMs.value = clamped
+        viewModelScope.launch {
+            val result = repository.updatePlaybackState(
+                roomId = room.id,
+                playing = room.playing,
+                positionMs = clamped,
+                durationMs = _localDurationMs.value.takeIf { it > 0L },
+                playbackRate = room.playbackRate,
+                currentSyncNonce = room.syncNonce,
+                actorName = userDisplayName
+            )
+            result.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun changePlaybackRate(rate: Double) {
+        val room = currentRoom() ?: return
+        if (!room.canControl(currentUserId)) {
+            _events.tryEmit(RoomEvent.ShowMessage("Oynatma kontrolü sadece kurucuya açık.", isError = true))
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.updatePlaybackState(
+                roomId = room.id,
+                playing = room.playing,
+                positionMs = _localPositionMs.value,
+                durationMs = _localDurationMs.value.takeIf { it > 0L },
+                playbackRate = rate,
+                currentSyncNonce = room.syncNonce,
+                actorName = userDisplayName
+            )
+            result.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun setMediaAndPlay(rawUrl: String, customTitle: String) {
+        val room = currentRoom() ?: return
+        if (!room.canControl(currentUserId)) {
+            _events.tryEmit(RoomEvent.ShowMessage("Video değiştirme yetkisi sadece kurucuda.", isError = true))
+            return
+        }
+        val parsed = MediaUrlParser.parse(rawUrl, customTitle).getOrElse { err ->
+            _events.tryEmit(RoomEvent.ShowMessage(err.message ?: "Geçersiz bağlantı.", isError = true))
+            return
+        }
+        setParsedMedia(room, parsed)
+    }
+
+    fun playFromQueue(item: QueueItem) {
+        val room = currentRoom() ?: return
+        if (!room.canControl(currentUserId)) {
+            _events.tryEmit(RoomEvent.ShowMessage("Video değiştirme yetkisi sadece kurucuda.", isError = true))
+            return
+        }
+        val parsed = ParsedMedia(
+            sourceType = item.sourceTypeEnum,
+            canonicalUrl = item.url,
+            title = item.title,
+            youtubeId = item.youtubeId
+        )
+        setParsedMedia(room, parsed)
+        viewModelScope.launch {
+            repository.removeQueueItem(room.id, item.id)
+        }
+    }
+
+    private fun setParsedMedia(room: Room, parsed: ParsedMedia) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.changeMedia(room, parsed, userDisplayName, autoPlay = true)
+            _isBusy.value = false
+            result.onSuccess {
+                _localPositionMs.value = 0L
+                _localDurationMs.value = 0L
+                _events.tryEmit(RoomEvent.ShowMessage("Oynatılıyor: ${parsed.title}"))
+            }.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun addVideoToQueue(rawUrl: String, customTitle: String) {
+        val room = currentRoom() ?: return
+        val parsed = MediaUrlParser.parse(rawUrl, customTitle).getOrElse { err ->
+            _events.tryEmit(RoomEvent.ShowMessage(err.message ?: "Geçersiz bağlantı.", isError = true))
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.addToQueue(room, userDisplayName, parsed)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit(RoomEvent.ShowMessage("Sıraya eklendi: ${parsed.title}"))
+            }.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun removeFromQueue(item: QueueItem) {
+        val room = currentRoom() ?: return
+        viewModelScope.launch {
+            val result = repository.removeQueueItem(room.id, item.id)
+            result.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun sendChatMessage(text: String) {
+        val room = currentRoom() ?: return
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            val result = repository.sendMessage(
+                room = room,
+                senderName = userDisplayName,
+                senderPhotoUrl = userPhotoUrl,
+                text = cleaned,
+                kind = MessageKind.CHAT,
+                videoTimeMs = _localPositionMs.value.takeIf { room.mediaUrl.isNotBlank() }
+            )
+            result.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun sendReaction(emoji: String) {
+        val room = currentRoom() ?: return
+        _events.tryEmit(RoomEvent.FloatingReaction(emoji, System.nanoTime()))
+        viewModelScope.launch {
+            repository.sendMessage(
+                room = room,
+                senderName = userDisplayName,
+                senderPhotoUrl = userPhotoUrl,
+                text = emoji,
+                kind = MessageKind.REACTION,
+                videoTimeMs = _localPositionMs.value.takeIf { room.mediaUrl.isNotBlank() }
+            )
+        }
+    }
+
+    fun updateSettings(title: String, description: String, controlMode: ControlMode) {
+        val room = currentRoom() ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.updateRoomSettings(room.id, title, description, controlMode)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit(RoomEvent.ShowMessage("Oda ayarları kaydedildi."))
+            }.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun leaveRoom() {
+        val room = currentRoom() ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.leaveRoom(room.id)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit(RoomEvent.CloseRoom)
+            }.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun deleteRoom() {
+        val room = currentRoom() ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.deleteRoom(room.id, room.roomCode)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit(RoomEvent.CloseRoom)
+            }.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+}

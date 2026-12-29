@@ -1,0 +1,178 @@
+package com.example.data
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
+enum class RoomVisibility(val labelTr: String) {
+    PUBLIC("Herkese Açık"),
+    PRIVATE("Özel Oda");
+
+    companion object {
+        fun fromRaw(raw: String?): RoomVisibility =
+            entries.firstOrNull { it.name == raw } ?: PUBLIC
+    }
+}
+
+enum class ControlMode(val labelTr: String) {
+    EVERYONE("Herkes Kontrol Etsin"),
+    HOST_ONLY("Sadece Kurucu");
+
+    companion object {
+        fun fromRaw(raw: String?): ControlMode =
+            entries.firstOrNull { it.name == raw } ?: EVERYONE
+    }
+}
+
+enum class VideoSourceType(val labelTr: String) {
+    YOUTUBE("YouTube"),
+    DIRECT("Direkt Video");
+
+    companion object {
+        fun fromRaw(raw: String?): VideoSourceType =
+            entries.firstOrNull { it.name == raw } ?: DIRECT
+    }
+}
+
+enum class MessageKind {
+    CHAT,
+    SYSTEM,
+    REACTION;
+
+    companion object {
+        fun fromRaw(raw: String?): MessageKind =
+            entries.firstOrNull { it.name == raw } ?: CHAT
+    }
+}
+
+enum class MemberRole(val labelTr: String) {
+    HOST("Kurucu"),
+    MEMBER("İzleyici");
+
+    companion object {
+        fun fromRaw(raw: String?): MemberRole =
+            entries.firstOrNull { it.name == raw } ?: MEMBER
+    }
+}
+
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UserProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val photoUrl: String? = null,
+    val roomsJoinedCount: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class Room(
+    @DocumentId val id: String = "",
+    val hostId: String = "",
+    val hostName: String = "",
+    val hostPhotoUrl: String? = null,
+    val title: String = "",
+    val description: String? = null,
+    val roomCode: String = "",
+    val visibility: String = RoomVisibility.PUBLIC.name,
+    val controlMode: String = ControlMode.EVERYONE.name,
+    val sourceType: String = VideoSourceType.YOUTUBE.name,
+    val mediaUrl: String = "",
+    val mediaTitle: String = "",
+    val youtubeId: String? = null,
+    val playing: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playbackRate: Double = 1.0,
+    val syncNonce: Long = 0L,
+    val updatedByUid: String = "",
+    val updatedByName: String = "",
+    val memberUids: List<String> = emptyList(),
+    val memberCount: Long = 1L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val visibilityEnum: RoomVisibility get() = RoomVisibility.fromRaw(visibility)
+    val controlModeEnum: ControlMode get() = ControlMode.fromRaw(controlMode)
+    val sourceTypeEnum: VideoSourceType get() = VideoSourceType.fromRaw(sourceType)
+
+    fun canControl(userId: String): Boolean {
+        return userId == hostId || (controlModeEnum == ControlMode.EVERYONE && userId in memberUids)
+    }
+
+    /**
+     * Estimates the live synchronized playback position in milliseconds based on
+     * when the server timestamp was recorded while playing.
+     */
+    fun estimatedPositionMs(nowMillis: Long = System.currentTimeMillis()): Long {
+        if (!playing) return positionMs.coerceAtLeast(0L)
+        val referenceMillis = updatedAt?.toDate()?.time ?: return positionMs.coerceAtLeast(0L)
+        val elapsedMs = (nowMillis - referenceMillis).coerceIn(0L, 6 * 60 * 60 * 1000L)
+        val estimated = positionMs + (elapsedMs * playbackRate).toLong()
+        return if (durationMs > 0L) estimated.coerceIn(0L, durationMs) else estimated.coerceAtLeast(0L)
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ChatMessage(
+    @DocumentId val id: String = "",
+    val roomId: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val senderPhotoUrl: String? = null,
+    val text: String = "",
+    val kind: String = MessageKind.CHAT.name,
+    val videoTimeMs: Long? = null,
+    val visibility: String = RoomVisibility.PUBLIC.name,
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val kindEnum: MessageKind get() = MessageKind.fromRaw(kind)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class QueueItem(
+    @DocumentId val id: String = "",
+    val roomId: String = "",
+    val addedByUid: String = "",
+    val addedByName: String = "",
+    val title: String = "",
+    val url: String = "",
+    val sourceType: String = VideoSourceType.YOUTUBE.name,
+    val youtubeId: String? = null,
+    val visibility: String = RoomVisibility.PUBLIC.name,
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val sourceTypeEnum: VideoSourceType get() = VideoSourceType.fromRaw(sourceType)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class RoomMember(
+    @DocumentId val id: String = "",
+    val roomId: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val photoUrl: String? = null,
+    val role: String = MemberRole.MEMBER.name,
+    val visibility: String = RoomVisibility.PUBLIC.name,
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val joinedAt: Timestamp? = null,
+    @ServerTimestamp val lastSeenAt: Timestamp? = null
+) {
+    val roleEnum: MemberRole get() = MemberRole.fromRaw(role)
+}

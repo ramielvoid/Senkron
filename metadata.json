@@ -1,0 +1,6 @@
+{
+  "name": "Senkron",
+  "description": "Arkadaşlarınızla odalar oluşturup direkt videoları ve YouTube videolarını senkronize izleyebileceğiniz, yazılı sohbet destekli birlikte izleme uygulaması.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
