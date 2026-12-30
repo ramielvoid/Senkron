@@ -175,13 +175,15 @@ fun DirectVideoPlayer(
                 lastErrorCode = httpErr?.responseCode
                 val savedPos = exoPlayer.currentPosition.coerceAtLeast(lastValidPosMs)
                 lastValidPosMs = savedPos
-                if (retryCount < 3) {
+                val planSize = buildPlaybackPlanSize(lastLoadedUrl)
+                val maxRetryIndex = (planSize - 1).coerceAtLeast(3)
+                if (retryCount < maxRetryIndex) {
                     retryCount += 1
                     retryTrigger += 1
                 } else {
                     playbackError = when (lastErrorCode) {
-                        403 -> "Video kaynağı erişim engeli verdi (403). Başka bir kaynak deneyin."
-                        404 -> "Video bağlantısı bulunamadı (404). Farklı bir kaynak seçin."
+                        403 -> "Video kaynağı erişim engeli verdi (403). Detaydan başka bir kaynak seç."
+                        404 -> "Bu video kaynağı şu an açılamıyor (404). Detaydan başka bir kaynak seç."
                         429 -> "Kaynak yoğun (429). Biraz bekleyip tekrar deneyin."
                         else -> "Video akışı açılamadı. Başka bir kaynak veya bağlantıyı deneyin."
                     }
@@ -210,10 +212,11 @@ fun DirectVideoPlayer(
         }
     }
 
-    // Silent auto-recovery preserving the valid link, headers & position on transient/403 errors
+    // Silent auto-recovery switching cleanly between Direct (user IP + headers) ↔ Proxy ↔ No-Subtitle ↔ Forced HLS
     LaunchedEffect(retryTrigger) {
         if (retryTrigger == 0 || lastLoadedUrl.isBlank() || isVideoEnded) return@LaunchedEffect
-        delay(900L)
+        val fastSwitch = lastErrorCode in setOf(403, 404, 410, 500, 502, 503)
+        delay(if (fastSwitch) 150L else 700L)
         isBuffering = true
         playbackError = null
         val fallbackUa = WatchBuddyProvider.getClient(context).webBridge?.cachedUserAgent
@@ -716,12 +719,7 @@ private fun findHttpStatusException(error: Throwable?): HttpDataSource.InvalidRe
     return null
 }
 
-@OptIn(UnstableApi::class)
-private fun buildSenkronMediaSource(
-    originalRoomUrl: String,
-    attempt: Int,
-    fallbackUserAgent: String?
-): MediaSource {
+private fun splitRoomMediaUrl(originalRoomUrl: String): Pair<String, String?> {
     val trimmed = originalRoomUrl.trim()
     val fragmentMarker = "#${WatchBuddyStreamResolver.SUBTITLE_FRAGMENT_KEY}"
     val markerIdx = trimmed.indexOf(fragmentMarker)
@@ -732,37 +730,39 @@ private fun buildSenkronMediaSource(
     } else {
         null
     }
+    return baseVideoUrl to subtitleUrl
+}
 
+private fun buildPlaybackPlanSize(originalRoomUrl: String): Int {
+    val (baseVideoUrl, subtitleUrl) = splitRoomMediaUrl(originalRoomUrl)
+    return WatchBuddyStreamResolver.buildPlaybackPlan(baseVideoUrl, hasSubtitle = subtitleUrl != null).size
+}
+
+@OptIn(UnstableApi::class)
+private fun buildSenkronMediaSource(
+    originalRoomUrl: String,
+    attempt: Int,
+    fallbackUserAgent: String?
+): MediaSource {
+    val (baseVideoUrl, subtitleUrl) = splitRoomMediaUrl(originalRoomUrl)
     val extractedHeaders = WatchBuddyStreamResolver.extractStreamHeaders(baseVideoUrl)
-    val isProxied = baseVideoUrl.contains("/proxy/video")
+    val plan = WatchBuddyStreamResolver.buildPlaybackPlan(
+        baseVideoUrl = baseVideoUrl,
+        hasSubtitle = subtitleUrl != null
+    )
+    val step = plan.getOrElse(attempt) { plan.last() }
 
-    val attemptUrl = when {
-        isProxied && attempt == 2 && !baseVideoUrl.contains("force_proxy=1") -> {
-            val sep = if (baseVideoUrl.contains("?")) "&" else "?"
-            "$baseVideoUrl${sep}force_proxy=1"
-        }
-        isProxied && attempt >= 3 -> extractedHeaders.targetUrl
-        !isProxied && attempt == 2 -> {
-            Uri.parse("${WatchBuddyStreamResolver.BASE_URL}/proxy/video").buildUpon()
-                .appendQueryParameter("url", baseVideoUrl)
-                .build()
-                .toString()
-        }
-        else -> baseVideoUrl
-    }
-
-    val isUsingDirectFallback = isProxied && attempt >= 3
-    val effectiveUa = (if (isUsingDirectFallback) extractedHeaders.userAgent else null)
+    val effectiveUa = (if (step.useDirectHeaders) extractedHeaders.userAgent else null)
         ?: fallbackUserAgent?.takeIf { it.isNotBlank() }
         ?: WatchBuddyClient.ANDROID_CHROME_UA
 
-    val cookieHeader = WatchBuddyCookieJar.getCookieHeader(attemptUrl)
-    val requestProps = if (isUsingDirectFallback) {
+    val cookieHeader = WatchBuddyCookieJar.getCookieHeader(step.url)
+    val requestProps = if (step.useDirectHeaders) {
         extractedHeaders.toRequestPropertyMap(cookieHeader)
     } else {
         buildMap {
             if (!cookieHeader.isNullOrBlank()) put("Cookie", cookieHeader)
-            if (attemptUrl.startsWith(WatchBuddyStreamResolver.BASE_URL, ignoreCase = true)) {
+            if (step.url.startsWith(WatchBuddyStreamResolver.BASE_URL, ignoreCase = true)) {
                 put("Referer", "${WatchBuddyStreamResolver.BASE_URL}/")
             }
         }
@@ -779,8 +779,11 @@ private fun buildSenkronMediaSource(
             }
         }
 
-    val mediaItemBuilder = MediaItem.Builder().setUri(attemptUrl)
-    if (subtitleUrl != null) {
+    val mediaItemBuilder = MediaItem.Builder().setUri(step.url)
+    if (step.forceHlsMime) {
+        mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+    }
+    if (step.includeSubtitle && subtitleUrl != null) {
         val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
             .setMimeType(MimeTypes.TEXT_VTT)
             .setLanguage("tr")

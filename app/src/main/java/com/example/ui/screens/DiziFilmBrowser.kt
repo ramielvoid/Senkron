@@ -186,8 +186,12 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = CoralPrimary,
                     unfocusedBorderColor = BorderSubtle,
-                    focusedContainerColor = ObsidianElevated,
-                    unfocusedContainerColor = ObsidianElevated
+                    focusedContainerColor = ObsidianBg,
+                    unfocusedContainerColor = ObsidianBg,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    focusedPlaceholderColor = TextMuted,
+                    unfocusedPlaceholderColor = TextMuted
                 ),
                 modifier = Modifier
                     .weight(1f)
@@ -327,72 +331,7 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
 
 @Composable
 private fun ActivePluginsSection(controller: DiziFilmController) {
-    // Language chips & plugin name filter
     Column(modifier = Modifier.fillMaxSize()) {
-        val languages = controller.availableLanguages
-        if (languages.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item {
-                    FilterChip(
-                        selected = controller.selectedLanguage == null,
-                        onClick = { controller.selectedLanguage = null },
-                        label = { Text("Tümü") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = CoralPrimary,
-                            selectedLabelColor = Color.White,
-                            containerColor = ObsidianElevated,
-                            labelColor = TextSecondary
-                        )
-                    )
-                }
-                items(languages) { lang ->
-                    FilterChip(
-                        selected = controller.selectedLanguage.equals(lang, ignoreCase = true),
-                        onClick = {
-                            controller.selectedLanguage =
-                                if (controller.selectedLanguage.equals(lang, ignoreCase = true)) null else lang
-                        },
-                        label = { Text(lang) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = CoralPrimary,
-                            selectedLabelColor = Color.White,
-                            containerColor = ObsidianElevated,
-                            labelColor = TextSecondary
-                        )
-                    )
-                }
-            }
-        }
-
-        OutlinedTextField(
-            value = controller.pluginNameQuery,
-            onValueChange = { controller.pluginNameQuery = it },
-            placeholder = { Text("Sağlayıcı adına göre filtrele...") },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp)) },
-            trailingIcon = {
-                if (controller.pluginNameQuery.isNotEmpty()) {
-                    IconButton(onClick = { controller.pluginNameQuery = "" }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Filtreyi temizle")
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = TealSync,
-                unfocusedBorderColor = BorderSubtle,
-                focusedContainerColor = ObsidianBg,
-                unfocusedContainerColor = ObsidianBg
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .testTag("watchbuddy_plugin_filter_input")
-        )
-
         Spacer(modifier = Modifier.height(6.dp))
 
         when {
@@ -423,16 +362,12 @@ private fun ActivePluginsSection(controller: DiziFilmController) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.Movie, contentDescription = null, tint = TextMuted, modifier = Modifier.size(40.dp))
                         Text(
-                            text = if (controller.activePlugins.isEmpty()) "Tüm sağlayıcılar silinmiş" else "Eşleşen sağlayıcı yok",
+                            text = "Tüm sağlayıcılar silinmiş",
                             style = MaterialTheme.typography.titleSmall,
                             color = TextPrimary
                         )
                         Text(
-                            text = if (controller.activePlugins.isEmpty()) {
-                                "Silinenler kısmından istediğin sağlayıcıları geri yükleyebilirsin."
-                            } else {
-                                "Farklı bir dil veya isim filtresi deneyebilirsin."
-                            },
+                            text = "Silinenler kısmından istediğin sağlayıcıları geri yükleyebilirsin.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -569,6 +504,47 @@ private fun DeletedProvidersView(controller: DiziFilmController) {
 
         HorizontalDivider(color = BorderSubtle)
 
+        if (controller.deletedPlugins.isNotEmpty()) {
+            OutlinedTextField(
+                value = controller.deletedSearchQuery,
+                onValueChange = { controller.deletedSearchQuery = it },
+                placeholder = { Text("Sağlayıcı adına göre ara...") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                trailingIcon = {
+                    if (controller.deletedSearchQuery.isNotEmpty()) {
+                        IconButton(onClick = { controller.deletedSearchQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Aramayı temizle")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = TealSync,
+                    unfocusedBorderColor = BorderSubtle,
+                    focusedContainerColor = ObsidianBg,
+                    unfocusedContainerColor = ObsidianBg,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    focusedPlaceholderColor = TextMuted,
+                    unfocusedPlaceholderColor = TextMuted
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .testTag("watchbuddy_deleted_search_input")
+            )
+        }
+
+        val visibleDeleted = controller.filteredDeletedPlugins
+
         if (controller.deletedPlugins.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -586,13 +562,30 @@ private fun DeletedProvidersView(controller: DiziFilmController) {
                     )
                 }
             }
+        } else if (visibleDeleted.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = TextMuted, modifier = Modifier.size(36.dp))
+                    Text("Eşleşen silinen sağlayıcı yok", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text(
+                        "Farklı bir sağlayıcı adı deneyebilirsin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(controller.deletedPlugins, key = { it.name }) { rec ->
+                items(visibleDeleted, key = { it.name }) { rec ->
                     Surface(
                         color = ObsidianElevated,
                         shape = RoundedCornerShape(14.dp),
@@ -707,6 +700,10 @@ private fun GlobalSearchResultsSection(controller: DiziFilmController) {
                     if (controller.pluginsNeedsVerification) {
                         TextButton(onClick = { controller.openVerificationDialog() }) {
                             Text("Doğrula", color = TealSync, fontWeight = FontWeight.Bold)
+                        }
+                    } else if (!controller.isGlobalSearching && controller.activeGlobalQuery != null) {
+                        TextButton(onClick = { controller.runGlobalSearch(controller.activeGlobalQuery!!) }) {
+                            Text("Yenile", color = TealSync, fontWeight = FontWeight.Bold)
                         }
                     }
                 }

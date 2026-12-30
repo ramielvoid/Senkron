@@ -129,11 +129,9 @@ class DirectSiteFallback(
                             }
 
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                val host = request?.url?.host?.lowercase().orEmpty()
-                                return allowedHost.isNotEmpty() &&
-                                    host != allowedHost &&
-                                    !host.endsWith(".cloudflare.com") &&
-                                    !host.endsWith(".challenges.cloudflare.com")
+                                val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                // Allow http/https redirects (Turkish sites rotate mirror domains frequently); block non-web schemes
+                                return scheme != "http" && scheme != "https"
                             }
 
                             override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
@@ -150,9 +148,15 @@ class DirectSiteFallback(
                     var lastHtml = ""
                     var stillChallenge = false
                     var finalUrl = targetUrl
-                    while (System.currentTimeMillis() - start < 10_000L) {
+                    var settledPolls = 0
+                    while (System.currentTimeMillis() - start < 11_000L) {
                         val rawTitle = evalJs(wv, "document.title || ''")
                         val title = unquoteJs(rawTitle).lowercase(Locale.ROOT)
+                        val hasContentRaw = evalJs(
+                            wv,
+                            "(function(){return String((document.querySelectorAll('a img, article, .film, .movie, .card, video source, iframe').length));})()"
+                        )
+                        val contentCount = unquoteJs(hasContentRaw).toIntOrNull() ?: 0
                         val rawHtml = evalJs(wv, "document.documentElement ? document.documentElement.outerHTML : ''")
                         val html = unquoteJs(rawHtml)
                         finalUrl = unquoteJs(evalJs(wv, "location.href || ''")).ifBlank { targetUrl }
@@ -164,10 +168,18 @@ class DirectSiteFallback(
                         lastHtml = html
                         stillChallenge = isChl
                         if (!isChl && html.length > 400) {
-                            runCatching { cm?.flush() }
-                            return@withContext DirectFetchResult(200, html, false, finalUrl)
+                            if (contentCount > 0) {
+                                runCatching { cm?.flush() }
+                                return@withContext DirectFetchResult(200, html, false, finalUrl)
+                            }
+                            settledPolls++
+                            // Give SPAs/JS hydration up to ~3 seconds after page finish before settling
+                            if (settledPolls >= 5) {
+                                runCatching { cm?.flush() }
+                                return@withContext DirectFetchResult(200, html, false, finalUrl)
+                            }
                         }
-                        delay(500L)
+                        delay(550L)
                     }
                     runCatching { cm?.flush() }
                     DirectFetchResult(if (stillChallenge) 403 else 200, lastHtml, stillChallenge, finalUrl)
@@ -248,14 +260,18 @@ class DirectSiteFallback(
             val items = linkedMapOf<String, WatchBuddyMediaItem>()
             val anchorRegex = Regex("<a\\b[^>]*href=[\"']([^\"'#][^\"']*)[\"'][^>]*>(.*?)</a>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             val imgRegex = Regex("<img\\b[^>]*>", RegexOption.IGNORE_CASE)
-            val attrSrcRegex = Regex("(?:data-lazy-src|data-src|data-original|src)=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+            val attrSrcRegex = Regex("(?:data-lazy-src|data-src|data-original|data-image|src)=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+            val srcsetRegex = Regex("srcset=[\"']([^\"',\\s]+)", RegexOption.IGNORE_CASE)
+            val bgRegex = Regex("background(?:-image)?\\s*:[^;\"']*url\\([\"']?([^\"')]+)[\"']?\\)", RegexOption.IGNORE_CASE)
             val attrAltRegex = Regex("(?:alt|title)=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-            val headingRegex = Regex("<(?:h[1-6]|span|div)\\b[^>]*class=[\"'][^\"']*(?:title|name|caption|baslik)[^\"']*[\"'][^>]*>(.*?)</(?:h[1-6]|span|div)>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            val headingRegex = Regex("<(?:h[1-6]|span|div)\\b[^>]*class=[\"'][^\"']*(?:title|name|caption|baslik|tt)[^\"']*[\"'][^>]*>(.*?)</(?:h[1-6]|span|div)>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
             for (m in anchorRegex.findAll(html)) {
                 val rawHref = decodeHtmlEntities(m.groupValues[1].trim())
                 val inner = m.groupValues[2]
-                val imgTag = imgRegex.find(inner)?.value ?: continue
+                val imgTag = imgRegex.find(inner)?.value
+                val bgMatch = if (imgTag == null) bgRegex.find(inner)?.groupValues?.get(1)?.trim() else null
+                if (imgTag == null && bgMatch.isNullOrBlank()) continue
 
                 val fullUrl = resolveUrl(rawHref, origin) ?: continue
                 val linkHost = runCatching { Uri.parse(fullUrl).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
@@ -264,12 +280,16 @@ class DirectSiteFallback(
                 if (SKIP_PATH_HINTS.any { lowerUrl.contains(it) }) continue
                 if (fullUrl.trimEnd('/') == origin.trimEnd('/')) continue
 
-                val rawPoster = attrSrcRegex.find(imgTag)?.groupValues?.get(1)?.trim()
+                val rawPoster = imgTag?.let { tag ->
+                    attrSrcRegex.find(tag)?.groupValues?.get(1)?.trim()
+                        ?.takeUnless { it.startsWith("data:image", ignoreCase = true) || it.contains("blank.", true) || it.contains("loading.", true) }
+                        ?: srcsetRegex.find(tag)?.groupValues?.get(1)?.trim()
+                } ?: bgMatch
                 val poster = rawPoster?.takeUnless { it.startsWith("data:image", ignoreCase = true) }
                     ?.let { resolveUrl(decodeHtmlEntities(it), origin) }
 
                 val title = headingRegex.find(inner)?.groupValues?.get(1)?.let(::stripTags)?.takeIf { it.length >= 2 }
-                    ?: attrAltRegex.find(imgTag)?.groupValues?.get(1)?.let(::decodeHtmlEntities)?.trim()?.takeIf { it.length >= 2 }
+                    ?: imgTag?.let { attrAltRegex.find(it)?.groupValues?.get(1) }?.let(::decodeHtmlEntities)?.trim()?.takeIf { it.length >= 2 }
                     ?: stripTags(inner).takeIf { it.length in 2..120 }
                     ?: continue
 

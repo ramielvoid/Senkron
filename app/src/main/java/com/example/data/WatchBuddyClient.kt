@@ -3,6 +3,8 @@ package com.example.data
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -46,9 +48,25 @@ class WatchBuddyClient(
     private val pluginMainUrlCache = ConcurrentHashMap<String, String>()
     private val mainPageCache = ConcurrentHashMap<String, CacheEntry<List<WatchBuddyMediaItem>>>()
     private val itemDetailCache = ConcurrentHashMap<String, CacheEntry<WatchBuddyContentDetail>>()
+    private val paceMutex = Mutex()
+
+    @Volatile
+    private var lastApiRequestMs = 0L
 
     private fun effectiveUserAgent(): String =
         webBridge?.cachedUserAgent?.takeIf { it.isNotBlank() } ?: ANDROID_CHROME_UA
+
+    private suspend fun awaitApiPace(minGapMs: Long = 240L) {
+        if (minGapMs <= 0L) return
+        paceMutex.withLock {
+            val now = System.currentTimeMillis()
+            val waitMs = (lastApiRequestMs + minGapMs) - now
+            if (waitMs > 0L) {
+                delay(waitMs)
+            }
+            lastApiRequestMs = System.currentTimeMillis()
+        }
+    }
 
     suspend fun getAllPlugins(forceRefresh: Boolean = false): Result<List<WatchBuddyPlugin>> {
         val now = System.currentTimeMillis()
@@ -153,11 +171,18 @@ class WatchBuddyClient(
             val decodedCategoryUrl = decodeUrlComponent(encodedUrl)
             val root = fetchMainPageJson(pluginName, encodedUrl, encodedCategory, page, forceRaw = false)
             val providerErr = extractProviderError(root)
-            val finalRoot = if (providerErr != null && providerErr.status in setOf(400, 403, 404)) {
-                // Retry once using decoded raw parameters in case WatchBuddy double-decoded
+            val finalRoot = if (providerErr != null && providerErr.status in setOf(400, 403, 404, 429, 503)) {
+                delay(750L)
+                // First retry using decoded raw parameters (handles double-encoding & burst WAF 403s)
                 val decodedCatName = decodeUrlComponent(encodedCategory)
                 val retryRoot = runCatching {
-                    fetchMainPageJson(pluginName, decodedCategoryUrl, decodedCatName, page, forceRaw = true)
+                    fetchMainPageJson(
+                        pluginName = pluginName,
+                        encodedUrl = if (providerErr.status in setOf(400, 403, 404)) decodedCategoryUrl else encodedUrl,
+                        encodedCategory = if (providerErr.status in setOf(400, 403, 404)) decodedCatName else encodedCategory,
+                        page = page,
+                        forceRaw = providerErr.status in setOf(400, 403, 404)
+                    )
                 }.getOrNull()
                 if (retryRoot != null && extractProviderError(retryRoot) == null && extractResultArray(retryRoot).length() > 0) {
                     retryRoot
@@ -231,17 +256,27 @@ class WatchBuddyClient(
         page: Int = 1
     ): Result<List<WatchBuddyMediaItem>> {
         return runCatchingApi {
-            val url = "$cleanBase/api/v1/search".toHttpUrl().newBuilder()
-                .addQueryParameter("query", query)
-                .addQueryParameter("plugin", pluginName)
-                .addQueryParameter("page", page.toString())
-                .build()
-            val root = getJson(url)
-            val providerErr = extractProviderError(root)
+            val firstRoot = fetchSearchJson(pluginName, query, page)
+            var root = firstRoot
+            var providerErr = extractProviderError(root)
+            if (providerErr != null && (providerErr.status == 403 || providerErr.status == 429 || providerErr.status == 503)) {
+                delay(700L)
+                val retryRoot = runCatching { fetchSearchJson(pluginName, query, page) }.getOrNull()
+                if (retryRoot != null && extractProviderError(retryRoot) == null) {
+                    root = retryRoot
+                    providerErr = null
+                }
+            }
+
             if (providerErr != null && (providerErr.status == 403 || providerErr.status == 429 || providerErr.status == 503)) {
                 val fb = directFallback
-                val mainUrl = pluginMainUrlCache[WatchBuddyPrefs.normalizeKey(pluginName)]
-                val searchUrl = DirectSiteFallback.buildSearchUrl(mainUrl, null, query)
+                val cachedMain = pluginMainUrlCache[WatchBuddyPrefs.normalizeKey(pluginName)]
+                    ?: runCatching {
+                        getPlugin(pluginName).getOrNull()?.let { p ->
+                            p.mainUrl ?: p.mainPage.firstOrNull()?.encodedUrl?.let(::decodeUrlComponent)
+                        }
+                    }.getOrNull()
+                val searchUrl = DirectSiteFallback.buildSearchUrl(cachedMain, null, query)
                 if (fb != null && !searchUrl.isNullOrBlank()) {
                     val fetch = fb.fetchHtml(searchUrl)
                     val items = if (!fetch.isChallenge && fetch.html.isNotBlank()) {
@@ -255,7 +290,7 @@ class WatchBuddyClient(
                     throw WatchBuddyProviderBlockedException(
                         statusCode = providerErr.status,
                         pluginName = pluginName,
-                        targetUrl = mainUrl ?: searchUrl,
+                        targetUrl = cachedMain ?: searchUrl,
                         message = if (fetch.isChallenge) {
                             "$pluginName araması doğrulama istiyor (403)."
                         } else {
@@ -266,9 +301,29 @@ class WatchBuddyClient(
                 }
             }
             throwIfProviderError(root, pluginName, pluginMainUrlCache[WatchBuddyPrefs.normalizeKey(pluginName)])
-            val array = extractResultArray(root)
-            parseMediaItems(array, pluginName)
+            val primaryItems = parseMediaItems(extractResultArray(root), pluginName)
+            if (primaryItems.isNotEmpty()) return@runCatchingApi primaryItems
+
+            // Many Turkish providers miss results when query contains diacritics (e.g. "örümcek adam" -> "orumcek adam")
+            val asciiQuery = foldTurkish(query)
+            if (asciiQuery != query.trim() && asciiQuery.length >= 2) {
+                val asciiRoot = runCatching { fetchSearchJson(pluginName, asciiQuery, page) }.getOrNull()
+                if (asciiRoot != null && extractProviderError(asciiRoot) == null) {
+                    val asciiItems = parseMediaItems(extractResultArray(asciiRoot), pluginName)
+                    if (asciiItems.isNotEmpty()) return@runCatchingApi asciiItems
+                }
+            }
+            emptyList()
         }
+    }
+
+    private suspend fun fetchSearchJson(pluginName: String, query: String, page: Int): JSONObject {
+        val url = "$cleanBase/api/v1/search".toHttpUrl().newBuilder()
+            .addQueryParameter("query", query.trim())
+            .addQueryParameter("plugin", pluginName)
+            .addQueryParameter("page", page.toString())
+            .build()
+        return getJson(url)
     }
 
     suspend fun loadItem(
@@ -326,12 +381,22 @@ class WatchBuddyClient(
             val builder = "$cleanBase/api/v1/load_links".toHttpUrl().newBuilder()
                 .addQueryParameter("plugin", pluginName)
             addSmartQueryParam(builder, "encoded_url", targetUrl)
+            val reqUrl = builder.build()
 
-            val root = getJson(builder.build())
-            val providerErr = extractProviderError(root)
+            var root = getJson(reqUrl)
+            var providerErr = extractProviderError(root)
+            if (providerErr != null && (providerErr.status == 403 || providerErr.status == 429 || providerErr.status == 503)) {
+                delay(650L)
+                val retryRoot = runCatching { getJson(reqUrl) }.getOrNull()
+                if (retryRoot != null && extractProviderError(retryRoot) == null) {
+                    root = retryRoot
+                    providerErr = null
+                }
+            }
+
+            val decodedTarget = decodeUrlComponent(targetUrl)
             if (providerErr != null && (providerErr.status == 403 || providerErr.status == 429 || providerErr.status == 503)) {
                 val fb = directFallback
-                val decodedTarget = decodeUrlComponent(targetUrl)
                 if (fb != null) {
                     val fetch = fb.fetchHtml(decodedTarget)
                     val links = if (!fetch.isChallenge && fetch.html.isNotBlank()) {
@@ -355,10 +420,30 @@ class WatchBuddyClient(
                     )
                 }
             }
-            throwIfProviderError(root, pluginName, targetUrl)
-            val array = extractResultArray(root)
-            parseVideoLinks(array)
+            throwIfProviderError(root, pluginName, decodedTarget)
+            val array = extractLinksArray(root)
+            val parsed = parseVideoLinks(array)
+            if (parsed.isNotEmpty()) return@runCatchingApi parsed
+
+            // Last-chance direct HTML scan when API returns empty without error
+            val fb = directFallback
+            if (fb != null && decodedTarget.startsWith("http", ignoreCase = true)) {
+                val fetch = fb.fetchHtml(decodedTarget)
+                if (!fetch.isChallenge && fetch.html.isNotBlank()) {
+                    val directLinks = DirectSiteFallback.parseVideoLinks(fetch.html, fetch.finalUrl.ifBlank { decodedTarget })
+                    if (directLinks.isNotEmpty()) return@runCatchingApi directLinks
+                }
+            }
+            emptyList()
         }
+    }
+
+    private fun extractLinksArray(root: JSONObject): JSONArray {
+        root.optJSONArray("result")?.let { return it }
+        root.optJSONArray("links")?.let { return it }
+        root.optJSONArray("streams")?.let { return it }
+        root.optJSONArray("data")?.let { return it }
+        return extractResultArray(root)
     }
 
     private fun parseVideoLinks(array: JSONArray): List<WatchBuddyVideoLink> {
@@ -366,26 +451,26 @@ class WatchBuddyClient(
             for (i in 0 until array.length()) {
                 val obj = array.optJSONObject(i) ?: continue
                 val rawStreamUrl = obj.optString("url", "").trim()
+                    .ifBlank { obj.optString("file", "").trim() }
+                    .ifBlank { obj.optString("src", "").trim() }
                 val streamUrl = WatchBuddyStreamResolver.normalizeAssetUrl(rawStreamUrl, cleanBase) ?: continue
-                val name = obj.optString("name", "").trim().ifEmpty { "Kaynak ${i + 1}" }
+                val name = obj.optString("name", "").trim()
+                    .ifBlank { obj.optString("label", "").trim() }
+                    .ifEmpty { "Kaynak ${i + 1}" }
                 val referer = obj.optString("referer", "").trim()
+                    .ifBlank { obj.optString("referrer", "").trim() }
                 val userAgent = obj.optString("user_agent", "").trim()
+                    .ifBlank { obj.optString("userAgent", "").trim() }
 
                 val extraHeaders = linkedMapOf<String, String>()
-                obj.optJSONObject("extra_headers")?.let { hdrObj ->
-                    val keys = hdrObj.keys()
-                    while (keys.hasNext()) {
-                        val k = keys.next()
-                        val v = hdrObj.optString(k, "").trim()
-                        if (v.isNotEmpty()) extraHeaders[k] = v
-                    }
-                }
-                obj.optJSONObject("headers")?.let { hdrObj ->
-                    val keys = hdrObj.keys()
-                    while (keys.hasNext()) {
-                        val k = keys.next()
-                        val v = hdrObj.optString(k, "").trim()
-                        if (v.isNotEmpty() && !extraHeaders.containsKey(k)) extraHeaders[k] = v
+                listOf("extra_headers", "headers", "http_headers").forEach { key ->
+                    obj.optJSONObject(key)?.let { hdrObj ->
+                        val keys = hdrObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = hdrObj.optString(k, "").trim()
+                            if (v.isNotEmpty() && !extraHeaders.containsKey(k)) extraHeaders[k] = v
+                        }
                     }
                 }
 
@@ -436,6 +521,7 @@ class WatchBuddyClient(
         allowEmptyOn404: Boolean = false,
         retryOn429: Boolean = true
     ): JSONObject {
+        awaitApiPace()
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", effectiveUserAgent())
@@ -809,6 +895,14 @@ class WatchBuddyClient(
                 URLDecoder.decode(raw.replace("+", " "), "UTF-8")
             }.getOrDefault(raw)
         }
+
+        fun foldTurkish(input: String): String = input.trim()
+            .replace('ç', 'c').replace('Ç', 'C')
+            .replace('ğ', 'g').replace('Ğ', 'G')
+            .replace('ı', 'i').replace('İ', 'I')
+            .replace('ö', 'o').replace('Ö', 'O')
+            .replace('ş', 's').replace('Ş', 'S')
+            .replace('ü', 'u').replace('Ü', 'U')
     }
 }
 

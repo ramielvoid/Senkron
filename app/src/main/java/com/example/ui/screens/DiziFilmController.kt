@@ -75,8 +75,7 @@ class DiziFilmController(
         private set
 
     // Home filters & Global search
-    var pluginNameQuery by mutableStateOf("")
-    var selectedLanguage by mutableStateOf<String?>(null)
+    var deletedSearchQuery by mutableStateOf("")
     var globalSearchInput by mutableStateOf("")
     var activeGlobalQuery by mutableStateOf<String?>(null)
         private set
@@ -87,6 +86,8 @@ class DiziFilmController(
     var globalSearchTotal by mutableIntStateOf(0)
         private set
     var globalSearchError by mutableStateOf<String?>(null)
+        private set
+    var globalBlockedCount by mutableIntStateOf(0)
         private set
     var globalResults by mutableStateOf<List<WatchBuddyMediaItem>>(emptyList())
         private set
@@ -155,30 +156,18 @@ class DiziFilmController(
     private var pluginSearchJob: Job? = null
     private var detailJob: Job? = null
     private var linksJob: Job? = null
-    private val categorySemaphore = Semaphore(2)
-
-    val availableLanguages: List<String>
-        get() {
-            val priority = listOf("TR", "EN")
-            val langs = activePlugins
-                .map { it.language.trim().uppercase(Locale.ROOT) }
-                .filter { it.isNotEmpty() }
-                .distinct()
-            val prioritized = priority.filter { it in langs }
-            val rest = langs.filterNot { it in priority }.sorted()
-            return prioritized + rest
-        }
+    private val categorySemaphore = Semaphore(1)
 
     val filteredActivePlugins: List<WatchBuddyPlugin>
+        get() = activePlugins
+
+    val filteredDeletedPlugins: List<DeletedPluginRecord>
         get() {
-            val q = pluginNameQuery.trim().lowercase(Locale.ROOT)
-            val lang = selectedLanguage
-            return activePlugins.filter { plugin ->
-                val matchesLang = lang == null || plugin.language.equals(lang, ignoreCase = true)
-                val matchesName = q.isEmpty() ||
-                    plugin.name.lowercase(Locale.ROOT).contains(q) ||
-                    plugin.description.lowercase(Locale.ROOT).contains(q)
-                matchesLang && matchesName
+            val q = deletedSearchQuery.trim().lowercase(Locale.ROOT)
+            if (q.isEmpty()) return deletedPlugins
+            return deletedPlugins.filter { rec ->
+                rec.name.lowercase(Locale.ROOT).contains(q) ||
+                    rec.description.lowercase(Locale.ROOT).contains(q)
             }
         }
 
@@ -269,10 +258,6 @@ class DiziFilmController(
     private fun syncPluginLists() {
         activePlugins = prefs.filterActivePlugins(remotePlugins)
         deletedPlugins = prefs.buildDeletedListWithRemoteMetadata(remotePlugins)
-        val sel = selectedLanguage
-        if (sel != null && activePlugins.none { it.language.equals(sel, ignoreCase = true) }) {
-            selectedLanguage = null
-        }
     }
 
     fun deletePlugin(plugin: WatchBuddyPlugin) {
@@ -312,6 +297,7 @@ class DiziFilmController(
     }
 
     fun openDeletedView() {
+        deletedSearchQuery = ""
         backStack = backStack + DiziFilmRoute.Deleted
     }
 
@@ -320,6 +306,9 @@ class DiziFilmController(
         val popped = backStack.last()
         backStack = backStack.dropLast(1)
         when (popped) {
+            DiziFilmRoute.Deleted -> {
+                deletedSearchQuery = ""
+            }
             is DiziFilmRoute.ContentDetail -> {
                 detailJob?.cancel()
                 linksJob?.cancel()
@@ -359,13 +348,15 @@ class DiziFilmController(
 
         globalSearchCompleted = 0
         globalSearchTotal = targets.size
+        globalBlockedCount = 0
         isGlobalSearching = true
 
         globalSearchJob = scope.launch {
-            val semaphore = Semaphore(3)
+            val semaphore = Semaphore(2)
             val accumulated = mutableListOf<WatchBuddyMediaItem>()
             var rateLimitedMessage: String? = null
             var hitVerification = false
+            var blockedCount = 0
 
             targets.map { plugin ->
                 async {
@@ -379,15 +370,24 @@ class DiziFilmController(
                                 globalResults = rankResults(accumulated, query)
                             }
                         }.onFailure { err ->
-                            if (err is WatchBuddyRateLimitException) {
-                                rateLimitedMessage = err.message
-                                hitVerification = err.requiresVerification
+                            when (err) {
+                                is WatchBuddyRateLimitException -> {
+                                    if (err.statusCode == 429 || err.requiresVerification) {
+                                        rateLimitedMessage = err.message
+                                        hitVerification = err.requiresVerification
+                                    } else {
+                                        blockedCount += 1
+                                        globalBlockedCount = blockedCount
+                                    }
+                                }
+                                is WatchBuddyProviderBlockedException -> {
+                                    blockedCount += 1
+                                    globalBlockedCount = blockedCount
+                                }
                             }
                         }
                         globalSearchCompleted += 1
-                        if (targets.size > 20) {
-                            kotlinx.coroutines.delay(90L)
-                        }
+                        delay(if (targets.size > 20) 140L else 220L)
                     }
                 }
             }.awaitAll()
@@ -398,6 +398,10 @@ class DiziFilmController(
                 if (hitVerification) {
                     pluginsNeedsVerification = true
                 }
+            } else if (blockedCount > 0 && accumulated.isEmpty()) {
+                globalSearchError = "$blockedCount sağlayıcı erişim engeli verdi (403). Farklı bir sağlayıcı deneyebilir veya biraz bekleyebilirsin."
+            } else if (blockedCount > 0) {
+                globalSearchError = "$blockedCount / ${targets.size} sağlayıcı erişim engeli verdi (403), kalan sonuçlar aşağıda."
             }
         }
     }
@@ -409,6 +413,7 @@ class DiziFilmController(
         globalResults = emptyList()
         globalSelectedPluginFilter = null
         globalSearchError = null
+        globalBlockedCount = 0
         isGlobalSearching = false
     }
 
@@ -463,7 +468,7 @@ class DiziFilmController(
                         )
                     }
                 )
-                delay(140L)
+                delay(360L)
             }
         }
     }

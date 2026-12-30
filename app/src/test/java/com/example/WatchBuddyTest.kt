@@ -324,6 +324,110 @@ class WatchBuddyTest {
         assertEquals("Anıtkabir'in Yapımı", items.first().title)
         assertEquals("https://filmmirasim.ktb.gov.tr/tr/film/anitkabir-yapimi", items.first().url)
     }
+
+    @Test
+    fun playbackPlanPrioritizesDirectThenProxyThenNoSubtitleThenHls() {
+        val link = WatchBuddyVideoLink(
+            name = "1080p",
+            url = "https://cdn.example.net/stream/master.m3u8",
+            referer = "https://setfilmizle.example/",
+            userAgent = "CustomUA/2.0",
+            extraHeaders = mapOf(
+                "Host" to "bad-host.example",
+                "Accept-Encoding" to "br",
+                "X-Token" to "ok"
+            )
+        )
+        val proxied = WatchBuddyStreamResolver.buildPlayableRoomUrl(link)
+        val extracted = WatchBuddyStreamResolver.extractStreamHeaders(proxied)
+        val reqProps = extracted.toRequestPropertyMap()
+        assertFalse(reqProps.containsKey("Host"))
+        assertFalse(reqProps.containsKey("Accept-Encoding"))
+        assertEquals("ok", reqProps["X-Token"])
+
+        val plan = WatchBuddyStreamResolver.buildPlaybackPlan(proxied, hasSubtitle = true)
+        assertEquals(5, plan.size)
+        // Step 0: Direct from user IP with full headers
+        assertEquals("https://cdn.example.net/stream/master.m3u8", plan[0].url)
+        assertTrue(plan[0].useDirectHeaders)
+        assertTrue(plan[0].includeSubtitle)
+        // Step 1: Fallback to WatchBuddy proxy
+        assertTrue(plan[1].url.contains("/proxy/video"))
+        assertFalse(plan[1].useDirectHeaders)
+        // Step 2: Direct without subtitle (prevents /proxy/subtitle 404 killing video)
+        assertTrue(plan[2].useDirectHeaders)
+        assertFalse(plan[2].includeSubtitle)
+        // Step 3: Proxy without subtitle
+        assertTrue(plan[3].url.contains("/proxy/video"))
+        assertFalse(plan[3].includeSubtitle)
+        // Step 4: Forced HLS MIME
+        assertTrue(plan[4].forceHlsMime)
+    }
+
+    @Test
+    fun searchRetriesWithAsciiFoldedTurkishQueryWhenOriginalIsEmpty() {
+        val seenQueries = mutableListOf<String?>()
+        val fakeClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val q = req.url.queryParameter("query")
+                seenQueries.add(q)
+                val body = if (q == "orumcek adam") {
+                    """{"result":[{"title":"Örümcek Adam: Örümcek Evreninde","url":"https://setfilmizle.example/spiderman"}]}"""
+                } else {
+                    """{"result":[]}"""
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody(null))
+                    .build()
+            }
+            .build()
+
+        val client = WatchBuddyClient(baseUrl = "https://stream.watchbuddy.tv", httpClient = fakeClient)
+        val res = kotlinx.coroutines.runBlocking { client.searchInPlugin("SetFilmIzle", "örümcek adam") }
+        assertTrue(res.isSuccess)
+        assertEquals(listOf("örümcek adam", "orumcek adam"), seenQueries)
+        assertEquals(1, res.getOrThrow().size)
+    }
+
+    @Test
+    fun mainPageRecoversFromTransientBurst403ViaPacedRetry() {
+        var calls = 0
+        val fakeClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                calls++
+                val body = if (calls == 1) {
+                    """{"result":[],"provider_error":{"status_code":403,"detail":"Too fast"}}"""
+                } else {
+                    """{"result":[{"title":"Vahşi Gece 2","url":"https://fullhd.example/vahsi-gece-2"}]}"""
+                }
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody(null))
+                    .build()
+            }
+            .build()
+
+        val client = WatchBuddyClient(baseUrl = "https://stream.watchbuddy.tv", httpClient = fakeClient)
+        val res = kotlinx.coroutines.runBlocking {
+            client.getMainPage(
+                pluginName = "FullHDFilmizlesene",
+                encodedUrl = "https%3A%2F%2Ffullhd.example%2Fen-cok-izlenenler",
+                encodedCategory = "En+%C3%87ok+%C4%B0zlenenler",
+                page = 1
+            )
+        }
+        assertTrue(res.isSuccess)
+        assertEquals(2, calls)
+        assertEquals("Vahşi Gece 2", res.getOrThrow().first().title)
+    }
 }
 
 

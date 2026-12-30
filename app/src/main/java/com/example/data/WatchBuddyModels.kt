@@ -96,7 +96,7 @@ object WatchBuddyStreamResolver {
         return false
     }
 
-    private fun looksLikeDirectMedia(url: String): Boolean {
+    fun looksLikeDirectMedia(url: String): Boolean {
         val lower = url.lowercase()
         return lower.contains(".m3u8") ||
             lower.contains(".m3u") ||
@@ -156,8 +156,13 @@ object WatchBuddyStreamResolver {
                 builder.appendQueryParameter("referer", link.referer)
             }
             if (link.extraHeaders.isNotEmpty()) {
-                val json = org.json.JSONObject(link.extraHeaders).toString()
-                builder.appendQueryParameter("extra_headers", json)
+                val safeExtras = link.extraHeaders.filterKeys { k ->
+                    k.isNotBlank() && k.lowercase() !in RESTRICTED_EXTRA_HEADERS
+                }
+                if (safeExtras.isNotEmpty()) {
+                    val json = org.json.JSONObject(safeExtras).toString()
+                    builder.appendQueryParameter("extra_headers", json)
+                }
             }
             val candidate = builder.build().toString()
             if (candidate.length <= MAX_FIRESTORE_URL_LEN) candidate else rawUrl
@@ -190,6 +195,10 @@ object WatchBuddyStreamResolver {
         return streamUrl.take(2000)
     }
 
+    private val RESTRICTED_EXTRA_HEADERS = setOf(
+        "host", "content-length", "accept-encoding", "connection", "transfer-encoding"
+    )
+
     data class StreamRequestHeaders(
         val targetUrl: String,
         val userAgent: String?,
@@ -202,7 +211,16 @@ object WatchBuddyStreamResolver {
             if (!referer.isNullOrBlank()) map["Referer"] = referer
             if (!origin.isNullOrBlank()) map["Origin"] = origin
             extraHeaders.forEach { (k, v) ->
-                if (k.isNotBlank() && v.isNotBlank() && !k.equals("User-Agent", ignoreCase = true)) {
+                val lower = k.lowercase()
+                if (
+                    k.isNotBlank() &&
+                    v.isNotBlank() &&
+                    lower !in RESTRICTED_EXTRA_HEADERS &&
+                    lower != "user-agent" &&
+                    lower != "cookie" &&
+                    !(lower == "referer" && map.containsKey("Referer")) &&
+                    !(lower == "origin" && map.containsKey("Origin"))
+                ) {
                     map[k] = v
                 }
             }
@@ -211,6 +229,72 @@ object WatchBuddyStreamResolver {
             }
             return map
         }
+    }
+
+    data class PlaybackPlanStep(
+        val url: String,
+        val useDirectHeaders: Boolean,
+        val includeSubtitle: Boolean,
+        val forceHlsMime: Boolean = false
+    )
+
+    /**
+     * Builds an ordered recovery ladder for native ExoPlayer.
+     * Native ExoPlayer has no browser CORS restriction and can send Referer/Origin/User-Agent
+     * directly from the user's residential IP, bypassing datacenter 403/404 blocks on /proxy/video.
+     * If a token is IP-pinned to WatchBuddy's server, the next step immediately flips to /proxy/video.
+     * Later steps drop external subtitles so a 404 on /proxy/subtitle never kills video playback.
+     */
+    fun buildPlaybackPlan(
+        baseVideoUrl: String,
+        hasSubtitle: Boolean
+    ): List<PlaybackPlanStep> {
+        val extracted = extractStreamHeaders(baseVideoUrl)
+        val isProxied = baseVideoUrl.contains("/proxy/video")
+        if (!isProxied) {
+            val steps = mutableListOf<PlaybackPlanStep>()
+            val proxyUrl = Uri.parse("$BASE_URL/proxy/video").buildUpon()
+                .appendQueryParameter("url", baseVideoUrl)
+                .build()
+                .toString()
+            steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = hasSubtitle))
+            steps.add(PlaybackPlanStep(proxyUrl, useDirectHeaders = false, includeSubtitle = false))
+            if (hasSubtitle) {
+                steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = false))
+            }
+            steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = false, forceHlsMime = true))
+            return steps
+        }
+
+        val directUrl = extracted.targetUrl
+        val canTryDirectFirst = directUrl.startsWith("https://", ignoreCase = true) &&
+            (looksLikeDirectMedia(directUrl) || isIpPinnedUrl(directUrl))
+
+        val steps = mutableListOf<PlaybackPlanStep>()
+        if (canTryDirectFirst) {
+            // 1. Direct from user's device IP with full extracted headers (fastest, avoids datacenter 403/404)
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = hasSubtitle))
+            // 2. Fallback to WatchBuddy proxy (handles tokens IP-locked to WatchBuddy server)
+            steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = hasSubtitle))
+            // 3. Direct without external subtitle (prevents /proxy/subtitle 404 from breaking video)
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = false))
+            // 4. Proxy without external subtitle
+            steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = false))
+            // 5. Direct forced as HLS (handles disguised .txt / extensionless playlists)
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = false, forceHlsMime = true))
+        } else {
+            // 1. Proxy first (e.g. plain http:// or unknown non-media URL)
+            steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = hasSubtitle))
+            // 2. Direct with full headers
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = hasSubtitle))
+            // 3. Proxy without external subtitle
+            steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = false))
+            // 4. Direct without external subtitle
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = false))
+            // 5. Direct forced as HLS
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = false, forceHlsMime = true))
+        }
+        return steps.distinct()
     }
 
     /**
