@@ -37,9 +37,15 @@ class WatchBuddyClient(
     private val httpClient: OkHttpClient = defaultHttpClient(),
     val webBridge: WatchBuddyWebBridge? = null,
     private val directFallback: DirectSiteFallback? = null,
-    private val hdDirectClient: HdFilmCehennemiDirectClient = HdFilmCehennemiDirectClient(directFallback)
+    private val hdDirectClient: HdFilmCehennemiDirectClient = HdFilmCehennemiDirectClient(directFallback),
+    private val fullHdDirectClient: FullHdFilmizleseneDirectClient = FullHdFilmizleseneDirectClient(directFallback)
 ) {
     private val cleanBase = baseUrl.trim().trimEnd('/')
+
+    fun updateDirectSiteDomains(hdFilmUrl: String, fullHdUrl: String) {
+        hdDirectClient.setConfiguredBaseUrl(hdFilmUrl)
+        fullHdDirectClient.setConfiguredBaseUrl(fullHdUrl)
+    }
 
     private data class CacheEntry<T>(val value: T, val expiresAtMs: Long)
 
@@ -131,8 +137,10 @@ class WatchBuddyClient(
                 }
             }
             val directFirst = HdFilmCehennemiDirectClient.createPlugin()
-            val combined = listOf(directFirst) + sorted.filterNot {
-                HdFilmCehennemiDirectClient.isDirectPlugin(it.name)
+            val fullHdSecond = FullHdFilmizleseneDirectClient.createPlugin()
+            val combined = listOf(directFirst, fullHdSecond) + sorted.filterNot {
+                HdFilmCehennemiDirectClient.isDirectPlugin(it.name) ||
+                    FullHdFilmizleseneDirectClient.isFullHdPlugin(it.name)
             }
             pluginsCache = CacheEntry(combined, now + PLUGINS_TTL_MS)
             combined
@@ -142,6 +150,9 @@ class WatchBuddyClient(
     suspend fun getPlugin(pluginName: String): Result<WatchBuddyPlugin> {
         if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
             return Result.success(HdFilmCehennemiDirectClient.createPlugin())
+        }
+        if (FullHdFilmizleseneDirectClient.isFullHdPlugin(pluginName)) {
+            return Result.success(FullHdFilmizleseneDirectClient.createPlugin())
         }
         val now = System.currentTimeMillis()
         pluginDetailCache[pluginName]?.takeIf { it.expiresAtMs > now }?.let {
@@ -172,6 +183,9 @@ class WatchBuddyClient(
     ): Result<List<WatchBuddyMediaItem>> {
         if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
             return hdDirectClient.getMainPage(encodedUrl, page)
+        }
+        if (FullHdFilmizleseneDirectClient.isFullHdPlugin(pluginName)) {
+            return fullHdDirectClient.getMainPage(encodedUrl, page)
         }
         val cacheKey = "$pluginName|$encodedUrl|$encodedCategory|$page"
         val now = System.currentTimeMillis()
@@ -269,6 +283,9 @@ class WatchBuddyClient(
         if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
             return hdDirectClient.search(query)
         }
+        if (FullHdFilmizleseneDirectClient.isFullHdPlugin(pluginName)) {
+            return fullHdDirectClient.search(query)
+        }
         return runCatchingApi {
             val firstRoot = fetchSearchJson(pluginName, query, page)
             var root = firstRoot
@@ -347,6 +364,9 @@ class WatchBuddyClient(
         if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
             return hdDirectClient.loadItem(itemUrl)
         }
+        if (FullHdFilmizleseneDirectClient.isFullHdPlugin(pluginName)) {
+            return fullHdDirectClient.loadItem(itemUrl)
+        }
         val cacheKey = "$pluginName|$itemUrl"
         val now = System.currentTimeMillis()
         itemDetailCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let {
@@ -396,6 +416,9 @@ class WatchBuddyClient(
     ): Result<List<WatchBuddyVideoLink>> {
         if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
             return hdDirectClient.loadLinks(targetUrl)
+        }
+        if (FullHdFilmizleseneDirectClient.isFullHdPlugin(pluginName)) {
+            return fullHdDirectClient.loadLinks(targetUrl)
         }
         return runCatchingApi {
             val builder = "$cleanBase/api/v1/load_links".toHttpUrl().newBuilder()

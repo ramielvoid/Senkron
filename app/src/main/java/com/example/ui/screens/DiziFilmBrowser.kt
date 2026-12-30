@@ -88,6 +88,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.DeletedPluginRecord
+import com.example.data.FullHdFilmizleseneDirectClient
 import com.example.data.HdFilmCehennemiDirectClient
 import com.example.data.StremioAddonClient
 import com.example.data.WatchBuddyCategory
@@ -162,11 +163,18 @@ fun DiziFilmTabContent(
 private fun ProvidersHomeView(controller: DiziFilmController) {
     val activeQuery = controller.activeGlobalQuery
     val inStremio = controller.useStremioMode
-    val activePlugin = if (inStremio) controller.stremioPlugin else controller.directPlugin
+    val inFullHd = controller.useFullHdMode
+    val inHdFilm = controller.sourceMode == DiziFilmSourceMode.DIRECT
+    val activePlugin = when (controller.sourceMode) {
+        DiziFilmSourceMode.STREMIO -> controller.stremioPlugin
+        DiziFilmSourceMode.DIRECT -> controller.directPlugin
+        DiziFilmSourceMode.FULLHD -> controller.fullHdPlugin
+    }
     val usesAccentTeal = inStremio
+    val siteLabel = controller.currentDirectDomainLabel()
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Source mode switch: Stremio or Direct site
+        // Source mode switch: Stremio, HDFilm, or FullHD
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -197,15 +205,14 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
                 ),
                 modifier = Modifier.testTag("source_mode_stremio_chip")
             )
-            val inDirect = !inStremio
             FilterChip(
-                selected = inDirect,
+                selected = inHdFilm,
                 onClick = { controller.selectSourceMode(DiziFilmSourceMode.DIRECT) },
                 label = {
                     Text(
                         text = "HDFilm",
                         maxLines = 1,
-                        fontWeight = if (inDirect) FontWeight.Bold else FontWeight.Medium
+                        fontWeight = if (inHdFilm) FontWeight.Bold else FontWeight.Medium
                     )
                 },
                 colors = FilterChipDefaults.filterChipColors(
@@ -216,16 +223,42 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
                 ),
                 border = FilterChipDefaults.filterChipBorder(
                     enabled = true,
-                    selected = inDirect,
+                    selected = inHdFilm,
                     borderColor = BorderSubtle,
                     selectedBorderColor = CoralPrimary.copy(alpha = 0.6f)
                 ),
                 modifier = Modifier.testTag("source_mode_direct_chip")
             )
+            FilterChip(
+                selected = inFullHd,
+                onClick = { controller.selectSourceMode(DiziFilmSourceMode.FULLHD) },
+                label = {
+                    Text(
+                        text = "FullHD",
+                        maxLines = 1,
+                        fontWeight = if (inFullHd) FontWeight.Bold else FontWeight.Medium
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = CoralPrimaryContainer,
+                    selectedLabelColor = CoralPrimary,
+                    containerColor = ObsidianElevated,
+                    labelColor = TextSecondary
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = inFullHd,
+                    borderColor = BorderSubtle,
+                    selectedBorderColor = CoralPrimary.copy(alpha = 0.6f)
+                ),
+                modifier = Modifier.testTag("source_mode_fullhd_chip")
+            )
         }
 
         if (inStremio) {
             StremioAddonConnectionCard(controller = controller)
+        } else {
+            DirectSiteDomainCard(controller = controller)
         }
 
         // Search Bar
@@ -241,7 +274,7 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
                 onValueChange = { controller.globalSearchInput = it },
                 placeholder = {
                     Text(
-                        if (inStremio) "Film veya dizi ara (Stremio)..." else "hdfilmcehennemi.nl'de ara...",
+                        if (inStremio) "Film veya dizi ara (Stremio)..." else "$siteLabel'de ara...",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -306,7 +339,8 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
                     text = when {
                         activeQuery != null -> "Arama Sonuçları"
                         inStremio -> controller.connectedStremioManifest?.name ?: "Stremio Eklentisi"
-                        else -> "HDFilmCehennemi.nl"
+                        inFullHd -> "FullHDFilmizlesene"
+                        else -> "HDFilmCehennemi"
                     },
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = TextPrimary,
@@ -398,6 +432,120 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
                         color = TextSecondary,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectSiteDomainCard(controller: DiziFilmController) {
+    val label = controller.currentDirectDomainLabel()
+    Surface(
+        color = ObsidianCard,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, BorderSubtle),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+    ) {
+        if (!controller.showDirectDomainEditor) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "Adres: $label",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { controller.showDirectDomainEditor = true },
+                    modifier = Modifier.testTag("direct_site_edit_domain_button")
+                ) {
+                    Text("Alan Adı", color = CoralPrimary, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        } else {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(12.dp)
+            ) {
+                Text(
+                    text = if (controller.useFullHdMode) {
+                        "FullHDFilmizlesene Güncel Alan Adı"
+                    } else {
+                        "HDFilmCehennemi Güncel Alan Adı"
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = TextPrimary
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = controller.currentDirectDomainInput(),
+                        onValueChange = { controller.updateCurrentDirectDomainInput(it) },
+                        placeholder = {
+                            Text(
+                                if (controller.useFullHdMode) {
+                                    FullHdFilmizleseneDirectClient.BASE_URL
+                                } else {
+                                    HdFilmCehennemiDirectClient.BASE_URL
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { controller.saveCurrentDirectDomain() }),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = CoralPrimary,
+                            unfocusedBorderColor = BorderSubtle,
+                            focusedContainerColor = ObsidianBg,
+                            unfocusedContainerColor = ObsidianBg,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedPlaceholderColor = TextMuted,
+                            unfocusedPlaceholderColor = TextMuted
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("direct_site_domain_input")
+                    )
+                    Button(
+                        onClick = { controller.saveCurrentDirectDomain() },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("direct_site_save_domain_button")
+                    ) {
+                        Text("Kaydet", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+                controller.directDomainError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ErrorRed
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { controller.showDirectDomainEditor = false }) {
+                        Text("Vazgeç", color = TextSecondary, style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(onClick = { controller.resetCurrentDirectDomain() }) {
+                        Text("Varsayılan", color = TealSync, style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
         }
@@ -885,7 +1033,7 @@ private fun GlobalSearchResultsSection(controller: DiziFilmController) {
                         text = if (controller.useStremioMode) {
                             "Stremio kataloğunda aranıyor..."
                         } else {
-                            "hdfilmcehennemi.nl üzerinde aranıyor..."
+                            "${controller.currentDirectDomainLabel()} üzerinde aranıyor..."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
@@ -964,10 +1112,13 @@ private fun GlobalSearchResultsSection(controller: DiziFilmController) {
                         item = item,
                         showPluginBadge = false,
                         onClick = {
-                            val targetPlugin = if (StremioAddonClient.isStremioPlugin(item.pluginName) || StremioAddonClient.isStremioUri(item.url)) {
-                                controller.stremioPlugin
-                            } else {
-                                controller.directPlugin
+                            val targetPlugin = when {
+                                StremioAddonClient.isStremioPlugin(item.pluginName) || StremioAddonClient.isStremioUri(item.url) ->
+                                    controller.stremioPlugin
+                                FullHdFilmizleseneDirectClient.isFullHdPlugin(item.pluginName) ->
+                                    controller.fullHdPlugin
+                                else ->
+                                    controller.directPlugin
                             }
                             controller.openContent(targetPlugin, item)
                         }
@@ -1589,7 +1740,8 @@ private fun WatchBuddyVerificationDialog(
                                     val scheme = request?.url?.scheme?.lowercase().orEmpty()
                                     if (scheme != "http" && scheme != "https") return true
                                     val host = request?.url?.host?.lowercase().orEmpty()
-                                    val isMirror = host.contains("hdfilmcehennemi")
+                                    val isMirror = host.contains("hdfilmcehennemi") ||
+                                        host.contains("fullhdfilmizlesene")
                                     return allowedHost.isNotEmpty() &&
                                         !isMirror &&
                                         host != allowedHost &&

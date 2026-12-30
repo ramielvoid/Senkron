@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.data.DeletedPluginRecord
+import com.example.data.FullHdFilmizleseneDirectClient
 import com.example.data.HdFilmCehennemiDirectClient
 import com.example.data.StremioAddonClient
 import com.example.data.StremioManifest
@@ -33,7 +34,8 @@ import java.util.Locale
 
 enum class DiziFilmSourceMode {
     STREMIO,
-    DIRECT
+    DIRECT,
+    FULLHD
 }
 
 sealed interface DiziFilmRoute {
@@ -68,13 +70,27 @@ class DiziFilmController(
     var directPlugin by mutableStateOf(HdFilmCehennemiDirectClient.createPlugin())
         private set
 
+    var fullHdPlugin by mutableStateOf(FullHdFilmizleseneDirectClient.createPlugin())
+        private set
+
     var stremioPlugin by mutableStateOf(StremioAddonClient.createPlugin())
         private set
 
-    // Source mode: STREMIO (Stremio manifest.json) or DIRECT (hdfilmcehennemi)
+    // Source mode: STREMIO, DIRECT (hdfilmcehennemi), or FULLHD (fullhdfilmizlesene)
     var sourceMode by mutableStateOf(DiziFilmSourceMode.STREMIO)
         private set
     val useStremioMode: Boolean get() = sourceMode == DiziFilmSourceMode.STREMIO
+    val useFullHdMode: Boolean get() = sourceMode == DiziFilmSourceMode.FULLHD
+
+    var savedHdFilmDomain by mutableStateOf(prefs.getHdFilmBaseUrl())
+        private set
+    var hdFilmDomainInput by mutableStateOf(savedHdFilmDomain)
+    var savedFullHdDomain by mutableStateOf(prefs.getFullHdBaseUrl())
+        private set
+    var fullHdDomainInput by mutableStateOf(savedFullHdDomain)
+    var showDirectDomainEditor by mutableStateOf(false)
+    var directDomainError by mutableStateOf<String?>(null)
+        private set
 
     var stremioUrlInput by mutableStateOf(prefs.getStremioAddonUrl())
     var savedStremioUrl by mutableStateOf(prefs.getStremioAddonUrl())
@@ -89,9 +105,9 @@ class DiziFilmController(
     var resolvedStremioMetaContext by mutableStateOf<StremioMetaContext?>(null)
         private set
 
-    // Single direct source state (WatchBuddy plugins removed per user request)
-    private var remotePlugins by mutableStateOf<List<WatchBuddyPlugin>>(listOf(directPlugin))
-    var activePlugins by mutableStateOf<List<WatchBuddyPlugin>>(listOf(directPlugin))
+    // Two native Turkish direct sources (without external JS runtime)
+    private var remotePlugins by mutableStateOf<List<WatchBuddyPlugin>>(listOf(directPlugin, fullHdPlugin))
+    var activePlugins by mutableStateOf<List<WatchBuddyPlugin>>(listOf(directPlugin, fullHdPlugin))
         private set
     var deletedPlugins by mutableStateOf<List<DeletedPluginRecord>>(emptyList())
         private set
@@ -205,8 +221,73 @@ class DiziFilmController(
     val globalResultPluginCounts: List<Pair<String, Int>>
         get() = emptyList()
 
+    fun currentDirectBaseUrl(): String =
+        if (useFullHdMode) savedFullHdDomain else savedHdFilmDomain
+
+    fun currentDirectDomainLabel(): String =
+        currentDirectBaseUrl()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+
+    fun currentDirectDomainInput(): String =
+        if (useFullHdMode) fullHdDomainInput else hdFilmDomainInput
+
+    fun updateCurrentDirectDomainInput(value: String) {
+        directDomainError = null
+        if (useFullHdMode) {
+            fullHdDomainInput = value
+        } else {
+            hdFilmDomainInput = value
+        }
+    }
+
+    fun saveCurrentDirectDomain(rawUrl: String = currentDirectDomainInput()) {
+        val normalized = WatchBuddyPrefs.normalizeSiteOrigin(rawUrl)
+        if (normalized.isEmpty()) {
+            directDomainError = "Geçerli bir site adresi girin (ör. https://www.fullhdfilmizlesene.so)."
+            return
+        }
+        directDomainError = null
+        if (useFullHdMode) {
+            prefs.setFullHdBaseUrl(normalized)
+            savedFullHdDomain = normalized
+            fullHdDomainInput = normalized
+        } else {
+            prefs.setHdFilmBaseUrl(normalized)
+            savedHdFilmDomain = normalized
+            hdFilmDomainInput = normalized
+        }
+        client.updateDirectSiteDomains(savedHdFilmDomain, savedFullHdDomain)
+        showDirectDomainEditor = false
+        activeGlobalQuery?.let { runGlobalSearch(it) }
+    }
+
+    fun resetCurrentDirectDomain() {
+        directDomainError = null
+        if (useFullHdMode) {
+            val def = FullHdFilmizleseneDirectClient.BASE_URL
+            prefs.setFullHdBaseUrl(def)
+            savedFullHdDomain = def
+            fullHdDomainInput = def
+        } else {
+            val def = HdFilmCehennemiDirectClient.BASE_URL
+            prefs.setHdFilmBaseUrl(def)
+            savedHdFilmDomain = def
+            hdFilmDomainInput = def
+        }
+        client.updateDirectSiteDomains(savedHdFilmDomain, savedFullHdDomain)
+        showDirectDomainEditor = false
+        activeGlobalQuery?.let { runGlobalSearch(it) }
+    }
+
     fun ensureLoaded() {
-        activePluginDetail = if (useStremioMode) stremioPlugin else directPlugin
+        client.updateDirectSiteDomains(savedHdFilmDomain, savedFullHdDomain)
+        activePluginDetail = when (sourceMode) {
+            DiziFilmSourceMode.STREMIO -> stremioPlugin
+            DiziFilmSourceMode.DIRECT -> directPlugin
+            DiziFilmSourceMode.FULLHD -> fullHdPlugin
+        }
         if (savedStremioUrl.isNotBlank() && connectedStremioManifest == null && !isConnectingStremio) {
             connectStremioAddon(savedStremioUrl, silent = true)
         }
@@ -215,14 +296,21 @@ class DiziFilmController(
     fun selectSourceMode(mode: DiziFilmSourceMode) {
         if (sourceMode == mode) return
         sourceMode = mode
+        showDirectDomainEditor = false
+        directDomainError = null
         clearGlobalSearch()
-        activePluginDetail = if (mode == DiziFilmSourceMode.STREMIO) stremioPlugin else directPlugin
+        activePluginDetail = when (mode) {
+            DiziFilmSourceMode.STREMIO -> stremioPlugin
+            DiziFilmSourceMode.DIRECT -> directPlugin
+            DiziFilmSourceMode.FULLHD -> fullHdPlugin
+        }
     }
 
-    fun searchInDirectFromDetail(rawTitle: String) {
+    fun searchInDirectFromDetail(rawTitle: String, targetMode: DiziFilmSourceMode = DiziFilmSourceMode.DIRECT) {
         val cleanTitle = rawTitle
             .replace(Regex("""\s*\(\d{4}\)\s*$"""), "")
             .trim()
+        val effectiveMode = if (targetMode == DiziFilmSourceMode.STREMIO) DiziFilmSourceMode.DIRECT else targetMode
         detailJob?.cancel()
         linksJob?.cancel()
         contentDetail = null
@@ -232,8 +320,10 @@ class DiziFilmController(
         videoLinks = emptyList()
         selectedEpisode = null
         backStack = listOf(DiziFilmRoute.Home)
-        sourceMode = DiziFilmSourceMode.DIRECT
-        activePluginDetail = directPlugin
+        sourceMode = effectiveMode
+        showDirectDomainEditor = false
+        directDomainError = null
+        activePluginDetail = if (effectiveMode == DiziFilmSourceMode.FULLHD) fullHdPlugin else directPlugin
         if (cleanTitle.length >= 2) {
             globalSearchInput = cleanTitle
             runGlobalSearch(cleanTitle)
@@ -314,7 +404,7 @@ class DiziFilmController(
 
     fun openVerificationDialog(targetUrl: String? = null) {
         verificationUrl = targetUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
-            ?: HdFilmCehennemiDirectClient.BASE_URL
+            ?: currentDirectBaseUrl()
         showVerificationDialog = true
     }
 
@@ -427,7 +517,16 @@ class DiziFilmController(
                 return@launch
             }
 
-            val res = client.searchInPlugin(HdFilmCehennemiDirectClient.PLUGIN_NAME, query, page = 1)
+            val targetPluginName = if (useFullHdMode) {
+                FullHdFilmizleseneDirectClient.PLUGIN_NAME
+            } else {
+                HdFilmCehennemiDirectClient.PLUGIN_NAME
+            }
+            val siteLabel = currentDirectDomainLabel()
+            val siteOrigin = currentDirectBaseUrl()
+            client.updateDirectSiteDomains(savedHdFilmDomain, savedFullHdDomain)
+
+            val res = client.searchInPlugin(targetPluginName, query, page = 1)
             globalSearchCompleted = 1
             isGlobalSearching = false
             res.onSuccess { items ->
@@ -435,18 +534,18 @@ class DiziFilmController(
             }.onFailure { err ->
                 when (err) {
                     is WatchBuddyProviderBlockedException -> {
-                        globalSearchError = err.message ?: "hdfilmcehennemi.nl erişim engeli verdi (403)."
+                        globalSearchError = err.message ?: "$siteLabel erişim engeli verdi (403)."
                         globalBlockedCount = 1
                         if (err.requiresVerification) {
                             pluginsNeedsVerification = true
-                            verificationUrl = err.targetUrl ?: HdFilmCehennemiDirectClient.BASE_URL
+                            verificationUrl = err.targetUrl ?: siteOrigin
                         }
                     }
                     is WatchBuddyRateLimitException -> {
-                        globalSearchError = err.message ?: "hdfilmcehennemi.nl şu an yoğun."
+                        globalSearchError = err.message ?: "$siteLabel şu an yoğun."
                         if (err.requiresVerification) {
                             pluginsNeedsVerification = true
-                            verificationUrl = HdFilmCehennemiDirectClient.BASE_URL
+                            verificationUrl = siteOrigin
                         }
                     }
                     else -> {
@@ -491,7 +590,9 @@ class DiziFilmController(
     }
 
     fun ensureCategoryRowLoaded(pluginName: String, category: WatchBuddyCategory) {
-        if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) return
+        if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName) ||
+            FullHdFilmizleseneDirectClient.isFullHdPlugin(pluginName)
+        ) return
         val key = categoryKey(pluginName, category)
         val existing = categoryRows[key]
         if (existing != null && existing !is CategoryRowState.Idle) return
@@ -739,16 +840,28 @@ class DiziFilmController(
             return
         }
 
-        // For direct hdfilmcehennemi.nl items, immediately open the site's own player inside our room viewport
-        if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
+        // For direct Turkish sites (hdfilmcehennemi & fullhdfilmizlesene),
+        // expose the site's player immediately and probe direct HLS/MP4 links in the background.
+        if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName) ||
+            FullHdFilmizleseneDirectClient.isFullHdPlugin(pluginName)
+        ) {
             isLoadingLinks = false
             val webUrl = WebEmbedHelper.wrapWebPlayerUrl(targetUrl)
-            videoLinks = listOf(
-                WatchBuddyVideoLink(
-                    name = "Web Oynatıcı (Sitedeki)",
-                    url = webUrl
-                )
+            val webPlayerLink = WatchBuddyVideoLink(
+                name = "Web Oynatıcı (Sitedeki)",
+                url = webUrl
             )
+            videoLinks = listOf(webPlayerLink)
+
+            linksJob = scope.launch {
+                val extracted = client.loadLinks(pluginName, targetUrl).getOrNull().orEmpty()
+                val directOnly = extracted
+                    .filter { it.url.isNotBlank() && it.url != webUrl && !WebEmbedHelper.isWebPlayerUrl(it.url) }
+                    .distinctBy { it.url }
+                if (directOnly.isNotEmpty()) {
+                    videoLinks = listOf(webPlayerLink) + directOnly
+                }
+            }
             return
         }
 

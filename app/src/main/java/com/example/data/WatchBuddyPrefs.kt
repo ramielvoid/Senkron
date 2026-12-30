@@ -10,6 +10,8 @@ class WatchBuddyPrefs(
 ) {
     private val inMemoryFallback = linkedMapOf<String, DeletedPluginRecord>()
     private var inMemoryStremioAddonUrl: String = ""
+    private var inMemoryHdFilmBaseUrl: String = ""
+    private var inMemoryFullHdBaseUrl: String = ""
 
     fun getStremioAddonUrl(): String =
         prefs?.getString(KEY_STREMIO_ADDON_URL, null)?.trim().orEmpty()
@@ -22,6 +24,36 @@ class WatchBuddyPrefs(
             return
         }
         prefs.edit().putString(KEY_STREMIO_ADDON_URL, clean).apply()
+    }
+
+    fun getHdFilmBaseUrl(defaultUrl: String = HdFilmCehennemiDirectClient.BASE_URL): String {
+        val stored = prefs?.getString(KEY_HDFILM_BASE_URL, null)?.trim().orEmpty()
+            .ifEmpty { if (prefs == null) inMemoryHdFilmBaseUrl else "" }
+        return normalizeSiteOrigin(stored).ifEmpty { defaultUrl }
+    }
+
+    fun setHdFilmBaseUrl(url: String) {
+        val normalized = normalizeSiteOrigin(url)
+        if (prefs == null) {
+            inMemoryHdFilmBaseUrl = normalized
+            return
+        }
+        prefs.edit().putString(KEY_HDFILM_BASE_URL, normalized).apply()
+    }
+
+    fun getFullHdBaseUrl(defaultUrl: String = FullHdFilmizleseneDirectClient.BASE_URL): String {
+        val stored = prefs?.getString(KEY_FULLHD_BASE_URL, null)?.trim().orEmpty()
+            .ifEmpty { if (prefs == null) inMemoryFullHdBaseUrl else "" }
+        return normalizeSiteOrigin(stored).ifEmpty { defaultUrl }
+    }
+
+    fun setFullHdBaseUrl(url: String) {
+        val normalized = normalizeSiteOrigin(url)
+        if (prefs == null) {
+            inMemoryFullHdBaseUrl = normalized
+            return
+        }
+        prefs.edit().putString(KEY_FULLHD_BASE_URL, normalized).apply()
     }
 
     fun getDeletedPlugins(): List<DeletedPluginRecord> {
@@ -134,8 +166,23 @@ class WatchBuddyPrefs(
         const val PREFS_NAME = "senkron_watchbuddy_prefs"
         private const val KEY_DELETED_PLUGINS = "deleted_plugins_v1"
         private const val KEY_STREMIO_ADDON_URL = "stremio_addon_url_v1"
+        private const val KEY_HDFILM_BASE_URL = "hdfilm_base_url_v1"
+        private const val KEY_FULLHD_BASE_URL = "fullhd_base_url_v1"
 
         fun normalizeKey(name: String): String =
             name.trim().lowercase(Locale.ROOT)
+
+        fun normalizeSiteOrigin(raw: String?): String {
+            var value = raw?.trim().orEmpty()
+            if (value.isEmpty() || value.contains(' ')) return ""
+            if (!value.startsWith("http://", ignoreCase = true) && !value.startsWith("https://", ignoreCase = true)) {
+                value = "https://$value"
+            }
+            val parsed = runCatching { java.net.URL(value) }.getOrNull() ?: return ""
+            val host = parsed.host?.lowercase(Locale.ROOT).orEmpty()
+            if (host.isBlank() || (!host.contains('.') && host != "localhost")) return ""
+            val portPart = if (parsed.port != -1 && parsed.port != parsed.defaultPort) ":${parsed.port}" else ""
+            return "${parsed.protocol.lowercase(Locale.ROOT)}://$host$portPart"
+        }
     }
 }

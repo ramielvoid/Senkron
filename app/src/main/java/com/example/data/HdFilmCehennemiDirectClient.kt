@@ -25,6 +25,17 @@ class HdFilmCehennemiDirectClient(
     @Volatile
     private var liveBaseUrl: String = BASE_URL
 
+    fun activeBaseUrl(): String = liveBaseUrl
+
+    fun setConfiguredBaseUrl(rawUrl: String) {
+        val clean = rawUrl.trim().trimEnd('/')
+        liveBaseUrl = if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+            clean
+        } else {
+            BASE_URL
+        }
+    }
+
     private fun updateLiveOrigin(finalUrl: String?) {
         val origin = finalUrl?.let(DirectSiteFallback::extractOrigin) ?: return
         if (origin.startsWith("https://", ignoreCase = true) || origin.startsWith("http://", ignoreCase = true)) {

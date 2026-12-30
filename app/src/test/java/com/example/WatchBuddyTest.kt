@@ -162,7 +162,15 @@ class WatchBuddyTest {
         val result = kotlinx.coroutines.runBlocking { client.getAllPlugins(forceRefresh = true) }
         assertTrue(result.isSuccess)
         val names = result.getOrThrow().map { it.name }
-        assertEquals(listOf(com.example.data.HdFilmCehennemiDirectClient.PLUGIN_NAME, "DiziPal", "HDFilmCehennemi"), names)
+        assertEquals(
+            listOf(
+                com.example.data.HdFilmCehennemiDirectClient.PLUGIN_NAME,
+                com.example.data.FullHdFilmizleseneDirectClient.PLUGIN_NAME,
+                "DiziPal",
+                "HDFilmCehennemi"
+            ),
+            names
+        )
         assertTrue(capturedRequests.isNotEmpty())
         capturedRequests.forEach { req ->
             assertEquals(null, req.header("Accept-Encoding"))
@@ -686,8 +694,14 @@ class WatchBuddyTest {
         val controller = com.example.ui.screens.DiziFilmController(client, prefs, scope)
         controller.ensureLoaded()
 
-        assertEquals(1, controller.activePlugins.size)
-        assertEquals(com.example.data.HdFilmCehennemiDirectClient.PLUGIN_NAME, controller.activePlugins.first().name)
+        assertEquals(2, controller.activePlugins.size)
+        assertEquals(
+            listOf(
+                com.example.data.HdFilmCehennemiDirectClient.PLUGIN_NAME,
+                com.example.data.FullHdFilmizleseneDirectClient.PLUGIN_NAME
+            ),
+            controller.activePlugins.map { it.name }
+        )
         assertTrue(controller.deletedPlugins.isEmpty())
         assertEquals(com.example.data.HdFilmCehennemiDirectClient.BASE_URL, controller.verificationUrl)
         assertFalse(hitHosts.contains("stream.watchbuddy.tv"))

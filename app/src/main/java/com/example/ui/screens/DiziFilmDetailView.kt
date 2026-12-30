@@ -487,11 +487,25 @@ private fun SourcePickerAndActions(
                     if (StremioAddonClient.isStremioPlugin(pluginName)) {
                         TextButton(
                             onClick = {
-                                controller.searchInDirectFromDetail(controller.contentDetail?.title ?: titleLabel)
+                                controller.searchInDirectFromDetail(
+                                    controller.contentDetail?.title ?: titleLabel,
+                                    DiziFilmSourceMode.DIRECT
+                                )
                             },
                             modifier = Modifier.testTag("stremio_fallback_direct_search_button")
                         ) {
                             Text("HDFilm'de Ara", color = TealSync, fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(
+                            onClick = {
+                                controller.searchInDirectFromDetail(
+                                    controller.contentDetail?.title ?: titleLabel,
+                                    DiziFilmSourceMode.FULLHD
+                                )
+                            },
+                            modifier = Modifier.testTag("stremio_fallback_fullhd_search_button")
+                        ) {
+                            Text("FullHD'de Ara", color = CoralPrimary, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
