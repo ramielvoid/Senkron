@@ -14,10 +14,48 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Checkout Vessel native core
+        uses: actions/checkout@v4
+        with:
+          repository: falsisdev/vessel
+          ref: b804dfeae914f2a825ce011c0310d9f08f17d93d
+          path: .vessel-core
+
+      - name: Build Vessel UniFFI bindings and native libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            if [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] && [ -d "$ANDROID_NDK_LATEST_HOME" ]; then
+              export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+            else
+              ANDROID_NDK_HOME="$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
+              export ANDROID_NDK_HOME
+            fi
+          fi
+          if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "$ANDROID_NDK_HOME" ]; then
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+            export ANDROID_NDK_HOME="$SDK_ROOT/ndk/28.2.13676358"
+          fi
+
+          bash .vessel-core/apps/android/build-rust-jni.sh release
+
+          rm -rf app/src/main/java/uniffi
+          mkdir -p app/src/main/java/uniffi app/src/main/jniLibs
+          cp -R .vessel-core/apps/android/app/src/main/java/uniffi/. app/src/main/java/uniffi/
+          cp -R .vessel-core/apps/android/app/src/main/jniLibs/. app/src/main/jniLibs/
 
       - name: Restore google-services.json
         shell: bash
