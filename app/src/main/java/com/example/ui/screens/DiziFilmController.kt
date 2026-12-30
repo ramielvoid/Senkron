@@ -33,9 +33,10 @@ import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
 
 enum class DiziFilmSourceMode {
-    STREMIO,
+    FULLHD,
+    VESSEL,
     DIRECT,
-    FULLHD
+    STREMIO
 }
 
 sealed interface DiziFilmRoute {
@@ -57,8 +58,23 @@ sealed interface CategoryRowState {
 class DiziFilmController(
     private val client: WatchBuddyClient,
     private val prefs: WatchBuddyPrefs,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    context: android.content.Context? = null
 ) {
+    var vesselController by mutableStateOf(context?.let { ctx ->
+        com.example.vessel.VesselController(com.example.vessel.VesselEngineManager(ctx.applicationContext), scope)
+    })
+        private set
+
+    fun ensureContext(ctx: android.content.Context) {
+        if (vesselController == null) {
+            vesselController = com.example.vessel.VesselController(
+                com.example.vessel.VesselEngineManager(ctx.applicationContext),
+                scope
+            )
+        }
+    }
+
     var backStack by mutableStateOf<List<DiziFilmRoute>>(listOf(DiziFilmRoute.Home))
         private set
 
@@ -76,11 +92,12 @@ class DiziFilmController(
     var stremioPlugin by mutableStateOf(StremioAddonClient.createPlugin())
         private set
 
-    // Source mode: STREMIO, DIRECT (hdfilmcehennemi), or FULLHD (fullhdfilmizlesene)
-    var sourceMode by mutableStateOf(DiziFilmSourceMode.STREMIO)
+    // Source mode: FULLHD (default), VESSEL (Anthology plugins), DIRECT (hdfilmcehennemi), or STREMIO
+    var sourceMode by mutableStateOf(DiziFilmSourceMode.FULLHD)
         private set
     val useStremioMode: Boolean get() = sourceMode == DiziFilmSourceMode.STREMIO
     val useFullHdMode: Boolean get() = sourceMode == DiziFilmSourceMode.FULLHD
+    val useVesselMode: Boolean get() = sourceMode == DiziFilmSourceMode.VESSEL
 
     var savedHdFilmDomain by mutableStateOf(prefs.getHdFilmBaseUrl())
         private set
@@ -287,6 +304,7 @@ class DiziFilmController(
             DiziFilmSourceMode.STREMIO -> stremioPlugin
             DiziFilmSourceMode.DIRECT -> directPlugin
             DiziFilmSourceMode.FULLHD -> fullHdPlugin
+            DiziFilmSourceMode.VESSEL -> fullHdPlugin
         }
         if (savedStremioUrl.isNotBlank() && connectedStremioManifest == null && !isConnectingStremio) {
             connectStremioAddon(savedStremioUrl, silent = true)
@@ -303,6 +321,7 @@ class DiziFilmController(
             DiziFilmSourceMode.STREMIO -> stremioPlugin
             DiziFilmSourceMode.DIRECT -> directPlugin
             DiziFilmSourceMode.FULLHD -> fullHdPlugin
+            DiziFilmSourceMode.VESSEL -> fullHdPlugin
         }
     }
 

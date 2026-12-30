@@ -121,7 +121,9 @@ fun DiziFilmTabContent(
     onAddToQueue: (url: String, title: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    LaunchedEffect(controller) {
+    val context = LocalContext.current
+    LaunchedEffect(controller, context) {
+        controller.ensureContext(context)
         controller.ensureLoaded()
     }
 
@@ -131,6 +133,28 @@ fun DiziFilmTabContent(
             onDismiss = { controller.dismissVerificationDialog() },
             onVerified = { controller.onVerificationCompleted() }
         )
+    }
+
+    if (controller.useVesselMode) {
+        Column(modifier = modifier.fillMaxSize()) {
+            SourceModeChipsRow(controller = controller)
+            val vc = controller.vesselController
+            if (vc != null) {
+                com.example.vessel.VesselBrowserView(
+                    controller = vc,
+                    canPlayImmediately = canPlayImmediately,
+                    isBusy = isBusy,
+                    onPlayNow = onPlayNow,
+                    onAddToQueue = onAddToQueue,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = CoralPrimary)
+                }
+            }
+        }
+        return
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -160,100 +184,134 @@ fun DiziFilmTabContent(
 }
 
 @Composable
+fun SourceModeChipsRow(controller: DiziFilmController) {
+    val inStremio = controller.useStremioMode
+    val inFullHd = controller.useFullHdMode
+    val inVessel = controller.useVesselMode
+    val inHdFilm = controller.sourceMode == DiziFilmSourceMode.DIRECT
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = inFullHd,
+            onClick = { controller.selectSourceMode(DiziFilmSourceMode.FULLHD) },
+            label = {
+                Text(
+                    text = "FullHD",
+                    maxLines = 1,
+                    fontWeight = if (inFullHd) FontWeight.Bold else FontWeight.Medium
+                )
+            },
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = CoralPrimaryContainer,
+                selectedLabelColor = CoralPrimary,
+                containerColor = ObsidianElevated,
+                labelColor = TextSecondary
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = inFullHd,
+                borderColor = BorderSubtle,
+                selectedBorderColor = CoralPrimary.copy(alpha = 0.6f)
+            ),
+            modifier = Modifier.testTag("source_mode_fullhd_chip")
+        )
+        FilterChip(
+            selected = inVessel,
+            onClick = { controller.selectSourceMode(DiziFilmSourceMode.VESSEL) },
+            label = {
+                Text(
+                    text = "Vessel",
+                    maxLines = 1,
+                    fontWeight = if (inVessel) FontWeight.Bold else FontWeight.Medium
+                )
+            },
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = TealSyncContainer,
+                selectedLabelColor = TealSync,
+                containerColor = ObsidianElevated,
+                labelColor = TextSecondary
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = inVessel,
+                borderColor = BorderSubtle,
+                selectedBorderColor = TealSync.copy(alpha = 0.6f)
+            ),
+            modifier = Modifier.testTag("source_mode_vessel_chip")
+        )
+        FilterChip(
+            selected = inHdFilm,
+            onClick = { controller.selectSourceMode(DiziFilmSourceMode.DIRECT) },
+            label = {
+                Text(
+                    text = "HDFilm",
+                    maxLines = 1,
+                    fontWeight = if (inHdFilm) FontWeight.Bold else FontWeight.Medium
+                )
+            },
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = CoralPrimaryContainer,
+                selectedLabelColor = CoralPrimary,
+                containerColor = ObsidianElevated,
+                labelColor = TextSecondary
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = inHdFilm,
+                borderColor = BorderSubtle,
+                selectedBorderColor = CoralPrimary.copy(alpha = 0.6f)
+            ),
+            modifier = Modifier.testTag("source_mode_direct_chip")
+        )
+        FilterChip(
+            selected = inStremio,
+            onClick = { controller.selectSourceMode(DiziFilmSourceMode.STREMIO) },
+            label = {
+                Text(
+                    text = "Stremio",
+                    maxLines = 1,
+                    fontWeight = if (inStremio) FontWeight.Bold else FontWeight.Medium
+                )
+            },
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = TealSyncContainer,
+                selectedLabelColor = TealSync,
+                containerColor = ObsidianElevated,
+                labelColor = TextSecondary
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = inStremio,
+                borderColor = BorderSubtle,
+                selectedBorderColor = TealSync.copy(alpha = 0.6f)
+            ),
+            modifier = Modifier.testTag("source_mode_stremio_chip")
+        )
+    }
+}
+
+@Composable
 private fun ProvidersHomeView(controller: DiziFilmController) {
     val activeQuery = controller.activeGlobalQuery
     val inStremio = controller.useStremioMode
     val inFullHd = controller.useFullHdMode
-    val inHdFilm = controller.sourceMode == DiziFilmSourceMode.DIRECT
     val activePlugin = when (controller.sourceMode) {
         DiziFilmSourceMode.STREMIO -> controller.stremioPlugin
         DiziFilmSourceMode.DIRECT -> controller.directPlugin
         DiziFilmSourceMode.FULLHD -> controller.fullHdPlugin
+        DiziFilmSourceMode.VESSEL -> controller.fullHdPlugin
     }
     val usesAccentTeal = inStremio
     val siteLabel = controller.currentDirectDomainLabel()
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Source mode switch: Stremio, HDFilm, or FullHD
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = inStremio,
-                onClick = { controller.selectSourceMode(DiziFilmSourceMode.STREMIO) },
-                label = {
-                    Text(
-                        text = "Stremio",
-                        maxLines = 1,
-                        fontWeight = if (inStremio) FontWeight.Bold else FontWeight.Medium
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = TealSyncContainer,
-                    selectedLabelColor = TealSync,
-                    containerColor = ObsidianElevated,
-                    labelColor = TextSecondary
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = inStremio,
-                    borderColor = BorderSubtle,
-                    selectedBorderColor = TealSync.copy(alpha = 0.6f)
-                ),
-                modifier = Modifier.testTag("source_mode_stremio_chip")
-            )
-            FilterChip(
-                selected = inHdFilm,
-                onClick = { controller.selectSourceMode(DiziFilmSourceMode.DIRECT) },
-                label = {
-                    Text(
-                        text = "HDFilm",
-                        maxLines = 1,
-                        fontWeight = if (inHdFilm) FontWeight.Bold else FontWeight.Medium
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = CoralPrimaryContainer,
-                    selectedLabelColor = CoralPrimary,
-                    containerColor = ObsidianElevated,
-                    labelColor = TextSecondary
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = inHdFilm,
-                    borderColor = BorderSubtle,
-                    selectedBorderColor = CoralPrimary.copy(alpha = 0.6f)
-                ),
-                modifier = Modifier.testTag("source_mode_direct_chip")
-            )
-            FilterChip(
-                selected = inFullHd,
-                onClick = { controller.selectSourceMode(DiziFilmSourceMode.FULLHD) },
-                label = {
-                    Text(
-                        text = "FullHD",
-                        maxLines = 1,
-                        fontWeight = if (inFullHd) FontWeight.Bold else FontWeight.Medium
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = CoralPrimaryContainer,
-                    selectedLabelColor = CoralPrimary,
-                    containerColor = ObsidianElevated,
-                    labelColor = TextSecondary
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = inFullHd,
-                    borderColor = BorderSubtle,
-                    selectedBorderColor = CoralPrimary.copy(alpha = 0.6f)
-                ),
-                modifier = Modifier.testTag("source_mode_fullhd_chip")
-            )
-        }
+        // Source mode switch: FullHD, Vessel, HDFilm, Stremio
+        SourceModeChipsRow(controller = controller)
 
         if (inStremio) {
             StremioAddonConnectionCard(controller = controller)

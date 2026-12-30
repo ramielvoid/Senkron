@@ -113,11 +113,12 @@ fun AddVideoSheet(
     val watchBuddyClient = remember(context) {
         WatchBuddyProvider.getClient(context)
     }
-    val diziFilmController = remember(watchBuddyClient, watchBuddyPrefs, scope) {
+    val diziFilmController = remember(watchBuddyClient, watchBuddyPrefs, scope, context) {
         DiziFilmController(
             client = watchBuddyClient,
             prefs = watchBuddyPrefs,
-            scope = scope
+            scope = scope,
+            context = context
         )
     }
 
