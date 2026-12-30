@@ -21,7 +21,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.graphics.Color as AndroidColor
+import android.util.TypedValue
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.ClosedCaptionOff
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -62,11 +66,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.example.R
 import com.example.data.MediaUrlParser
@@ -84,6 +92,8 @@ fun DirectVideoPlayer(
     room: Room,
     canControl: Boolean,
     isFullscreen: Boolean,
+    subtitlesEnabled: Boolean,
+    onToggleSubtitles: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onTogglePlayPause: (positionMs: Long) -> Unit,
     onSeekTo: (positionMs: Long) -> Unit,
@@ -101,6 +111,13 @@ fun DirectVideoPlayer(
     var localDurMs by remember { mutableLongStateOf(0L) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderPosition by remember { mutableFloatStateOf(0f) }
+    var lastLoadedUrl by remember { mutableStateOf("") }
+    var lastValidPosMs by remember { mutableLongStateOf(0L) }
+    var retryCount by remember { mutableIntStateOf(0) }
+    var retryTrigger by remember { mutableIntStateOf(0) }
+    var isVideoEnded by remember { mutableStateOf(false) }
+
+    val latestRoom by rememberUpdatedState(room)
 
     val exoPlayer = remember(context) {
         ExoPlayer.Builder(context).build().apply {
@@ -112,16 +129,32 @@ fun DirectVideoPlayer(
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY) {
-                    playbackError = null
-                    val d = exoPlayer.duration.coerceAtLeast(0L)
-                    if (d > 0L) localDurMs = d
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        playbackError = null
+                        retryCount = 0
+                        isVideoEnded = false
+                        val d = exoPlayer.duration.coerceAtLeast(0L)
+                        if (d > 0L) localDurMs = d
+                    }
+                    Player.STATE_ENDED -> {
+                        isVideoEnded = true
+                        playbackError = null
+                    }
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                playbackError = "Video akışı açılamadı. Bağlantıyı kontrol edin."
+                if (isVideoEnded || lastLoadedUrl.isBlank()) return
+                val savedPos = exoPlayer.currentPosition.coerceAtLeast(lastValidPosMs)
+                lastValidPosMs = savedPos
+                if (retryCount < 3) {
+                    retryCount += 1
+                    retryTrigger += 1
+                } else {
+                    playbackError = "Video akışı açılamadı. Bağlantıyı kontrol edin."
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -129,8 +162,8 @@ fun DirectVideoPlayer(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
                 exoPlayer.pause()
-            } else if (event == Lifecycle.Event.ON_RESUME && room.playing) {
-                val target = room.estimatedPositionMs()
+            } else if (event == Lifecycle.Event.ON_RESUME && latestRoom.playing && !isVideoEnded) {
+                val target = latestRoom.estimatedPositionMs()
                 if (abs(exoPlayer.currentPosition - target) > 2000L) {
                     exoPlayer.seekTo(target)
                 }
@@ -146,21 +179,44 @@ fun DirectVideoPlayer(
         }
     }
 
-    // Load media when URL changes
+    // Silent auto-recovery preserving the valid link & position on transient errors
+    LaunchedEffect(retryTrigger) {
+        if (retryTrigger == 0 || lastLoadedUrl.isBlank() || isVideoEnded) return@LaunchedEffect
+        delay(1200L)
+        isBuffering = true
+        playbackError = null
+        exoPlayer.setMediaItem(MediaItem.fromUri(lastLoadedUrl), lastValidPosMs.coerceAtLeast(0L))
+        exoPlayer.prepare()
+        exoPlayer.setPlaybackSpeed(latestRoom.playbackRate.toFloat().coerceIn(0.25f, 4f))
+        exoPlayer.playWhenReady = latestRoom.playing
+    }
+
+    // Load media only when the room actually switches to a new valid URL
     LaunchedEffect(room.mediaUrl) {
-        if (room.mediaUrl.isNotBlank()) {
+        val nextUrl = room.mediaUrl.trim()
+        if (nextUrl.isNotBlank()) {
+            if (nextUrl == lastLoadedUrl && !isVideoEnded) {
+                return@LaunchedEffect
+            }
+            lastLoadedUrl = nextUrl
+            lastValidPosMs = 0L
+            retryCount = 0
+            isVideoEnded = false
             playbackError = null
             isBuffering = true
-            val mediaItem = MediaItem.fromUri(room.mediaUrl)
+            val mediaItem = MediaItem.fromUri(nextUrl)
             exoPlayer.setMediaItem(mediaItem)
             exoPlayer.prepare()
             val targetPos = room.estimatedPositionMs()
             if (targetPos > 0L) {
                 exoPlayer.seekTo(targetPos)
+                lastValidPosMs = targetPos
             }
             exoPlayer.setPlaybackSpeed(room.playbackRate.toFloat().coerceIn(0.25f, 4f))
             exoPlayer.playWhenReady = room.playing
         } else {
+            lastLoadedUrl = ""
+            isVideoEnded = false
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
         }
@@ -169,11 +225,16 @@ fun DirectVideoPlayer(
     // Sync play/pause/seek/speed from Firestore
     LaunchedEffect(room.syncNonce, room.playing, room.positionMs, room.playbackRate, room.updatedAt) {
         if (room.mediaUrl.isBlank()) return@LaunchedEffect
+        if (isVideoEnded && !room.playing) return@LaunchedEffect
         exoPlayer.setPlaybackSpeed(room.playbackRate.toFloat().coerceIn(0.25f, 4f))
         val targetPos = room.estimatedPositionMs()
         val drift = abs(exoPlayer.currentPosition - targetPos)
         if (drift > 1800L) {
             exoPlayer.seekTo(targetPos)
+            lastValidPosMs = targetPos
+            if (targetPos < localDurMs - 1500L) {
+                isVideoEnded = false
+            }
         }
         exoPlayer.playWhenReady = room.playing
     }
@@ -182,12 +243,23 @@ fun DirectVideoPlayer(
         exoPlayer.volume = if (isMuted) 0f else 1f
     }
 
+    // Apply subtitle / closed captions toggle cleanly via Media3 TrackSelectionParameters
+    LaunchedEffect(exoPlayer, subtitlesEnabled) {
+        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
+        if (subtitlesEnabled) {
+            builder.setPreferredTextLanguages("tr", "en")
+        }
+        exoPlayer.trackSelectionParameters = builder.build()
+    }
+
     // Periodic progress reporting & gentle drift check
     LaunchedEffect(exoPlayer) {
         while (true) {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.coerceAtLeast(0L)
             localPosMs = pos
+            if (pos > 0L) lastValidPosMs = pos
             if (dur > 0L) localDurMs = dur
             if (!isDraggingSlider && dur > 0L) {
                 sliderPosition = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
@@ -219,6 +291,19 @@ fun DirectVideoPlayer(
                 PlayerView(ctx).apply {
                     useController = false
                     player = exoPlayer
+                    subtitleView?.apply {
+                        setStyle(
+                            CaptionStyleCompat(
+                                AndroidColor.WHITE,
+                                AndroidColor.argb(175, 11, 14, 20),
+                                AndroidColor.TRANSPARENT,
+                                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                                AndroidColor.BLACK,
+                                null
+                            )
+                        )
+                        setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, if (isFullscreen) 18f else 13f)
+                    }
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -228,6 +313,10 @@ fun DirectVideoPlayer(
             update = { view ->
                 if (view.player != exoPlayer) {
                     view.player = exoPlayer
+                }
+                view.subtitleView?.apply {
+                    setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, if (isFullscreen) 18f else 13f)
+                    setBottomPaddingFraction(if (controlsVisible) 0.22f else 0.06f)
                 }
             },
             modifier = Modifier.fillMaxSize()
@@ -265,9 +354,14 @@ fun DirectVideoPlayer(
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 playbackError = null
+                                retryCount = 0
+                                isVideoEnded = false
                                 isBuffering = true
+                                exoPlayer.setMediaItem(
+                                    MediaItem.fromUri(lastLoadedUrl.ifBlank { room.mediaUrl }),
+                                    lastValidPosMs.coerceAtLeast(room.estimatedPositionMs())
+                                )
                                 exoPlayer.prepare()
-                                exoPlayer.seekTo(room.estimatedPositionMs())
                                 exoPlayer.playWhenReady = room.playing
                             }
                     ) {
@@ -435,6 +529,21 @@ fun DirectVideoPlayer(
                         )
 
                         Spacer(modifier = Modifier.weight(1f))
+
+                        IconButton(
+                            onClick = {
+                                onToggleSubtitles()
+                                controlsVisible = true
+                            },
+                            modifier = Modifier.testTag("player_subtitles_button")
+                        ) {
+                            Icon(
+                                imageVector = if (subtitlesEnabled) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionOff,
+                                contentDescription = stringResource(R.string.cd_subtitles_toggle),
+                                tint = if (subtitlesEnabled) TealSync else Color.White.copy(alpha = 0.78f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
 
                         IconButton(
                             onClick = {

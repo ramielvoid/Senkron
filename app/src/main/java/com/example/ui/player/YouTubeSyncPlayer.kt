@@ -29,6 +29,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.ClosedCaptionOff
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -90,6 +92,12 @@ import kotlin.math.abs
 
 private const val FULL_VIEWPORT_IFRAME_JS =
     """(function(){try{document.documentElement.style.cssText='margin:0;padding:0;width:100vw;height:100vh;overflow:hidden;background:#000;';document.body.style.cssText='margin:0;padding:0;width:100vw;height:100vh;overflow:hidden;background:#000;';var f=document.querySelector('iframe');if(f){f.style.position='fixed';f.style.top='0';f.style.left='0';f.style.width='100vw';f.style.height='100vh';f.style.maxWidth='none';f.style.maxHeight='none';f.style.border='0';}window.dispatchEvent(new Event('resize'));}catch(e){}})();"""
+
+private fun buildCaptionsToggleJs(enable: Boolean): String = if (enable) {
+    """(function(){try{if(typeof player!=='undefined'&&player&&typeof player.loadModule==='function'){player.loadModule('captions');var list=(typeof player.getOption==='function')?(player.getOption('captions','tracklist')||[]):[];var pick=null;for(var i=0;i<list.length;i++){if(list[i].languageCode==='tr'){pick=list[i];break;}}if(!pick){for(var j=0;j<list.length;j++){if(list[j].languageCode==='en'){pick=list[j];break;}}}if(!pick&&list.length>0){pick=list[0];}if(pick&&typeof player.setOption==='function'){player.setOption('captions','track',pick);}else if(typeof player.setOption==='function'){player.setOption('captions','track',{languageCode:'tr'});}return 'OK';}return 'UNSUPPORTED';}catch(e){return 'UNSUPPORTED';}})();"""
+} else {
+    """(function(){try{if(typeof player!=='undefined'&&player){if(typeof player.setOption==='function'){player.setOption('captions','track',{});}if(typeof player.unloadModule==='function'){player.unloadModule('captions');}return 'OK';}return 'UNSUPPORTED';}catch(e){return 'UNSUPPORTED';}})();"""
+}
 
 private fun mapPlaybackRate(rate: Double): PlayerConstants.PlaybackRate = when {
     rate <= 0.35 -> PlayerConstants.PlaybackRate.RATE_0_25
@@ -158,6 +166,8 @@ fun YouTubeSyncPlayer(
     room: Room,
     canControl: Boolean,
     isFullscreen: Boolean,
+    subtitlesEnabled: Boolean,
+    onToggleSubtitles: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onTogglePlayPause: (positionMs: Long) -> Unit,
     onSeekTo: (positionMs: Long) -> Unit,
@@ -170,15 +180,29 @@ fun YouTubeSyncPlayer(
         context.packageName.ifBlank { "com.aistudio.senkronwatch.krmvqt" }
     }
 
-    val safeVideoId = room.youtubeId?.takeIf { MediaUrlParser.isSafeYouTubeId(it) }
+    val incomingVideoId = room.youtubeId?.takeIf { MediaUrlParser.isSafeYouTubeId(it) }
         ?: MediaUrlParser.extractYouTubeId(room.mediaUrl)
         ?: ""
+
+    // Preserve the last valid video ID until the user changes it or playback finishes
+    var lastValidVideoId by remember { mutableStateOf(incomingVideoId) }
+    LaunchedEffect(incomingVideoId) {
+        if (incomingVideoId.isNotEmpty()) {
+            lastValidVideoId = incomingVideoId
+        }
+    }
+    val safeVideoId = incomingVideoId.ifEmpty { lastValidVideoId }
 
     var playerRef by remember { mutableStateOf<YouTubePlayer?>(null) }
     var loadedVideoId by remember { mutableStateOf<String?>(null) }
     var isReady by remember { mutableStateOf(false) }
+    var isVideoLoaded by remember { mutableStateOf(false) }
+    var isVideoEnded by remember { mutableStateOf(false) }
     var errorMessage by remember(safeVideoId) { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
+    var retryCount by remember(safeVideoId) { mutableIntStateOf(0) }
+    var retryTrigger by remember { mutableIntStateOf(0) }
+    var pendingResumeMs by remember { mutableStateOf<Long?>(null) }
     var localPosMs by remember { mutableLongStateOf(0L) }
     var localDurMs by remember { mutableLongStateOf(0L) }
     var isDraggingSlider by remember { mutableStateOf(false) }
@@ -186,11 +210,14 @@ fun YouTubeSyncPlayer(
     var isMuted by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var playerViewRef by remember { mutableStateOf<YouTubePlayerView?>(null) }
+    var hasInitializedCaptionsOnce by remember { mutableStateOf(false) }
+    var lastCaptionReloadState by remember { mutableStateOf<Boolean?>(null) }
 
     val latestRoom by rememberUpdatedState(room)
     val latestVideoId by rememberUpdatedState(safeVideoId)
     val latestOnProgress by rememberUpdatedState(onProgress)
     val latestIsDragging by rememberUpdatedState(isDraggingSlider)
+    val latestSubtitlesEnabled by rememberUpdatedState(subtitlesEnabled)
 
     if (safeVideoId.isEmpty()) {
         Box(
@@ -220,7 +247,7 @@ fun YouTubeSyncPlayer(
         configureHardwareAndSizing(pv, forceJsResize = isReady)
     }
 
-    // Show controls briefly when entering fullscreen or pausing; auto-hide while playing in fullscreen
+    // Show controls briefly when entering fullscreen or pausing; auto-hide while playing
     LaunchedEffect(isFullscreen) {
         controlsVisible = true
     }
@@ -238,30 +265,91 @@ fun YouTubeSyncPlayer(
         if (isMuted) player.mute() else player.unMute()
     }
 
+    // Toggle YouTube captions via IFrame JS module first; reload cleanly at same timestamp if unsupported (once per state)
+    LaunchedEffect(subtitlesEnabled, isReady, isVideoLoaded, playerViewRef) {
+        val pv = playerViewRef ?: return@LaunchedEffect
+        if (!isReady || !isVideoLoaded) return@LaunchedEffect
+        if (!hasInitializedCaptionsOnce) {
+            hasInitializedCaptionsOnce = true
+            lastCaptionReloadState = subtitlesEnabled
+            if (!subtitlesEnabled) return@LaunchedEffect
+        }
+        val webView = findInnerWebView(pv) ?: return@LaunchedEffect
+        webView.evaluateJavascript(buildCaptionsToggleJs(subtitlesEnabled)) { result ->
+            val ok = result?.contains("OK") == true
+            if (ok) {
+                lastCaptionReloadState = subtitlesEnabled
+            } else if (lastCaptionReloadState != subtitlesEnabled) {
+                lastCaptionReloadState = subtitlesEnabled
+                pendingResumeMs = localPosMs.coerceAtLeast(latestRoom.estimatedPositionMs())
+                isReady = false
+                isVideoLoaded = false
+                playerRef = null
+                loadedVideoId = null
+                errorMessage = null
+                reloadKey += 1
+            }
+        }
+    }
+
+    // Silent auto-recovery preserving the valid video ID & position on transient iframe errors
+    LaunchedEffect(retryTrigger) {
+        if (retryTrigger == 0 || isVideoEnded || safeVideoId.isEmpty()) return@LaunchedEffect
+        delay(650L)
+        val player = playerRef
+        val resumeSec = (localPosMs.coerceAtLeast(latestRoom.estimatedPositionMs()) / 1000f)
+            .coerceAtLeast(0f)
+        errorMessage = null
+        if (player != null && isReady) {
+            loadedVideoId = safeVideoId
+            isVideoLoaded = false
+            if (latestRoom.playing) {
+                player.loadVideo(safeVideoId, resumeSec)
+            } else {
+                player.cueVideo(safeVideoId, resumeSec)
+            }
+        } else {
+            pendingResumeMs = (resumeSec * 1000f).toLong()
+            isReady = false
+            isVideoLoaded = false
+            loadedVideoId = null
+            reloadKey += 1
+        }
+    }
+
     // Load a new video seamlessly when room switches video without recreating the player view
     LaunchedEffect(playerRef, isReady, safeVideoId) {
         val player = playerRef ?: return@LaunchedEffect
         if (!isReady || safeVideoId.isEmpty()) return@LaunchedEffect
         if (loadedVideoId != safeVideoId) {
             loadedVideoId = safeVideoId
+            isVideoLoaded = false
+            isVideoEnded = false
             errorMessage = null
-            sliderPosition = 0f
-            localPosMs = 0L
-            localDurMs = 0L
-            val startSec = (latestRoom.estimatedPositionMs() / 1000f).coerceAtLeast(0f)
+            retryCount = 0
+            val resumeMs = pendingResumeMs ?: latestRoom.estimatedPositionMs()
+            pendingResumeMs = null
+            if (resumeMs <= 0L) {
+                sliderPosition = 0f
+                localPosMs = 0L
+                localDurMs = 0L
+            } else {
+                localPosMs = resumeMs
+            }
+            val startSec = (resumeMs / 1000f).coerceAtLeast(0f)
             if (latestRoom.playing) {
                 player.loadVideo(safeVideoId, startSec)
             } else {
                 player.cueVideo(safeVideoId, startSec)
             }
-            player.setPlaybackRate(mapPlaybackRate(latestRoom.playbackRate))
         }
     }
 
-    // Synchronize play / pause / seek / speed changes from Firestore
+    // Synchronize play / pause / seek / speed changes from Firestore ONLY after video has loaded
     LaunchedEffect(
         playerRef,
         isReady,
+        isVideoLoaded,
         room.syncNonce,
         room.playing,
         room.positionMs,
@@ -270,11 +358,15 @@ fun YouTubeSyncPlayer(
         safeVideoId
     ) {
         val player = playerRef ?: return@LaunchedEffect
-        if (!isReady || loadedVideoId != safeVideoId) return@LaunchedEffect
+        if (!isReady || !isVideoLoaded || loadedVideoId != safeVideoId) return@LaunchedEffect
+        if (isVideoEnded && !room.playing) return@LaunchedEffect
         val targetMs = room.estimatedPositionMs()
         val driftMs = abs(localPosMs - targetMs)
         if (driftMs > 1800L) {
             player.seekTo((targetMs / 1000f).coerceAtLeast(0f))
+            if (localDurMs > 0L && targetMs < localDurMs - 1500L) {
+                isVideoEnded = false
+            }
         }
         player.setPlaybackRate(mapPlaybackRate(room.playbackRate))
         if (room.playing) {
@@ -351,7 +443,8 @@ fun YouTubeSyncPlayer(
                                 .controls(0)
                                 .rel(0)
                                 .ivLoadPolicy(3)
-                                .ccLoadPolicy(0)
+                                .ccLoadPolicy(if (latestSubtitlesEnabled) 1 else 0)
+                                .langPref("tr")
                                 .autoplay(0)
                                 .origin("https://$appHost")
                                 .build()
@@ -367,16 +460,16 @@ fun YouTubeSyncPlayer(
                                         val vid = latestVideoId
                                         if (vid.isNotEmpty()) {
                                             loadedVideoId = vid
-                                            val startSec = (latestRoom.estimatedPositionMs() / 1000f)
-                                                .coerceAtLeast(0f)
+                                            isVideoLoaded = false
+                                            isVideoEnded = false
+                                            val resumeMs = pendingResumeMs ?: latestRoom.estimatedPositionMs()
+                                            pendingResumeMs = null
+                                            val startSec = (resumeMs / 1000f).coerceAtLeast(0f)
                                             if (latestRoom.playing) {
                                                 youTubePlayer.loadVideo(vid, startSec)
                                             } else {
                                                 youTubePlayer.cueVideo(vid, startSec)
                                             }
-                                            youTubePlayer.setPlaybackRate(
-                                                mapPlaybackRate(latestRoom.playbackRate)
-                                            )
                                         }
                                     }
 
@@ -384,8 +477,31 @@ fun YouTubeSyncPlayer(
                                         youTubePlayer: YouTubePlayer,
                                         state: PlayerConstants.PlayerState
                                     ) {
-                                        if (state == PlayerConstants.PlayerState.PLAYING) {
-                                            configureHardwareAndSizing(this@apply, forceJsResize = true)
+                                        when (state) {
+                                            PlayerConstants.PlayerState.PLAYING -> {
+                                                isVideoLoaded = true
+                                                isVideoEnded = false
+                                                retryCount = 0
+                                                errorMessage = null
+                                                youTubePlayer.setPlaybackRate(
+                                                    mapPlaybackRate(latestRoom.playbackRate)
+                                                )
+                                                configureHardwareAndSizing(this@apply, forceJsResize = true)
+                                            }
+                                            PlayerConstants.PlayerState.VIDEO_CUED,
+                                            PlayerConstants.PlayerState.PAUSED -> {
+                                                isVideoLoaded = true
+                                                isVideoEnded = false
+                                                errorMessage = null
+                                            }
+                                            PlayerConstants.PlayerState.BUFFERING -> {
+                                                isVideoEnded = false
+                                            }
+                                            PlayerConstants.PlayerState.ENDED -> {
+                                                isVideoEnded = true
+                                                isVideoLoaded = false
+                                            }
+                                            else -> Unit
                                         }
                                     }
 
@@ -423,15 +539,35 @@ fun YouTubeSyncPlayer(
                                         youTubePlayer: YouTubePlayer,
                                         error: PlayerConstants.PlayerError
                                     ) {
-                                        errorMessage = when (error) {
+                                        if (isVideoEnded) return
+                                        when (error) {
+                                            PlayerConstants.PlayerError.INVALID_PARAMETER_IN_REQUEST,
+                                            PlayerConstants.PlayerError.UNKNOWN -> {
+                                                // Never wipe or replace a syntactically valid YouTube video with an error card;
+                                                // silently auto-recover at the preserved timestamp.
+                                                if (MediaUrlParser.isSafeYouTubeId(latestVideoId)) {
+                                                    errorMessage = null
+                                                    if (retryCount < 3) {
+                                                        retryCount += 1
+                                                        retryTrigger += 1
+                                                    }
+                                                } else {
+                                                    errorMessage = "Geçersiz video bağlantısı."
+                                                }
+                                            }
                                             PlayerConstants.PlayerError.VIDEO_NOT_PLAYABLE_IN_EMBEDDED_PLAYER ->
-                                                "Bu video uygulama içinde gömülü oynatmaya izin vermiyor."
+                                                errorMessage = "Bu video uygulama içinde gömülü oynatmaya izin vermiyor."
                                             PlayerConstants.PlayerError.VIDEO_NOT_FOUND ->
-                                                "Bu video bulunamadı veya silinmiş."
-                                            PlayerConstants.PlayerError.INVALID_PARAMETER_IN_REQUEST ->
-                                                "Geçersiz video bağlantısı."
-                                            else ->
-                                                "YouTube oynatıcı yüklenemedi ($error)."
+                                                errorMessage = "Bu video bulunamadı veya silinmiş."
+                                            else -> {
+                                                if (retryCount < 2 && MediaUrlParser.isSafeYouTubeId(latestVideoId)) {
+                                                    errorMessage = null
+                                                    retryCount += 1
+                                                    retryTrigger += 1
+                                                } else {
+                                                    errorMessage = "YouTube oynatıcı yüklenemedi ($error)."
+                                                }
+                                            }
                                         }
                                     }
                                 },
@@ -443,7 +579,8 @@ fun YouTubeSyncPlayer(
                         }
                     },
                     update = { pv ->
-                        configureHardwareAndSizing(pv, forceJsResize = isReady)
+                        // Keep children sized without spamming WebView JS evaluation on every progress tick
+                        forceChildrenMatchParent(pv)
                     },
                     onRelease = { pv ->
                         lifecycleOwner.lifecycle.removeObserver(pv)
@@ -453,6 +590,7 @@ fun YouTubeSyncPlayer(
                             playerRef = null
                             loadedVideoId = null
                             isReady = false
+                            isVideoLoaded = false
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -503,8 +641,12 @@ fun YouTubeSyncPlayer(
                         ) {
                             Button(
                                 onClick = {
+                                    pendingResumeMs = localPosMs.coerceAtLeast(latestRoom.estimatedPositionMs())
                                     errorMessage = null
                                     isReady = false
+                                    isVideoLoaded = false
+                                    isVideoEnded = false
+                                    retryCount = 0
                                     playerRef = null
                                     loadedVideoId = null
                                     reloadKey += 1
@@ -689,6 +831,21 @@ fun YouTubeSyncPlayer(
                         )
 
                         Spacer(modifier = Modifier.weight(1f))
+
+                        IconButton(
+                            onClick = {
+                                onToggleSubtitles()
+                                controlsVisible = true
+                            },
+                            modifier = Modifier.testTag("yt_subtitles_button")
+                        ) {
+                            Icon(
+                                imageVector = if (subtitlesEnabled) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionOff,
+                                contentDescription = stringResource(R.string.cd_subtitles_toggle),
+                                tint = if (subtitlesEnabled) TealSync else Color.White.copy(alpha = 0.78f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
 
                         IconButton(
                             onClick = {

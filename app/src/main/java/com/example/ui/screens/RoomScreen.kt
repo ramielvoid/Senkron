@@ -208,6 +208,7 @@ fun RoomScreen(
 
     var currentTab by remember { mutableStateOf(RoomTab.CHAT) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var subtitlesEnabled by remember { mutableStateOf(false) }
     var showFullscreenChat by remember { mutableStateOf(false) }
     var showFullscreenEmojiPicker by remember { mutableStateOf(false) }
     var autoFocusFullscreenChat by remember { mutableStateOf(false) }
@@ -428,6 +429,8 @@ fun RoomScreen(
                                             room = room,
                                             canControl = canControl,
                                             isFullscreen = isFullscreen,
+                                            subtitlesEnabled = subtitlesEnabled,
+                                            onToggleSubtitles = { subtitlesEnabled = !subtitlesEnabled },
                                             emojiBursts = activeEmojiBursts,
                                             onBurstFinished = { id ->
                                                 activeEmojiBursts = activeEmojiBursts.filterNot { it.id == id }
@@ -953,6 +956,8 @@ private fun RoomVideoViewport(
     room: Room,
     canControl: Boolean,
     isFullscreen: Boolean,
+    subtitlesEnabled: Boolean,
+    onToggleSubtitles: () -> Unit,
     emojiBursts: List<EmojiBurstEvent>,
     onBurstFinished: (Long) -> Unit,
     onToggleFullscreen: () -> Unit,
@@ -1026,6 +1031,8 @@ private fun RoomVideoViewport(
                 room = room,
                 canControl = canControl,
                 isFullscreen = isFullscreen,
+                subtitlesEnabled = subtitlesEnabled,
+                onToggleSubtitles = onToggleSubtitles,
                 onToggleFullscreen = onToggleFullscreen,
                 onTogglePlayPause = onTogglePlayPause,
                 onSeekTo = onSeekTo,
@@ -1043,6 +1050,8 @@ private fun RoomVideoViewport(
                 room = room,
                 canControl = canControl,
                 isFullscreen = isFullscreen,
+                subtitlesEnabled = subtitlesEnabled,
+                onToggleSubtitles = onToggleSubtitles,
                 onToggleFullscreen = onToggleFullscreen,
                 onTogglePlayPause = onTogglePlayPause,
                 onSeekTo = onSeekTo,

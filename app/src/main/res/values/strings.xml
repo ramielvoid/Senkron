@@ -50,6 +50,7 @@
     <string name="cd_seek_back">10 saniye geri sar</string>
     <string name="cd_seek_forward">10 saniye ileri sar</string>
     <string name="cd_mute_toggle">Sesi aç veya kapat</string>
+    <string name="cd_subtitles_toggle">Altyazıları aç veya kapat</string>
     <string name="cd_remove_queue">Sıradan kaldır</string>
     <string name="cd_clear_search">Aramayı temizle</string>
     <string name="cd_user_avatar">Kullanıcı profil fotoğrafı</string>
