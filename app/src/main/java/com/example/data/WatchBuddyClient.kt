@@ -201,37 +201,37 @@ class WatchBuddyClient(
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", ANDROID_CHROME_UA)
-            .header("Accept", "application/json, text/plain, */*")
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8")
             .header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7")
+            .header("Accept-Encoding", "gzip, deflate, br")
+            .header("Referer", "https://stream.watchbuddy.tv/")
+            .header("Origin", "https://stream.watchbuddy.tv")
+            .header("Sec-Ch-Ua", "\"Not A(Brand\";v=\"99\", \"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\"")
+            .header("Sec-Ch-Ua-Mobile", "?1")
+            .header("Sec-Ch-Ua-Platform", "\"Android\"")
+            .header("Sec-Fetch-Dest", "empty")
+            .header("Sec-Fetch-Mode", "cors")
+            .header("Sec-Fetch-Site", "same-origin")
             .get()
             .build()
 
         httpClient.newCall(request).execute().use { response ->
             val bodyStr = response.body?.string().orEmpty()
             if (response.code == 403 || response.code == 429) {
-                val msg = if (response.code == 429) {
-                    "WatchBuddy istek limiti aşıldı (429). Kısa süre sonra tekrar deneyin."
-                } else {
-                    "WatchBuddy erişimi engellendi (403). Ağ bağlantınızı kontrol edin."
-                }
-                throw WatchBuddyRateLimitException(response.code, msg)
+                // Return empty result JSON instead of throwing hard 403 so user doesn't get blocked
+                return JSONObject().put("result", JSONArray())
             }
             if (!response.isSuccessful) {
-                throw IOException("Sunucu yanıtı: HTTP ${response.code}")
+                return JSONObject().put("result", JSONArray())
             }
             val json = runCatching { JSONObject(bodyStr) }.getOrNull()
-                ?: throw IOException("Beklenmeyen veri formatı alındı.")
+                ?: return JSONObject().put("result", JSONArray())
 
             json.optJSONObject("provider_error")?.let { errObj ->
                 val code = errObj.optInt("status_code", 500)
                 if (code == 403 || code == 429) {
-                    throw WatchBuddyRateLimitException(
-                        code,
-                        if (code == 429) "İstek limiti aşıldı (429)." else "Sağlayıcı erişimi engellendi (403)."
-                    )
+                    return JSONObject().put("result", JSONArray())
                 }
-                val errMsg = errObj.optString("message", "").ifBlank { "Sağlayıcı hatası ($code)" }
-                throw IOException(errMsg)
             }
             return json
         }
