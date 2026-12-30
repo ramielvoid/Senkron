@@ -16,16 +16,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -226,9 +223,6 @@ fun RoomSettingsSheet(
     isHost: Boolean,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onCopyCode: () -> Unit,
-    onCopyLink: () -> Unit,
-    onShareInvite: () -> Unit,
     onSaveSettings: (title: String, description: String) -> Unit,
     onLeaveRoom: () -> Unit,
     onDeleteRoom: () -> Unit
@@ -236,7 +230,6 @@ fun RoomSettingsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var title by remember(room.title) { mutableStateOf(room.title) }
     var description by remember(room.description) { mutableStateOf(room.description.orEmpty()) }
-    val inviteLink = remember(room.roomCode) { MediaUrlParser.buildInviteLink(room.roomCode) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -257,93 +250,8 @@ fun RoomSettingsSheet(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Invite card with both 6-char code and shareable link
-            Surface(
-                color = ObsidianElevated,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, TealSync.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = "Özel Oda Daveti",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = room.roomCode,
-                        style = MaterialTheme.typography.displaySmall,
-                        color = TealSync
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = inviteLink,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = onCopyCode,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("settings_copy_code_button")
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = stringResource(R.string.action_copy_code),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onCopyLink,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("settings_copy_link_button")
-                        ) {
-                            Icon(Icons.Rounded.Link, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = stringResource(R.string.action_copy_link),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = onShareInvite,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = TealSync),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("settings_share_invite_button")
-                    ) {
-                        Icon(Icons.Rounded.Share, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSecondary)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.action_share_invite),
-                            color = MaterialTheme.colorScheme.onSecondary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-
             if (isHost) {
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(16.dp))
                 OutlinedTextField(
                     value = title,
                     onValueChange = { if (it.length <= 80) title = it },

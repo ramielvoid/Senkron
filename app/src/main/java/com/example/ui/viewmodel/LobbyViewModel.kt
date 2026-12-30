@@ -217,6 +217,8 @@ class LobbyViewModel(
 
     fun sendFriendRequest(rawCode: String) {
         if (_isBusy.value) return
+        val normalized = rawCode.trim().uppercase().filter { it.isLetterOrDigit() }
+        val isBotCode = normalized == SenkronRepository.TEST_BOT_FRIEND_CODE
         viewModelScope.launch {
             _isBusy.value = true
             val result = repository.sendFriendRequestByCode(
@@ -226,7 +228,12 @@ class LobbyViewModel(
             )
             _isBusy.value = false
             result.onSuccess { targetName ->
-                _events.tryEmit(LobbyEvent.ShowMessage("$targetName kullanıcısına arkadaşlık isteği gönderildi."))
+                if (isBotCode) {
+                    testBotPrefs?.edit()?.putBoolean("bot_removed_$currentUserId", false)?.apply()
+                    _events.tryEmit(LobbyEvent.ShowMessage("$targetName arkadaş listene eklendi!"))
+                } else {
+                    _events.tryEmit(LobbyEvent.ShowMessage("$targetName kullanıcısına arkadaşlık isteği gönderildi."))
+                }
             }.onFailure { err ->
                 _events.tryEmit(LobbyEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
             }
@@ -285,6 +292,34 @@ class LobbyViewModel(
     fun dismissRoomInvite(invite: RoomInvite) {
         viewModelScope.launch {
             repository.dismissRoomInvite(invite.id)
+        }
+    }
+
+    fun deleteOrLeaveRooms(rooms: List<Room>) {
+        if (_isBusy.value || rooms.isEmpty()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            var removedCount = 0
+            var firstError: Throwable? = null
+            rooms.forEach { room ->
+                val res = if (room.isHost(currentUserId)) {
+                    repository.deleteRoom(room.id, room.roomCode)
+                } else {
+                    repository.leaveRoom(room.id)
+                }
+                if (res.isSuccess) {
+                    removedCount++
+                } else if (firstError == null) {
+                    firstError = res.exceptionOrNull()
+                }
+            }
+            _isBusy.value = false
+            if (firstError != null) {
+                _events.tryEmit(LobbyEvent.ShowMessage(friendlyFirestoreMessage(firstError!!), isError = true))
+            } else if (removedCount > 0) {
+                val msg = if (removedCount == 1) "Oda silindi." else "$removedCount oda silindi."
+                _events.tryEmit(LobbyEvent.ShowMessage(msg))
+            }
         }
     }
 }

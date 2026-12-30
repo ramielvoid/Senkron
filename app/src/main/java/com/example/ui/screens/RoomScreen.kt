@@ -71,7 +71,6 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Settings
@@ -272,6 +271,9 @@ fun RoomScreen(
     var activeEmojiBursts by remember { mutableStateOf<List<EmojiBurstEvent>>(emptyList()) }
 
     val waterDropPlayer = remember(context) { WaterDropSoundPlayer(context.applicationContext) }
+    DisposableEffect(waterDropPlayer) {
+        onDispose { waterDropPlayer.release() }
+    }
     val latestIsFullscreen by rememberUpdatedState(isFullscreen)
     val latestShowFullscreenChat by rememberUpdatedState(showFullscreenChat)
 
@@ -344,11 +346,6 @@ fun RoomScreen(
             val cutoff = System.currentTimeMillis() - 5000L
             transientFullscreenMessages = transientFullscreenMessages.filter { it.second > cutoff }
         }
-    }
-
-    // Temporary test helper (remove when user confirms notification sound & bubble)
-    fun triggerTestNotification() {
-        viewModel.sendChatMessage("Test")
     }
 
     LaunchedEffect(viewModel) {
@@ -507,7 +504,6 @@ fun RoomScreen(
                                             onBack = onBack,
                                             onCopyCode = { copyRoomCode(room.roomCode) },
                                             onAddVideoClick = { showAddVideoSheet = true },
-                                            onTestNotificationClick = { triggerTestNotification() },
                                             onSettingsClick = { showSettingsSheet = true }
                                         )
                                     }
@@ -644,7 +640,7 @@ fun RoomScreen(
                                 )
                             }
 
-                            // Top-right action cluster: Test pill + Sohbet & Emoji buttons + dropdown reaction tray
+                            // Top-right action cluster: Sohbet & Emoji buttons + dropdown reaction tray
                             if (!showFullscreenChat) {
                                 Column(
                                     horizontalAlignment = Alignment.End,
@@ -657,36 +653,6 @@ fun RoomScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        // Temporary Test pill (kept until user confirms notification test)
-                                        Surface(
-                                            color = Color(0x9E0D1017),
-                                            shape = RoundedCornerShape(999.dp),
-                                            border = BorderStroke(1.dp, TealSync.copy(alpha = 0.6f)),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .clickable { triggerTestNotification() }
-                                                .testTag("fullscreen_test_notification_button")
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.padding(horizontal = 12.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.NotificationsActive,
-                                                    contentDescription = "Test bildirimi gönder",
-                                                    tint = TealSync,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(5.dp))
-                                                Text(
-                                                    text = "Test",
-                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                                    color = TealSync
-                                                )
-                                            }
-                                        }
-
                                         Surface(
                                             color = Color(0x990D1017),
                                             shape = RoundedCornerShape(999.dp),
@@ -896,9 +862,6 @@ fun RoomScreen(
                             isHost = isHost,
                             isBusy = isBusy,
                             onDismiss = { showSettingsSheet = false },
-                            onCopyCode = { copyRoomCode(room.roomCode) },
-                            onCopyLink = { copyInviteLink(room.roomCode) },
-                            onShareInvite = { shareInvite(room) },
                             onSaveSettings = { title, desc ->
                                 viewModel.updateSettings(title, desc)
                                 showSettingsSheet = false
@@ -991,7 +954,6 @@ private fun RoomTopHeader(
     onBack: () -> Unit,
     onCopyCode: () -> Unit,
     onAddVideoClick: () -> Unit,
-    onTestNotificationClick: () -> Unit,
     onSettingsClick: () -> Unit
 ) {
     Surface(color = ObsidianSurface, modifier = Modifier.fillMaxWidth()) {
@@ -1050,18 +1012,6 @@ private fun RoomTopHeader(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            }
-
-            // Temporary test button (remove when user confirms notification sound)
-            IconButton(
-                onClick = onTestNotificationClick,
-                modifier = Modifier.testTag("room_test_notification_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.NotificationsActive,
-                    contentDescription = "Bildirim sesini test et",
-                    tint = TealSync
-                )
             }
 
             IconButton(

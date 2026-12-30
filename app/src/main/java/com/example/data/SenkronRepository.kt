@@ -24,6 +24,7 @@ class SenkronRepository(
     // Temporary Test Bot helpers (remove when user confirms moderation testing is finished)
     companion object {
         const val TEST_BOT_NAME = "Test Bot"
+        const val TEST_BOT_FRIEND_CODE = "000000"
         fun testBotUidFor(ownerUid: String): String = "testbot_$ownerUid"
         fun isTestBotUid(ownerUid: String, targetUid: String): Boolean =
             ownerUid.isNotBlank() && targetUid == testBotUidFor(ownerUid)
@@ -1075,6 +1076,20 @@ class SenkronRepository(
         var path = "friend_codes/$code"
         return try {
             val uid = requireUserId()
+            if (code == TEST_BOT_FRIEND_CODE) {
+                val botUid = testBotUidFor(uid)
+                val pairId = friendshipDocId(uid, botUid)
+                path = "friendships/$pairId"
+                val existing = db.collection("friendships")
+                    .whereArrayContains("memberUids", uid)
+                    .get()
+                    .await()
+                if (existing.documents.any { it.id == pairId }) {
+                    return Result.failure(IllegalStateException("$TEST_BOT_NAME zaten arkadaş listenizde."))
+                }
+                ensureTestBotFriend(myDisplayName, myPhotoUrl).getOrThrow()
+                return Result.success(TEST_BOT_NAME)
+            }
             val lookupSnap = db.collection("friend_codes").document(code).get().await()
             if (!lookupSnap.exists()) {
                 return Result.failure(IllegalArgumentException("'$code' koduna sahip bir kullanıcı bulunamadı."))

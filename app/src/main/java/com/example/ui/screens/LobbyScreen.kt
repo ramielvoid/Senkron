@@ -1,8 +1,14 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,12 +39,18 @@ import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.MeetingRoom
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MeetingRoom
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -61,6 +73,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,7 +86,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -136,8 +151,32 @@ fun LobbyScreen(
     var currentTab by remember { mutableStateOf(LobbyTab.MY_ROOMS) }
     var showCreateSheet by remember { mutableStateOf(false) }
     var showJoinSheet by remember { mutableStateOf(false) }
+    var selectedRoomIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    val loadedRooms = (myRoomsState as? UiState.Success)?.data ?: emptyList()
+
+    LaunchedEffect(loadedRooms) {
+        if (selectedRoomIds.isNotEmpty()) {
+            val validIds = loadedRooms.mapTo(mutableSetOf()) { it.id }
+            val filtered = selectedRoomIds.intersect(validIds)
+            if (filtered != selectedRoomIds) {
+                selectedRoomIds = filtered
+            }
+        }
+    }
+
+    LaunchedEffect(currentTab) {
+        if (currentTab != LobbyTab.MY_ROOMS && selectedRoomIds.isNotEmpty()) {
+            selectedRoomIds = emptySet()
+        }
+    }
+
+    BackHandler(enabled = currentTab == LobbyTab.MY_ROOMS && selectedRoomIds.isNotEmpty()) {
+        selectedRoomIds = emptySet()
+    }
 
     val pendingFriendsCount = remember(friendshipsState, roomInvitesState, viewModel.currentUserId) {
         val incomingReq = (friendshipsState as? UiState.Success)?.data
@@ -153,6 +192,7 @@ fun LobbyScreen(
                 is LobbyEvent.OpenRoom -> {
                     showCreateSheet = false
                     showJoinSheet = false
+                    selectedRoomIds = emptySet()
                     onOpenRoom(event.roomId)
                 }
                 is LobbyEvent.ShowMessage -> {
@@ -226,7 +266,7 @@ fun LobbyScreen(
                 containerColor = ObsidianBg,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 floatingActionButton = {
-                    if (currentTab != LobbyTab.PROFILE) {
+                    if (currentTab != LobbyTab.PROFILE && !(currentTab == LobbyTab.MY_ROOMS && selectedRoomIds.isNotEmpty())) {
                         FloatingActionButton(
                             onClick = { showCreateSheet = true },
                             containerColor = CoralPrimary,
@@ -299,9 +339,38 @@ fun LobbyScreen(
                             displayName = displayName,
                             photoUrl = photoUrl,
                             roomsState = myRoomsState,
+                            selectedRoomIds = selectedRoomIds,
+                            isBusy = isBusy,
                             onCreateClick = { showCreateSheet = true },
                             onJoinCodeClick = { showJoinSheet = true },
-                            onRoomClick = { viewModel.openRoom(it) },
+                            onRoomClick = { room ->
+                                if (selectedRoomIds.isNotEmpty()) {
+                                    selectedRoomIds = if (room.id in selectedRoomIds) {
+                                        selectedRoomIds - room.id
+                                    } else {
+                                        selectedRoomIds + room.id
+                                    }
+                                } else {
+                                    viewModel.openRoom(room)
+                                }
+                            },
+                            onRoomLongClick = { room ->
+                                selectedRoomIds = if (room.id in selectedRoomIds) {
+                                    selectedRoomIds - room.id
+                                } else {
+                                    selectedRoomIds + room.id
+                                }
+                            },
+                            onClearSelection = { selectedRoomIds = emptySet() },
+                            onToggleSelectAll = {
+                                val allIds = loadedRooms.mapTo(mutableSetOf()) { it.id }
+                                selectedRoomIds = if (selectedRoomIds.size == allIds.size) emptySet() else allIds
+                            },
+                            onDeleteSelectedClick = {
+                                if (selectedRoomIds.isNotEmpty()) {
+                                    showDeleteConfirm = true
+                                }
+                            },
                             onProfileClick = { currentTab = LobbyTab.PROFILE }
                         )
 
@@ -356,6 +425,55 @@ fun LobbyScreen(
             onJoin = { codeOrLink -> viewModel.joinRoomByCodeOrLink(codeOrLink) }
         )
     }
+    if (showDeleteConfirm && selectedRoomIds.isNotEmpty()) {
+        val selectedRooms = loadedRooms.filter { it.id in selectedRoomIds }
+        val allHostedByMe = selectedRooms.all { it.isHost(viewModel.currentUserId) }
+        val count = selectedRooms.size
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = ObsidianCard,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            title = {
+                Text(if (count == 1) "Odayı Sil" else "$count Odayı Sil")
+            },
+            text = {
+                Text(
+                    if (allHostedByMe) {
+                        if (count == 1) {
+                            "Seçili odayı kalıcı olarak silmek istiyor musun? Bu işlem geri alınamaz."
+                        } else {
+                            "Seçili $count odayı kalıcı olarak silmek istiyor musun? Bu işlem geri alınamaz."
+                        }
+                    } else {
+                        "Seçili odalardan kurucusu oldukların kalıcı olarak silinecek, katıldığın odalardan ise ayrılacaksın. Devam etmek istiyor musun?"
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isBusy,
+                    onClick = {
+                        showDeleteConfirm = false
+                        selectedRoomIds = emptySet()
+                        viewModel.deleteOrLeaveRooms(selectedRooms)
+                    },
+                    modifier = Modifier.testTag("confirm_delete_rooms_button")
+                ) {
+                    Text(
+                        text = "Sil",
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Vazgeç")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -363,18 +481,96 @@ private fun MyRoomsTab(
     displayName: String,
     photoUrl: String?,
     roomsState: UiState<List<Room>>,
+    selectedRoomIds: Set<String>,
+    isBusy: Boolean,
     onCreateClick: () -> Unit,
     onJoinCodeClick: () -> Unit,
     onRoomClick: (Room) -> Unit,
+    onRoomLongClick: (Room) -> Unit,
+    onClearSelection: () -> Unit,
+    onToggleSelectAll: () -> Unit,
+    onDeleteSelectedClick: () -> Unit,
     onProfileClick: () -> Unit
 ) {
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 16.dp, bottom = 100.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
+    val isSelectionMode = selectedRoomIds.isNotEmpty()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = isSelectionMode,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Surface(
+                color = ObsidianSurface,
+                border = BorderStroke(1.dp, CoralPrimary.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .testTag("rooms_selection_bar")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onClearSelection,
+                        modifier = Modifier.testTag("rooms_selection_clear_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Seçimi iptal et",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = "${selectedRoomIds.size} oda seçildi",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = onToggleSelectAll,
+                        modifier = Modifier.testTag("rooms_selection_select_all_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DoneAll,
+                            contentDescription = "Tümünü seç",
+                            tint = TealSync
+                        )
+                    }
+                    Button(
+                        onClick = onDeleteSelectedClick,
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("rooms_selection_delete_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sil", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 16.dp, bottom = 100.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
         item {
             Column(
                 modifier = Modifier
@@ -546,20 +742,28 @@ private fun MyRoomsTab(
                         RoomCard(
                             room = room,
                             isMember = true,
-                            onClick = { onRoomClick(room) }
+                            isSelected = room.id in selectedRoomIds,
+                            isSelectionMode = isSelectionMode,
+                            onClick = { onRoomClick(room) },
+                            onLongClick = { onRoomLongClick(room) }
                         )
                     }
                 }
             }
         }
+        }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RoomCard(
     room: Room,
     isMember: Boolean,
-    onClick: () -> Unit
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val thumbUrl = if (room.sourceTypeEnum == VideoSourceType.YOUTUBE) {
         MediaUrlParser.youtubeThumbnailUrl(room.youtubeId)
@@ -567,15 +771,29 @@ private fun RoomCard(
     val previewPainter = if (LocalInspectionMode.current) {
         painterResource(R.drawable.img_player_placeholder)
     } else null
+    val haptics = LocalHapticFeedback.current
 
     Surface(
-        color = ObsidianCard,
+        color = if (isSelected) CoralPrimaryContainer.copy(alpha = 0.45f) else ObsidianCard,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, if (room.playing) TealSync.copy(alpha = 0.35f) else BorderSubtle),
+        border = BorderStroke(
+            width = if (isSelected) 2.dp else 1.dp,
+            color = when {
+                isSelected -> CoralPrimary
+                room.playing -> TealSync.copy(alpha = 0.35f)
+                else -> BorderSubtle
+            }
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }
+            )
             .testTag("room_card_${room.roomCode}")
     ) {
         Column {
@@ -618,26 +836,48 @@ private fun RoomCard(
                 ) {
                     LiveSyncPill(isPlaying = room.playing)
 
-                    Surface(
-                        color = Color(0xBB0B0E14),
-                        shape = RoundedCornerShape(8.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        Surface(
+                            color = Color(0xBB0B0E14),
+                            shape = RoundedCornerShape(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Group,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = room.memberCount.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Group,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = room.memberCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        if (isSelectionMode) {
+                            Surface(
+                                color = if (isSelected) CoralPrimary else Color(0xCC0B0E14),
+                                shape = CircleShape,
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = if (isSelected) "Seçildi" else "Seçilmedi",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -528,7 +528,7 @@ fun FriendsTab(
                                         shape = RoundedCornerShape(999.dp)
                                     ) {
                                         Text(
-                                            text = if (isBot) "Test Botu" else "Arkadaş",
+                                            text = if (isBot) "Test Botu • ${SenkronRepository.TEST_BOT_FRIEND_CODE}" else "Arkadaş",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (isBot) VioletRoom else TealSync,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
