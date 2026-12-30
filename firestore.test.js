@@ -534,7 +534,10 @@ test("Personal test bot friend: owner-only creation, auto-join, mute block, kick
   const pairId = `${ALICE_UID}_${botUid}`;
   const now = pastDate(5000);
 
-  // Alice can create accepted friendship with her own testbot
+  // Alice queries existing friendships first (exact Kotlin ensureTestBotFriend flow) then creates accepted testbot friendship
+  await assertSucceeds(
+    aliceDb.collection("friendships").where("memberUids", "array-contains", ALICE_UID).get()
+  );
   await assertSucceeds(
     aliceDb.collection("friendships").doc(pairId).set({
       memberUids: [ALICE_UID, botUid],
@@ -546,6 +549,9 @@ test("Personal test bot friend: owner-only creation, auto-join, mute block, kick
       createdAt: now,
       updatedAt: now,
     })
+  );
+  await assertSucceeds(
+    aliceDb.collection("friendships").where("memberUids", "array-contains", ALICE_UID).get()
   );
 
   // Bob cannot hijack Alice's testbot friendship

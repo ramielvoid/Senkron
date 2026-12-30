@@ -1218,10 +1218,15 @@ class SenkronRepository(
         val pairId = friendshipDocId(uid, botUid)
         val path = "friendships/$pairId"
         return try {
-            val pairRef = db.collection("friendships").document(pairId)
-            val snap = pairRef.get().await()
-            if (snap.exists()) return Result.success(Unit)
+            val existing = db.collection("friendships")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            if (existing.documents.any { it.id == pairId }) {
+                return Result.success(Unit)
+            }
 
+            val pairRef = db.collection("friendships").document(pairId)
             val cleanMyName = myDisplayName.trim().ifBlank { "İzleyici" }.take(60)
             val cleanMyPhoto = myPhotoUrl?.trim()?.takeIf { it.isNotBlank() }?.take(1000)
             val members = if (uid < botUid) listOf(uid, botUid) else listOf(botUid, uid)

@@ -111,7 +111,9 @@ class LobbyViewModel(
             if (!botRemoved) {
                 val resolvedName = profileResult.getOrNull()?.displayName ?: initialDisplayName
                 val resolvedPhoto = profileResult.getOrNull()?.photoUrl ?: initialPhotoUrl
-                repository.ensureTestBotFriend(resolvedName, resolvedPhoto)
+                repository.ensureTestBotFriend(resolvedName, resolvedPhoto).onFailure { err ->
+                    _events.tryEmit(LobbyEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+                }
             }
         }
     }
