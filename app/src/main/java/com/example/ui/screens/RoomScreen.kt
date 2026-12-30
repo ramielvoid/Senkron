@@ -457,9 +457,7 @@ fun RoomScreen(
                                                     .fillMaxWidth()
                                                     .weight(1f)
                                             } else {
-                                                Modifier
-                                                    .fillMaxWidth()
-                                                    .aspectRatio(16f / 10f)
+                                                Modifier.fillMaxWidth()
                                             }
                                         )
                                     }
@@ -985,46 +983,56 @@ private fun RoomVideoViewport(
 
     Box(modifier = modifier.background(ObsidianBg)) {
         if (room.mediaUrl.isBlank()) {
-            AsyncImage(
-                model = R.drawable.img_player_placeholder,
-                contentDescription = stringResource(R.string.cd_player_placeholder),
-                placeholder = previewPainter,
-                error = previewPainter,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(Color(0x550B0E14), Color(0xBB0B0E14)))),
-                contentAlignment = Alignment.Center
+                modifier = if (isFullscreen) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                }
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(16.dp)
+                AsyncImage(
+                    model = R.drawable.img_player_placeholder,
+                    contentDescription = stringResource(R.string.cd_player_placeholder),
+                    placeholder = previewPainter,
+                    error = previewPainter,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.verticalGradient(listOf(Color(0x550B0E14), Color(0xBB0B0E14)))),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.VideoLibrary,
-                        contentDescription = null,
-                        tint = TealSync,
-                        modifier = Modifier.size(38.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Henüz video seçilmedi",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Button(
-                        onClick = onAddVideoClick,
-                        colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("empty_player_add_video_button")
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(16.dp)
                     ) {
-                        Icon(Icons.Rounded.AddLink, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_add_link))
+                        Icon(
+                            imageVector = Icons.Rounded.VideoLibrary,
+                            contentDescription = null,
+                            tint = TealSync,
+                            modifier = Modifier.size(38.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Henüz video seçilmedi",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = onAddVideoClick,
+                            colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("empty_player_add_video_button")
+                        ) {
+                            Icon(Icons.Rounded.AddLink, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_add_link))
+                        }
                     }
                 }
             }
@@ -1037,7 +1045,7 @@ private fun RoomVideoViewport(
                 onTogglePlayPause = onTogglePlayPause,
                 onSeekTo = onSeekTo,
                 onProgress = onProgress,
-                modifier = Modifier.fillMaxSize()
+                modifier = if (isFullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
             )
         } else {
             DirectVideoPlayer(
@@ -1048,7 +1056,13 @@ private fun RoomVideoViewport(
                 onTogglePlayPause = onTogglePlayPause,
                 onSeekTo = onSeekTo,
                 onProgress = onProgress,
-                modifier = Modifier.fillMaxSize()
+                modifier = if (isFullscreen) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                }
             )
         }
 
@@ -1056,7 +1070,7 @@ private fun RoomVideoViewport(
         EmojiBurstOverlay(
             bursts = emojiBursts,
             onBurstFinished = onBurstFinished,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.matchParentSize()
         )
     }
 }
