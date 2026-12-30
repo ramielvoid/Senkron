@@ -110,6 +110,7 @@ fun DirectVideoPlayer(
     var localDurMs by remember { mutableLongStateOf(0L) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderPosition by remember { mutableFloatStateOf(0f) }
+    var seekLockUntilMs by remember { mutableLongStateOf(0L) }
     var lastLoadedUrl by remember { mutableStateOf("") }
     var lastValidPosMs by remember { mutableLongStateOf(0L) }
     var retryCount by remember { mutableIntStateOf(0) }
@@ -257,13 +258,16 @@ fun DirectVideoPlayer(
         while (true) {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.coerceAtLeast(0L)
-            localPosMs = pos
-            if (pos > 0L) lastValidPosMs = pos
             if (dur > 0L) localDurMs = dur
-            if (!isDraggingSlider && dur > 0L) {
-                sliderPosition = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            val effectiveDur = if (dur > 0L) dur else latestRoom.durationMs
+            if (!isDraggingSlider && System.currentTimeMillis() >= seekLockUntilMs) {
+                localPosMs = pos
+                if (pos > 0L) lastValidPosMs = pos
+                if (effectiveDur > 0L) {
+                    sliderPosition = (pos.toFloat() / effectiveDur.toFloat()).coerceIn(0f, 1f)
+                }
             }
-            onProgress(pos, dur)
+            onProgress(pos, effectiveDur)
             delay(500L)
         }
     }
@@ -285,39 +289,10 @@ fun DirectVideoPlayer(
                 indication = null
             ) { controlsVisible = !controlsVisible }
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    player = exoPlayer
-                    subtitleView?.apply {
-                        setStyle(
-                            CaptionStyleCompat(
-                                AndroidColor.WHITE,
-                                AndroidColor.argb(175, 11, 14, 20),
-                                AndroidColor.TRANSPARENT,
-                                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                                AndroidColor.BLACK,
-                                null
-                            )
-                        )
-                        setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, if (isFullscreen) 18f else 13f)
-                    }
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
-            },
-            update = { view ->
-                if (view.player != exoPlayer) {
-                    view.player = exoPlayer
-                }
-                view.subtitleView?.apply {
-                    setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, if (isFullscreen) 18f else 13f)
-                    setBottomPaddingFraction(if (controlsVisible) 0.22f else 0.06f)
-                }
-            },
+        DirectExoPlayerHost(
+            exoPlayer = exoPlayer,
+            isFullscreen = isFullscreen,
+            controlsVisible = controlsVisible,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -477,107 +452,204 @@ fun DirectVideoPlayer(
                     }
                 }
 
-                // Bottom seekbar & utilities
-                Column(
+                val effectiveDurMs = if (localDurMs > 0L) localDurMs else room.durationMs
+
+                // Bottom seekbar & utilities (isolated scrub state so dragging never recomposes PlayerView)
+                DirectBottomControlBar(
+                    sliderPosition = sliderPosition,
+                    localPosMs = localPosMs,
+                    effectiveDurMs = effectiveDurMs,
+                    canControl = canControl,
+                    subtitlesEnabled = subtitlesEnabled,
+                    isMuted = isMuted,
+                    isFullscreen = isFullscreen,
+                    onDraggingChanged = { dragging ->
+                        if (isDraggingSlider != dragging) {
+                            isDraggingSlider = dragging
+                        }
+                        if (dragging) controlsVisible = true
+                    },
+                    onSeekCommitted = { fraction ->
+                        if (canControl && effectiveDurMs > 0L) {
+                            val target = (fraction * effectiveDurMs).toLong().coerceIn(0L, effectiveDurMs)
+                            localPosMs = target
+                            sliderPosition = fraction
+                            seekLockUntilMs = System.currentTimeMillis() + 1200L
+                            exoPlayer.seekTo(target)
+                            onSeekTo(target)
+                        }
+                    },
+                    onToggleSubtitles = {
+                        onToggleSubtitles()
+                        controlsVisible = true
+                    },
+                    onResync = {
+                        val target = room.estimatedPositionMs()
+                        exoPlayer.seekTo(target)
+                    },
+                    onToggleMute = { isMuted = !isMuted },
+                    onToggleFullscreen = onToggleFullscreen,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    SenkronSeekBar(
-                        value = sliderPosition,
-                        enabled = canControl && localDurMs > 0L,
-                        isDragging = isDraggingSlider,
-                        onValueChange = { value ->
-                            if (canControl) {
-                                isDraggingSlider = true
-                                sliderPosition = value
-                                controlsVisible = true
-                            }
-                        },
-                        onValueChangeFinished = {
-                            if (canControl && localDurMs > 0L) {
-                                val target = (sliderPosition * localDurMs).toLong()
-                                localPosMs = target
-                                onSeekTo(target)
-                            }
-                            isDraggingSlider = false
-                        },
-                        modifier = Modifier.testTag("player_seek_slider")
-                    )
+                )
+            }
+        }
+    }
+}
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val displayPos = if (isDraggingSlider && localDurMs > 0L) {
-                            (sliderPosition * localDurMs).toLong()
-                        } else {
-                            localPosMs
-                        }
-                        Text(
-                            text = "${MediaUrlParser.formatDuration(displayPos)} / ${MediaUrlParser.formatDuration(localDurMs)}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = Color.White
+@OptIn(UnstableApi::class)
+@Composable
+private fun DirectExoPlayerHost(
+    exoPlayer: ExoPlayer,
+    isFullscreen: Boolean,
+    controlsVisible: Boolean,
+    modifier: Modifier = Modifier
+) {
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+
+    LaunchedEffect(playerViewRef, isFullscreen, controlsVisible) {
+        playerViewRef?.subtitleView?.apply {
+            setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, if (isFullscreen) 18f else 13f)
+            setBottomPaddingFraction(if (controlsVisible) 0.22f else 0.06f)
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = false
+                player = exoPlayer
+                subtitleView?.apply {
+                    setStyle(
+                        CaptionStyleCompat(
+                            AndroidColor.WHITE,
+                            AndroidColor.argb(175, 11, 14, 20),
+                            AndroidColor.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                            AndroidColor.BLACK,
+                            null
                         )
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        IconButton(
-                            onClick = {
-                                onToggleSubtitles()
-                                controlsVisible = true
-                            },
-                            modifier = Modifier.testTag("player_subtitles_button")
-                        ) {
-                            Icon(
-                                imageVector = if (subtitlesEnabled) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionOff,
-                                contentDescription = stringResource(R.string.cd_subtitles_toggle),
-                                tint = if (subtitlesEnabled) TealSync else Color.White.copy(alpha = 0.78f),
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = {
-                                val target = room.estimatedPositionMs()
-                                exoPlayer.seekTo(target)
-                            },
-                            modifier = Modifier.testTag("player_resync_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Sync,
-                                contentDescription = stringResource(R.string.action_resync),
-                                tint = TealSync,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { isMuted = !isMuted },
-                            modifier = Modifier.testTag("player_mute_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                                contentDescription = stringResource(R.string.cd_mute_toggle),
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onToggleFullscreen,
-                            modifier = Modifier.testTag("player_fullscreen_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                                contentDescription = stringResource(R.string.cd_fullscreen),
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
+                    )
+                    setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, if (isFullscreen) 18f else 13f)
+                    setBottomPaddingFraction(if (controlsVisible) 0.22f else 0.06f)
                 }
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                playerViewRef = this
+            }
+        },
+        update = { view ->
+            if (view.player != exoPlayer) {
+                view.player = exoPlayer
+            }
+        },
+        onRelease = { view ->
+            if (playerViewRef === view) {
+                playerViewRef = null
+            }
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun DirectBottomControlBar(
+    sliderPosition: Float,
+    localPosMs: Long,
+    effectiveDurMs: Long,
+    canControl: Boolean,
+    subtitlesEnabled: Boolean,
+    isMuted: Boolean,
+    isFullscreen: Boolean,
+    onDraggingChanged: (Boolean) -> Unit,
+    onSeekCommitted: (Float) -> Unit,
+    onToggleSubtitles: () -> Unit,
+    onResync: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
+    val displayPos = scrubFraction?.let { (it * effectiveDurMs).toLong() } ?: localPosMs
+
+    Column(modifier = modifier) {
+        SenkronSeekBar(
+            value = sliderPosition,
+            enabled = canControl && effectiveDurMs > 0L,
+            onScrubChanged = { fraction ->
+                val wasDragging = scrubFraction != null
+                val nowDragging = fraction != null
+                scrubFraction = fraction
+                if (wasDragging != nowDragging) {
+                    onDraggingChanged(nowDragging)
+                }
+            },
+            onSeekCommitted = onSeekCommitted,
+            modifier = Modifier.testTag("player_seek_slider")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "${MediaUrlParser.formatDuration(displayPos)} / ${MediaUrlParser.formatDuration(effectiveDurMs)}",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = Color.White
+            )
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            IconButton(
+                onClick = onToggleSubtitles,
+                modifier = Modifier.testTag("player_subtitles_button")
+            ) {
+                Icon(
+                    imageVector = if (subtitlesEnabled) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionOff,
+                    contentDescription = stringResource(R.string.cd_subtitles_toggle),
+                    tint = if (subtitlesEnabled) TealSync else Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onResync,
+                modifier = Modifier.testTag("player_resync_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Sync,
+                    contentDescription = stringResource(R.string.action_resync),
+                    tint = TealSync,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onToggleMute,
+                modifier = Modifier.testTag("player_mute_button")
+            ) {
+                Icon(
+                    imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                    contentDescription = stringResource(R.string.cd_mute_toggle),
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onToggleFullscreen,
+                modifier = Modifier.testTag("player_fullscreen_button")
+            ) {
+                Icon(
+                    imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                    contentDescription = stringResource(R.string.cd_fullscreen),
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
             }
         }
     }

@@ -34,17 +34,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -102,6 +104,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -367,19 +370,23 @@ fun RoomScreen(
         }
     }
 
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+
     Scaffold(
         containerColor = ObsidianBg,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         modifier = modifier
             .fillMaxSize()
-            .imePadding()
+            .then(if (isFullscreen) Modifier else Modifier.imePadding())
     ) { _ ->
         when (val state = roomState) {
             is UiState.Loading -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.safeDrawing),
+                        .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars)),
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(color = CoralPrimary)
@@ -389,7 +396,7 @@ fun RoomScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars))
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
@@ -415,7 +422,7 @@ fun RoomScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                            .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars))
                             .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
@@ -580,7 +587,7 @@ fun RoomScreen(
                                     border = BorderStroke(1.dp, TealSync.copy(alpha = 0.6f)),
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout))
                                         .padding(top = 12.dp, end = 14.dp)
                                         .height(48.dp)
                                         .clip(RoundedCornerShape(999.dp))
@@ -613,7 +620,7 @@ fun RoomScreen(
                                     horizontalAlignment = Alignment.Start,
                                     modifier = Modifier
                                         .align(Alignment.BottomStart)
-                                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout))
                                         .padding(start = 14.dp, end = 14.dp, bottom = 78.dp)
                                         .widthIn(max = 350.dp)
                                 ) {
@@ -774,17 +781,23 @@ fun RoomScreen(
                                 exit = fadeOut() + slideOutVertically { it / 4 },
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
-                                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                                    .padding(start = 14.dp, end = 14.dp, bottom = 74.dp)
+                                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout))
+                                    .imePadding()
+                                    .padding(
+                                        start = 14.dp,
+                                        end = 14.dp,
+                                        bottom = if (isImeVisible) 8.dp else 74.dp
+                                    )
                             ) {
                                 FullscreenOverlayChat(
                                     messagesState = messagesState,
+                                    isImeVisible = isImeVisible,
                                     autoFocusInput = autoFocusFullscreenChat,
                                     onAutoFocusConsumed = { autoFocusFullscreenChat = false },
                                     onSendMessage = { viewModel.sendChatMessage(it) },
                                     onReaction = { viewModel.sendReaction(it) },
                                     onClose = { showFullscreenChat = false },
-                                    modifier = Modifier.widthIn(max = 350.dp)
+                                    modifier = Modifier.widthIn(max = if (isImeVisible) 440.dp else 350.dp)
                                 )
                             }
                         }
@@ -1264,6 +1277,7 @@ private fun RoomSocialPanel(
 @Composable
 private fun FullscreenOverlayChat(
     messagesState: UiState<List<ChatMessage>>,
+    isImeVisible: Boolean,
     autoFocusInput: Boolean,
     onAutoFocusConsumed: () -> Unit,
     onSendMessage: (String) -> Unit,
@@ -1282,7 +1296,7 @@ private fun FullscreenOverlayChat(
         ?.takeLast(25)
         ?: emptyList()
 
-    LaunchedEffect(chatMessages.size) {
+    LaunchedEffect(chatMessages.size, isImeVisible) {
         if (chatMessages.isNotEmpty()) {
             listState.animateScrollToItem(chatMessages.lastIndex)
         }
@@ -1299,7 +1313,7 @@ private fun FullscreenOverlayChat(
 
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isImeVisible) 6.dp else 8.dp)
     ) {
         if (chatMessages.isNotEmpty()) {
             LazyColumn(
@@ -1307,7 +1321,8 @@ private fun FullscreenOverlayChat(
                 verticalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 210.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = if (isImeVisible) 76.dp else 210.dp)
             ) {
                 items(chatMessages, key = { it.id }) { msg ->
                     val nameTint = senderAccentColor(msg.senderId)
@@ -1375,9 +1390,12 @@ private fun FullscreenOverlayChat(
 
         // Floating pill composer: [🙂] [Mesaj...] [↑] [×]
         Surface(
-            color = Color(0xD1171A22),
+            color = Color(0xF0151822),
             shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.12f)),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isImeVisible) CoralPrimary.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.16f)
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)

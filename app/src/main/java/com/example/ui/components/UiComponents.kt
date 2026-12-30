@@ -38,7 +38,6 @@ import com.example.ui.theme.TealOnContainer
 import com.example.ui.theme.TealSync
 import com.example.ui.theme.TealSyncContainer
 import com.example.ui.theme.VioletContainer
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -46,6 +45,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -57,6 +57,7 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import com.example.ui.theme.VioletRoom
+import kotlin.math.abs
 
 @Composable
 fun UserAvatar(
@@ -179,21 +180,17 @@ fun SourceTypeBadge(
 fun SenkronSeekBar(
     value: Float,
     enabled: Boolean,
-    isDragging: Boolean,
-    onValueChange: (Float) -> Unit,
-    onValueChangeFinished: () -> Unit,
+    onScrubChanged: ((Float?) -> Unit)? = null,
+    onSeekCommitted: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val clamped = value.coerceIn(0f, 1f)
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
     var widthPx by remember { mutableFloatStateOf(1f) }
     val thumbEdgePaddingPx = with(LocalDensity.current) { 8.dp.toPx() }
-    val thumbRadiusDp by animateDpAsState(
-        targetValue = if (isDragging) 8.5.dp else 6.5.dp,
-        label = "seekThumbRadius"
-    )
+    val latestValue by rememberUpdatedState(value.coerceIn(0f, 1f))
     val latestEnabled by rememberUpdatedState(enabled)
-    val latestOnValueChange by rememberUpdatedState(onValueChange)
-    val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val latestOnScrubChanged by rememberUpdatedState(onScrubChanged)
+    val latestOnSeekCommitted by rememberUpdatedState(onSeekCommitted)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -214,19 +211,35 @@ fun SenkronSeekBar(
                         return ((x - thumbEdgePaddingPx) / usable).coerceIn(0f, 1f)
                     }
 
-                    latestOnValueChange(xToFraction(down.position.x))
+                    var currentFraction = xToFraction(down.position.x)
+                    dragFraction = currentFraction
+                    latestOnScrubChanged?.invoke(currentFraction)
 
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            change.consume()
-                            latestOnFinished()
-                            break
+                    var committed = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                committed = true
+                                break
+                            }
+                            if (change.positionChanged()) {
+                                change.consume()
+                                val nextFraction = xToFraction(change.position.x)
+                                if (abs(nextFraction - currentFraction) >= 0.0005f) {
+                                    currentFraction = nextFraction
+                                    dragFraction = nextFraction
+                                    latestOnScrubChanged?.invoke(nextFraction)
+                                }
+                            }
                         }
-                        if (change.positionChanged()) {
-                            change.consume()
-                            latestOnValueChange(xToFraction(change.position.x))
+                    } finally {
+                        dragFraction = null
+                        latestOnScrubChanged?.invoke(null)
+                        if (committed) {
+                            latestOnSeekCommitted(currentFraction)
                         }
                     }
                 }
@@ -237,11 +250,14 @@ fun SenkronSeekBar(
                 .fillMaxWidth()
                 .height(24.dp)
         ) {
-            val trackHeight = 3.5.dp.toPx()
+            val isDraggingNow = dragFraction != null
+            val drawFraction = (dragFraction ?: latestValue).coerceIn(0f, 1f)
+            val trackHeight = if (isDraggingNow) 4.5.dp.toPx() else 3.5.dp.toPx()
+            val thumbRadius = if (isDraggingNow) 8.5.dp.toPx() else 6.5.dp.toPx()
             val usableWidth = (size.width - thumbEdgePaddingPx * 2f).coerceAtLeast(1f)
             val centerY = size.height / 2f
             val trackTop = centerY - trackHeight / 2f
-            val activeWidth = usableWidth * clamped
+            val activeWidth = usableWidth * drawFraction
             val thumbCenterX = thumbEdgePaddingPx + activeWidth
             val activeColor = if (enabled) CoralPrimary else TealSync.copy(alpha = 0.72f)
             val inactiveColor = Color.White.copy(alpha = 0.28f)
@@ -266,7 +282,7 @@ fun SenkronSeekBar(
             }
 
             // Soft drag halo
-            if (isDragging) {
+            if (isDraggingNow) {
                 drawCircle(
                     color = activeColor.copy(alpha = 0.26f),
                     radius = 14.dp.toPx(),
@@ -277,7 +293,7 @@ fun SenkronSeekBar(
             // Crisp circular thumb
             drawCircle(
                 color = activeColor,
-                radius = thumbRadiusDp.toPx(),
+                radius = thumbRadius,
                 center = Offset(thumbCenterX, centerY)
             )
         }
