@@ -147,14 +147,43 @@ import com.example.ui.viewmodel.RoomViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+
 private enum class RoomTab(val label: String) {
     CHAT("Sohbet"),
     QUEUE("Sıra"),
     MEMBERS("Üyeler")
 }
 
-private val QuickReactions = listOf("🔥", "😂", "❤️", "😮", "👏")
+private val QuickReactions = listOf("🔥", "😂", "❤️", "😮", "👏", "🎉", "😍")
 private val FullscreenReactions = listOf("🔥", "😂", "❤️", "😮", "👏", "🎉", "😍")
+
+private val ChatNamePalette = listOf(
+    Color(0xFF34D399), // Mint
+    Color(0xFF9E8CFC), // Soft Violet
+    Color(0xFF60A5FA), // Sky Blue
+    Color(0xFFFBBF24), // Warm Amber
+    Color(0xFFF472B6)  // Rose Pink
+)
+
+private fun senderAccentColor(senderId: String): Color {
+    if (senderId.isBlank()) return TealSync
+    val idx = abs(senderId.hashCode()) % ChatNamePalette.size
+    return ChatNamePalette[idx]
+}
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -482,6 +511,7 @@ fun RoomScreen(
                                             canControl = canControl,
                                             isHost = isHost,
                                             onSendMessage = { viewModel.sendChatMessage(it) },
+                                            onReaction = { viewModel.sendReaction(it) },
                                             onAddVideoClick = { showAddVideoSheet = true },
                                             onPlayQueueItem = { viewModel.playFromQueue(it) },
                                             onRemoveQueueItem = { viewModel.removeFromQueue(it) },
@@ -512,6 +542,7 @@ fun RoomScreen(
                                         canControl = canControl,
                                         isHost = isHost,
                                         onSendMessage = { viewModel.sendChatMessage(it) },
+                                        onReaction = { viewModel.sendReaction(it) },
                                         onAddVideoClick = { showAddVideoSheet = true },
                                         onPlayQueueItem = { viewModel.playFromQueue(it) },
                                         onRemoveQueueItem = { viewModel.removeFromQueue(it) },
@@ -525,11 +556,11 @@ fun RoomScreen(
                         }
 
                         if (isFullscreen) {
-                            // Fullscreen top-left minimal speech bubble for incoming chat messages
+                            // Fullscreen top-left translucent live message toast when chat overlay is collapsed
                             val bubbleMessage = incomingBubble?.first
                             AnimatedVisibility(
                                 visible = bubbleMessage != null && !showFullscreenChat,
-                                enter = fadeIn() + scaleIn(initialScale = 0.88f),
+                                enter = fadeIn() + scaleIn(initialScale = 0.92f),
                                 exit = fadeOut() + scaleOut(targetScale = 0.92f),
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
@@ -537,21 +568,16 @@ fun RoomScreen(
                                     .padding(top = 12.dp, start = 14.dp, end = 14.dp)
                             ) {
                                 if (bubbleMessage != null) {
-                                    val bubbleShape = RoundedCornerShape(
-                                        topStart = 18.dp,
-                                        topEnd = 18.dp,
-                                        bottomEnd = 18.dp,
-                                        bottomStart = 4.dp
-                                    )
+                                    val senderTint = senderAccentColor(bubbleMessage.senderId)
                                     Surface(
-                                        color = Color(0xDD11151E),
-                                        shape = bubbleShape,
-                                        shadowElevation = 6.dp,
-                                        border = BorderStroke(1.dp, TealSync.copy(alpha = 0.6f)),
+                                        color = Color(0x9E0D1017),
+                                        shape = RoundedCornerShape(18.dp),
+                                        shadowElevation = 4.dp,
+                                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f)),
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
-                                            .widthIn(min = 64.dp, max = 270.dp)
-                                            .clip(bubbleShape)
+                                            .widthIn(min = 72.dp, max = 300.dp)
+                                            .clip(RoundedCornerShape(18.dp))
                                             .clickable {
                                                 incomingBubble = null
                                                 showFullscreenEmojiPicker = false
@@ -562,14 +588,24 @@ fun RoomScreen(
                                     ) {
                                         Box(
                                             contentAlignment = Alignment.CenterStart,
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                         ) {
                                             Text(
-                                                text = bubbleMessage.text,
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontWeight = FontWeight.Medium
-                                                ),
-                                                color = Color.White,
+                                                text = buildAnnotatedString {
+                                                    withStyle(
+                                                        SpanStyle(
+                                                            color = senderTint,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    ) {
+                                                        append(bubbleMessage.senderName)
+                                                        append("  ")
+                                                    }
+                                                    withStyle(SpanStyle(color = Color.White)) {
+                                                        append(bubbleMessage.text)
+                                                    }
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -578,132 +614,65 @@ fun RoomScreen(
                                 }
                             }
 
-                            // Fullscreen floating Emoji & Chat buttons (top-right, clear of bottom controls)
+                            // Top-right temporary Test pill (kept until user confirms notification test)
                             if (!showFullscreenChat) {
-                                Column(
-                                    horizontalAlignment = Alignment.End,
+                                Surface(
+                                    color = Color(0x9E0D1017),
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, TealSync.copy(alpha = 0.6f)),
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .windowInsetsPadding(WindowInsets.safeDrawing)
                                         .padding(top = 12.dp, end = 14.dp)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable { triggerTestNotification() }
+                                        .testTag("fullscreen_test_notification_button")
                                 ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        // Temporary test button (remove when user confirms notification & bubble)
-                                        Surface(
-                                            color = Color(0xBB161B26),
-                                            shape = RoundedCornerShape(999.dp),
-                                            border = BorderStroke(1.dp, TealSync.copy(alpha = 0.7f)),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .clickable { triggerTestNotification() }
-                                                .testTag("fullscreen_test_notification_button")
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.padding(horizontal = 12.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.NotificationsActive,
-                                                    contentDescription = "Test bildirimi gönder",
-                                                    tint = TealSync,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(5.dp))
-                                                Text(
-                                                    text = "Test",
-                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                                    color = TealSync
-                                                )
-                                            }
-                                        }
-
-                                        Surface(
-                                            color = if (showFullscreenEmojiPicker) CoralPrimary else Color(0xBB161B26),
-                                            shape = RoundedCornerShape(999.dp),
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (showFullscreenEmojiPicker) CoralPrimary else BorderSubtle
-                                            ),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .clickable {
-                                                    showFullscreenEmojiPicker = !showFullscreenEmojiPicker
-                                                    if (showFullscreenEmojiPicker) showFullscreenChat = false
-                                                }
-                                                .testTag("fullscreen_emoji_button")
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.padding(horizontal = 14.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Mood,
-                                                    contentDescription = "Emoji gönder",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = "Emoji",
-                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                                    color = Color.White
-                                                )
-                                            }
-                                        }
-
-                                        Surface(
-                                            color = if (showFullscreenChat) TealSync else Color(0xBB161B26),
-                                            shape = RoundedCornerShape(999.dp),
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (showFullscreenChat) TealSync else BorderSubtle
-                                            ),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .clickable {
-                                                    showFullscreenChat = !showFullscreenChat
-                                                    if (showFullscreenChat) showFullscreenEmojiPicker = false
-                                                }
-                                                .testTag("fullscreen_chat_button")
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.padding(horizontal = 14.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Forum,
-                                                    contentDescription = "Sohbeti aç",
-                                                    tint = if (showFullscreenChat) ObsidianBg else Color.White,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = "Sohbet",
-                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                                    color = if (showFullscreenChat) ObsidianBg else Color.White
-                                                )
-                                            }
-                                        }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.NotificationsActive,
+                                            contentDescription = "Test bildirimi gönder",
+                                            tint = TealSync,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = "Test",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = TealSync
+                                        )
                                     }
+                                }
+                            }
 
+                            // Bottom-left compact translucent Sohbet & Emoji pills when fullscreen chat is collapsed
+                            if (!showFullscreenChat) {
+                                Column(
+                                    horizontalAlignment = Alignment.Start,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                                        .padding(start = 14.dp, bottom = 78.dp)
+                                ) {
                                     AnimatedVisibility(
                                         visible = showFullscreenEmojiPicker,
                                         enter = fadeIn() + scaleIn(initialScale = 0.9f),
                                         exit = fadeOut() + scaleOut(targetScale = 0.9f),
-                                        modifier = Modifier.padding(top = 8.dp)
+                                        modifier = Modifier.padding(bottom = 8.dp)
                                     ) {
                                         Surface(
-                                            color = Color(0xDD11151E),
-                                            shape = RoundedCornerShape(20.dp),
-                                            border = BorderStroke(1.dp, CoralPrimary.copy(alpha = 0.45f))
+                                            color = Color(0xBA0D1017),
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f))
                                         ) {
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             ) {
                                                 FullscreenReactions.forEach { emoji ->
                                                     Box(
@@ -724,69 +693,91 @@ fun RoomScreen(
                                             }
                                         }
                                     }
-                                }
-                            }
 
-                            // Slide-in translucent chat overlay in fullscreen
-                            AnimatedVisibility(
-                                visible = showFullscreenChat,
-                                enter = fadeIn() + slideInHorizontally { it },
-                                exit = fadeOut() + slideOutHorizontally { it },
-                                modifier = Modifier.align(Alignment.CenterEnd)
-                            ) {
-                                Surface(
-                                    color = Color(0xE60E121A),
-                                    border = BorderStroke(1.dp, BorderSubtle),
-                                    modifier = Modifier
-                                        .width(330.dp)
-                                        .fillMaxHeight()
-                                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                                ) {
-                                    Column(modifier = Modifier.fillMaxSize()) {
-                                        Row(
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            color = Color(0x990D1017),
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
                                             modifier = Modifier
-                                                .fillMaxWidth()
-                                                .background(ObsidianSurface.copy(alpha = 0.9f))
-                                                .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                                .height(48.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable {
+                                                    showFullscreenEmojiPicker = false
+                                                    showFullscreenChat = true
+                                                    autoFocusFullscreenChat = false
+                                                }
+                                                .testTag("fullscreen_chat_button")
                                         ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Forum,
-                                                    contentDescription = null,
-                                                    tint = TealSync,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Text(
-                                                    text = "Canlı Sohbet",
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    color = Color.White
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = { showFullscreenChat = false },
-                                                modifier = Modifier.testTag("close_fullscreen_chat_button")
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 14.dp)
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = "Sohbeti kapat",
-                                                    tint = Color.White
+                                                    imageVector = Icons.Rounded.ChatBubbleOutline,
+                                                    contentDescription = "Sohbeti aç",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Sohbet",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = Color.White
                                                 )
                                             }
                                         }
 
-                                        ChatPanel(
-                                            messagesState = messagesState,
-                                            currentUserId = viewModel.currentUserId,
-                                            onSendMessage = { viewModel.sendChatMessage(it) },
-                                            autoFocusInput = autoFocusFullscreenChat,
-                                            onAutoFocusConsumed = { autoFocusFullscreenChat = false },
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                        Surface(
+                                            color = if (showFullscreenEmojiPicker) CoralPrimary else Color(0x990D1017),
+                                            shape = CircleShape,
+                                            border = BorderStroke(
+                                                0.75.dp,
+                                                if (showFullscreenEmojiPicker) CoralPrimary else Color.White.copy(alpha = 0.18f)
+                                            ),
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    showFullscreenEmojiPicker = !showFullscreenEmojiPicker
+                                                }
+                                                .testTag("fullscreen_emoji_button")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Mood,
+                                                    contentDescription = "Emoji gönder",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(21.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
+                            }
+
+                            // Sleek left-side floating translucent chat messages + pill composer over fullscreen video
+                            AnimatedVisibility(
+                                visible = showFullscreenChat,
+                                enter = fadeIn() + slideInVertically { it / 4 },
+                                exit = fadeOut() + slideOutVertically { it / 4 },
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                                    .padding(start = 14.dp, end = 14.dp, bottom = 74.dp)
+                            ) {
+                                FullscreenOverlayChat(
+                                    messagesState = messagesState,
+                                    autoFocusInput = autoFocusFullscreenChat,
+                                    onAutoFocusConsumed = { autoFocusFullscreenChat = false },
+                                    onSendMessage = { viewModel.sendChatMessage(it) },
+                                    onReaction = { viewModel.sendReaction(it) },
+                                    onClose = { showFullscreenChat = false },
+                                    modifier = Modifier.widthIn(max = 350.dp)
+                                )
                             }
                         }
                     }
@@ -1082,41 +1073,60 @@ private fun ReactionAndMediaStrip(
     onCycleSpeed: () -> Unit,
     canControl: Boolean
 ) {
-    Surface(
-        color = ObsidianCard,
-        border = BorderStroke(0.5.dp, BorderSubtle),
-        modifier = Modifier.fillMaxWidth()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(ObsidianBg)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        if (room.mediaUrl.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = room.mediaTitle.ifBlank { "Video" },
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                )
+                SourceTypeBadge(room.sourceTypeEnum)
+            }
+        }
+
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 LiveSyncPill(
                     isPlaying = room.playing,
-                    label = if (room.playing) "SENKRON" else "DURDU"
+                    label = if (room.playing) "Senkron" else "Durdu"
                 )
                 if (room.mediaUrl.isNotBlank()) {
                     Surface(
                         color = ObsidianElevated,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(999.dp))
                             .clickable(enabled = canControl, onClick = onCycleSpeed)
                     ) {
                         Text(
                             text = "${room.playbackRate}x",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = if (canControl) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
@@ -1124,9 +1134,9 @@ private fun ReactionAndMediaStrip(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(0.dp)
             ) {
-                QuickReactions.forEach { emoji ->
+                QuickReactions.take(5).forEach { emoji ->
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -1136,7 +1146,7 @@ private fun ReactionAndMediaStrip(
                             .testTag("reaction_button_$emoji"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = emoji, fontSize = 18.sp)
+                        Text(text = emoji, fontSize = 19.sp)
                     }
                 }
             }
@@ -1156,6 +1166,7 @@ private fun RoomSocialPanel(
     canControl: Boolean,
     isHost: Boolean,
     onSendMessage: (String) -> Unit,
+    onReaction: (String) -> Unit,
     onAddVideoClick: () -> Unit,
     onPlayQueueItem: (QueueItem) -> Unit,
     onRemoveQueueItem: (QueueItem) -> Unit,
@@ -1166,56 +1177,73 @@ private fun RoomSocialPanel(
     val membersCount = (membersState as? UiState.Success)?.data?.size ?: room.memberCount.toInt()
 
     Column(modifier = modifier.background(ObsidianBg)) {
-        // Sleek segmented tab strip
+        // Segmented pill tabs + circular "+" button matching reference layout
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(ObsidianSurface)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            RoomTab.entries.forEach { tab ->
-                val selected = currentTab == tab
-                val label = when (tab) {
-                    RoomTab.CHAT -> "Sohbet"
-                    RoomTab.QUEUE -> if (queueCount > 0) "Sıra ($queueCount)" else "Sıra"
-                    RoomTab.MEMBERS -> "Üyeler ($membersCount)"
-                }
-                val icon = when (tab) {
-                    RoomTab.CHAT -> Icons.Rounded.Forum
-                    RoomTab.QUEUE -> Icons.Rounded.PlaylistPlay
-                    RoomTab.MEMBERS -> Icons.Rounded.Group
-                }
-                Surface(
-                    color = if (selected) CoralPrimaryContainer else ObsidianCard,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, if (selected) CoralPrimary.copy(alpha = 0.5f) else BorderSubtle),
+            Surface(
+                color = ObsidianCard,
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+            ) {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onTabChange(tab) }
-                        .testTag("room_tab_${tab.name.lowercase()}")
+                        .fillMaxSize()
+                        .padding(3.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(horizontal = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = if (selected) CoralPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = if (selected) CoralPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
+                    RoomTab.entries.forEach { tab ->
+                        val selected = currentTab == tab
+                        val label = when (tab) {
+                            RoomTab.CHAT -> "Sohbet"
+                            RoomTab.QUEUE -> if (queueCount > 0) "Sıra $queueCount" else "Sıra"
+                            RoomTab.MEMBERS -> "Üyeler $membersCount"
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) Color(0xFF3E424B) else Color.Transparent)
+                                .clickable { onTabChange(tab) }
+                                .testTag("room_tab_${tab.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
                     }
+                }
+            }
+
+            Surface(
+                color = ObsidianCard,
+                shape = CircleShape,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onAddVideoClick)
+                    .testTag("room_tab_add_video_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = stringResource(R.string.cd_add_video),
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
         }
@@ -1225,6 +1253,7 @@ private fun RoomSocialPanel(
                 messagesState = messagesState,
                 currentUserId = currentUserId,
                 onSendMessage = onSendMessage,
+                onReaction = onReaction,
                 modifier = Modifier.weight(1f)
             )
             RoomTab.QUEUE -> QueuePanel(
@@ -1249,21 +1278,24 @@ private fun RoomSocialPanel(
 }
 
 @Composable
-private fun ChatPanel(
+private fun FullscreenOverlayChat(
     messagesState: UiState<List<ChatMessage>>,
-    currentUserId: String,
+    autoFocusInput: Boolean,
+    onAutoFocusConsumed: () -> Unit,
     onSendMessage: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    autoFocusInput: Boolean = false,
-    onAutoFocusConsumed: () -> Unit = {}
+    onReaction: (String) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var draft by remember { mutableStateOf("") }
+    var showEmojiBar by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
     val chatMessages = (messagesState as? UiState.Success)?.data
-        ?.filter { it.kindEnum != MessageKind.REACTION }
+        ?.filter { it.kindEnum == MessageKind.CHAT }
+        ?.takeLast(25)
         ?: emptyList()
 
     LaunchedEffect(chatMessages.size) {
@@ -1274,10 +1306,198 @@ private fun ChatPanel(
 
     LaunchedEffect(autoFocusInput) {
         if (autoFocusInput) {
-            delay(180L)
+            delay(160L)
             runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
             onAutoFocusConsumed()
+        }
+    }
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (chatMessages.isNotEmpty()) {
+            LazyColumn(
+                state = listState,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 210.dp)
+            ) {
+                items(chatMessages, key = { it.id }) { msg ->
+                    val nameTint = senderAccentColor(msg.senderId)
+                    Surface(
+                        color = Color(0x8F0D1017),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.widthIn(max = 330.dp)
+                    ) {
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(
+                                    SpanStyle(
+                                        color = nameTint,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                ) {
+                                    append(msg.senderName)
+                                    append("  ")
+                                }
+                                withStyle(SpanStyle(color = Color.White)) {
+                                    append(msg.text)
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showEmojiBar,
+            enter = fadeIn() + scaleIn(initialScale = 0.92f),
+            exit = fadeOut() + scaleOut(targetScale = 0.92f)
+        ) {
+            Surface(
+                color = Color(0xBA0D1017),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f))
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    FullscreenReactions.forEach { emoji ->
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    onReaction(emoji)
+                                    showEmojiBar = false
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = emoji, fontSize = 20.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Floating pill composer: [🙂] [Mesaj...] [↑] [×]
+        Surface(
+            color = Color(0xD1171A22),
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.12f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp)
+            ) {
+                IconButton(
+                    onClick = { showEmojiBar = !showEmojiBar },
+                    modifier = Modifier.testTag("fullscreen_overlay_emoji_toggle")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mood,
+                        contentDescription = "Emoji seç",
+                        tint = if (showEmojiBar) CoralPrimary else Color.White.copy(alpha = 0.78f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 10.dp)
+                ) {
+                    if (draft.isEmpty()) {
+                        Text(
+                            text = "Mesaj yaz...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.55f)
+                        )
+                    }
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { if (it.length <= 1000) draft = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+                        cursorBrush = SolidColor(CoralPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .testTag("fullscreen_chat_message_input")
+                    )
+                }
+
+                Surface(
+                    color = if (draft.isNotBlank()) CoralPrimary else Color.White.copy(alpha = 0.12f),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = draft.isNotBlank()) {
+                            onSendMessage(draft)
+                            draft = ""
+                        }
+                        .testTag("fullscreen_chat_send_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = stringResource(R.string.cd_send_message),
+                            tint = if (draft.isNotBlank()) Color(0xFF111318) else Color.White.copy(alpha = 0.55f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.testTag("close_fullscreen_chat_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Sohbeti kapat",
+                        tint = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatPanel(
+    messagesState: UiState<List<ChatMessage>>,
+    currentUserId: String,
+    onSendMessage: (String) -> Unit,
+    onReaction: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var draft by remember { mutableStateOf("") }
+    var showEmojiTray by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    val chatMessages = (messagesState as? UiState.Success)?.data
+        ?.filter { it.kindEnum != MessageKind.REACTION }
+        ?: emptyList()
+
+    LaunchedEffect(chatMessages.size) {
+        if (chatMessages.isNotEmpty()) {
+            listState.animateScrollToItem(chatMessages.lastIndex)
         }
     }
 
@@ -1330,14 +1550,23 @@ private fun ChatPanel(
                     } else {
                         LazyColumn(
                             state = listState,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(chatMessages, key = { it.id }) { msg ->
+                            items(
+                                count = chatMessages.size,
+                                key = { chatMessages[it].id }
+                            ) { index ->
+                                val msg = chatMessages[index]
+                                val prev = chatMessages.getOrNull(index - 1)
+                                val showSenderHeader = prev == null ||
+                                    prev.kindEnum == MessageKind.SYSTEM ||
+                                    prev.senderId != msg.senderId
                                 ChatMessageRow(
                                     message = msg,
-                                    isMine = msg.senderId == currentUserId
+                                    isMine = msg.senderId == currentUserId,
+                                    showSenderHeader = showSenderHeader
                                 )
                             }
                         }
@@ -1346,56 +1575,125 @@ private fun ChatPanel(
             }
         }
 
-        // Sticky message composer
-        Surface(
-            color = ObsidianSurface,
-            border = BorderStroke(0.5.dp, BorderSubtle),
-            modifier = Modifier.fillMaxWidth()
+        AnimatedVisibility(
+            visible = showEmojiTray,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 }
         ) {
-            Row(
+            Surface(
+                color = ObsidianCard,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, BorderSubtle),
                 modifier = Modifier
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { if (it.length <= 1000) draft = it },
-                    placeholder = { Text("Mesaj yaz...") },
-                    maxLines = 3,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = ObsidianCard,
-                        unfocusedContainerColor = ObsidianCard,
-                        focusedBorderColor = TealSync,
-                        unfocusedBorderColor = BorderSubtle
-                    ),
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .focusRequester(focusRequester)
-                        .testTag("chat_message_input")
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    color = if (draft.isNotBlank()) CoralPrimary else ObsidianElevated,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = draft.isNotBlank()) {
-                            onSendMessage(draft)
-                            draft = ""
-                        }
-                        .testTag("chat_send_button")
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = stringResource(R.string.cd_send_message),
-                            tint = if (draft.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
+                    QuickReactions.forEach { emoji ->
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    onReaction(emoji)
+                                    showEmojiTray = false
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = emoji, fontSize = 22.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sleek pill composer matching reference: [🙂]  [Mesaj yaz...]  [↑]
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ObsidianBg)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                color = if (showEmojiTray) CoralPrimary else ObsidianCard,
+                shape = CircleShape,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable { showEmojiTray = !showEmojiTray }
+                    .testTag("chat_emoji_picker_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mood,
+                        contentDescription = "Emoji seç",
+                        tint = if (showEmojiTray) Color(0xFF111318) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Surface(
+                color = ObsidianCard,
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                ) {
+                    if (draft.isEmpty()) {
+                        Text(
+                            text = "Mesaj yaz...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { if (it.length <= 1000) draft = it },
+                        maxLines = 3,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(CoralPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat_message_input")
+                    )
+                }
+            }
+
+            Surface(
+                color = if (draft.isNotBlank()) CoralPrimary else ObsidianCard,
+                shape = CircleShape,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = draft.isNotBlank()) {
+                        onSendMessage(draft)
+                        draft = ""
+                    }
+                    .testTag("chat_send_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowUpward,
+                        contentDescription = stringResource(R.string.cd_send_message),
+                        tint = if (draft.isNotBlank()) Color(0xFF111318) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(21.dp)
+                    )
                 }
             }
         }
@@ -1405,17 +1703,18 @@ private fun ChatPanel(
 @Composable
 private fun ChatMessageRow(
     message: ChatMessage,
-    isMine: Boolean
+    isMine: Boolean,
+    showSenderHeader: Boolean
 ) {
     if (message.kindEnum == MessageKind.SYSTEM) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 2.dp),
+                .padding(vertical = 4.dp),
             contentAlignment = Alignment.Center
         ) {
             Surface(
-                color = ObsidianElevated,
+                color = ObsidianCard,
                 shape = RoundedCornerShape(999.dp)
             ) {
                 Text(
@@ -1429,58 +1728,54 @@ private fun ChatMessageRow(
         return
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
-        verticalAlignment = Alignment.Bottom
-    ) {
-        if (!isMine) {
-            UserAvatar(
-                displayName = message.senderName,
-                photoUrl = message.senderPhotoUrl,
-                size = 30.dp
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-        }
-
-        Surface(
-            color = if (isMine) CoralPrimaryContainer else ObsidianCard,
-            shape = RoundedCornerShape(
-                topStart = 16.dp,
-                topEnd = 16.dp,
-                bottomStart = if (isMine) 16.dp else 4.dp,
-                bottomEnd = if (isMine) 4.dp else 16.dp
-            ),
-            border = BorderStroke(
-                1.dp,
-                if (isMine) CoralPrimary.copy(alpha = 0.35f) else BorderSubtle
-            ),
-            modifier = Modifier.fillMaxWidth(0.8f)
+    if (isMine) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = if (showSenderHeader) 6.dp else 0.dp),
+            horizontalArrangement = Arrangement.End
         ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = if (isMine) "Sen" else message.senderName,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (isMine) CoralPrimary else TealSync,
-                        maxLines = 1
-                    )
-                    message.videoTimeMs?.takeIf { it > 0L }?.let { vt ->
-                        Text(
-                            text = MediaUrlParser.formatDuration(vt),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(2.dp))
+            Surface(
+                color = Color(0xFFFF6B5B),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.widthIn(max = 270.dp)
+            ) {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = Color(0xFF111318),
+                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
+                )
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = if (showSenderHeader) 6.dp else 0.dp),
+            horizontalAlignment = Alignment.Start
+        ) {
+            if (showSenderHeader) {
+                Text(
+                    text = message.senderName,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = senderAccentColor(message.senderId),
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
+                )
+            }
+            Surface(
+                color = Color(0xFF23262E),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.widthIn(max = 270.dp)
+            ) {
                 Text(
                     text = message.text,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
                 )
             }
         }
@@ -1551,21 +1846,20 @@ private fun QueuePanel(
                     }
                 } else {
                     LazyColumn(
-                        contentPadding = PaddingValues(12.dp),
+                        contentPadding = PaddingValues(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(queueState.data, key = { it.id }) { item ->
                             Surface(
                                 color = ObsidianCard,
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, BorderSubtle),
+                                shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(10.dp),
+                                        .padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
@@ -1634,79 +1928,140 @@ private fun MembersPanel(
                 }
             }
             is UiState.Success -> {
+                val members = membersState.data
                 LazyColumn(
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     item {
-                        Button(
-                            onClick = onInviteFriendsClick,
-                            colors = ButtonDefaults.buttonColors(containerColor = TealSync),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("room_invite_friends_button")
-                        ) {
-                            Icon(Icons.Rounded.Group, null, Modifier.size(18.dp), tint = ObsidianBg)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.action_invite_friend),
-                                color = ObsidianBg,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    items(membersState.data, key = { it.id }) { member ->
-                        val isHostMember = member.roleEnum == MemberRole.HOST || member.userId == room.hostId
                         Surface(
                             color = ObsidianCard,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isHostMember) CoralPrimary.copy(alpha = 0.35f) else BorderSubtle
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(onClick = onInviteFriendsClick)
+                                .testTag("room_invite_friends_button")
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(12.dp),
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                UserAvatar(
-                                    displayName = member.displayName,
-                                    photoUrl = member.photoUrl,
-                                    size = 40.dp
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (member.userId == currentUserId) {
-                                            "${member.displayName} (Sen)"
-                                        } else {
-                                            member.displayName
-                                        },
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = if (isHostMember) "Oda Kurucusu" else "İzleyici",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (isHostMember) CoralPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
                                 Surface(
-                                    color = TealSyncContainer,
-                                    shape = RoundedCornerShape(999.dp)
+                                    color = CoralPrimaryContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.size(38.dp)
                                 ) {
-                                    Text(
-                                        text = "Çevrimiçi",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TealSync,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PersonAdd,
+                                            contentDescription = null,
+                                            tint = CoralPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = stringResource(R.string.action_invite_friend),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = CoralPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        Text(
+                            text = "ODADAKİLER, ${members.size}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+
+                    item {
+                        Surface(
+                            color = ObsidianCard,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                members.forEachIndexed { idx, member ->
+                                    val isHostMember = member.roleEnum == MemberRole.HOST || member.userId == room.hostId
+                                    val isMe = member.userId == currentUserId
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box {
+                                            UserAvatar(
+                                                displayName = member.displayName,
+                                                photoUrl = member.photoUrl,
+                                                size = 40.dp
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .size(11.dp)
+                                                    .clip(CircleShape)
+                                                    .background(ObsidianCard)
+                                                    .padding(2.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFF22C55E))
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text(
+                                            text = buildAnnotatedString {
+                                                withStyle(
+                                                    SpanStyle(
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                ) {
+                                                    append(member.displayName)
+                                                }
+                                                if (isMe) {
+                                                    withStyle(
+                                                        SpanStyle(
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    ) {
+                                                        append(" (Sen)")
+                                                    }
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Surface(
+                                            color = if (isHostMember) CoralPrimaryContainer else TealSyncContainer,
+                                            shape = RoundedCornerShape(999.dp)
+                                        ) {
+                                            Text(
+                                                text = if (isHostMember) "Kurucu" else "İzleyici",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = if (isHostMember) CoralPrimary else TealSync,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    if (idx < members.lastIndex) {
+                                        HorizontalDivider(
+                                            color = BorderSubtle.copy(alpha = 0.6f),
+                                            thickness = 0.5.dp,
+                                            modifier = Modifier.padding(start = 66.dp, end = 14.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

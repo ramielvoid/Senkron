@@ -70,23 +70,24 @@ private fun SingleEmojiBurst(
 ) {
     val particles = remember(burst.id) {
         val rng = Random(burst.id)
-        List(12) { index ->
+        val count = 14
+        List(count) { index ->
             // Spread across the viewport width with mild jitter so emojis cover the whole screen
-            val slot = (index + 0.5f) / 12f
+            val slot = (index + 0.5f) / count.toFloat()
             val jitter = (rng.nextFloat() - 0.5f) * 0.14f
             BurstParticle(
                 startXFraction = (slot + jitter).coerceIn(0.05f, 0.95f),
-                swayAmplitudePx = 14f + rng.nextFloat() * 34f,
-                swayFreq = 1.5f + rng.nextFloat() * 1.8f,
+                swayAmplitudePx = 16f + rng.nextFloat() * 36f,
+                swayFreq = 1.4f + rng.nextFloat() * 1.9f,
                 swayPhase = rng.nextFloat() * (2f * PI.toFloat()),
-                driftXFraction = (rng.nextFloat() - 0.5f) * 0.16f,
-                startYFraction = 0.86f + rng.nextFloat() * 0.22f,
-                travelFraction = 0.72f + rng.nextFloat() * 0.36f,
-                fontSizeSp = 24f + rng.nextFloat() * 20f,
-                baseRotationDeg = (rng.nextFloat() - 0.5f) * 28f,
-                spinDeg = (rng.nextFloat() - 0.5f) * 56f,
-                delayFraction = rng.nextFloat() * 0.22f,
-                lifeFraction = 0.62f + rng.nextFloat() * 0.2f
+                driftXFraction = (rng.nextFloat() - 0.5f) * 0.18f,
+                startYFraction = 0.88f + rng.nextFloat() * 0.20f,
+                travelFraction = 0.74f + rng.nextFloat() * 0.36f,
+                fontSizeSp = 26f + rng.nextFloat() * 22f,
+                baseRotationDeg = (rng.nextFloat() - 0.5f) * 26f,
+                spinDeg = (rng.nextFloat() - 0.5f) * 52f,
+                delayFraction = rng.nextFloat() * 0.20f,
+                lifeFraction = 0.64f + rng.nextFloat() * 0.2f
             )
         }
     }
@@ -96,7 +97,7 @@ private fun SingleEmojiBurst(
     LaunchedEffect(burst.id) {
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 2400, easing = LinearEasing)
+            animationSpec = tween(durationMillis = 2500, easing = LinearEasing)
         )
         onFinished()
     }
