@@ -705,29 +705,64 @@ class DirectSiteFallback(
             val found = linkedMapOf<String, WatchBuddyVideoLink>()
             val ua = WatchBuddyClient.ANDROID_CHROME_UA
 
-            // Direct m3u8 / mp4 URLs inside <source>, <video>, or JS player configs
+            // Direct m3u8 / HLS / mp4 URLs inside <source>, <video>, or JS player configs
             val normalizedHtml = html.replace("\\/", "/")
             val streamRegex = Regex(
-                """(?:https?:)?//[^"'\s<>()]+?\.(?:m3u8|mp4|webm)(?:\?[^"'\s<>()]*)?|/[^"'\s<>()]+?\.(?:m3u8|mp4|webm)(?:\?[^"'\s<>()]*)?""",
+                """(?:https?:)?//[^"'\s<>()]+?(?:\.(?:m3u8|m3u|mp4|webm)|master\.txt|/hls/[^"'\s<>()]*|/manifests/[^"'\s<>()]*)(?:\?[^"'\s<>()]*)?|/[^"'\s<>()]+?(?:\.(?:m3u8|m3u|mp4|webm)|master\.txt)(?:\?[^"'\s<>()]*)?""",
                 RegexOption.IGNORE_CASE
             )
+            val skipHints = listOf(
+                "preview", "trailer", "sample", "teaser", "promo", "banner",
+                "doubleclick", "googlesyndication", "ads.", "/ads/", "adserver",
+                "logo.", "favicon", "intro."
+            )
+            val rawUrls = mutableListOf<String>()
             for (m in streamRegex.findAll(normalizedHtml)) {
                 val raw = decodeHtmlEntities(m.value.trim())
                 val resolved = resolveUrl(raw, origin) ?: continue
-                if (resolved.contains(".mp4", ignoreCase = true) && resolved.contains("preview", ignoreCase = true)) continue
-                if (!found.containsKey(resolved)) {
-                    val label = when {
-                        resolved.contains(".m3u8", ignoreCase = true) -> "HLS Akış ${found.size + 1}"
-                        resolved.contains(".mp4", ignoreCase = true) -> "MP4 Akış ${found.size + 1}"
-                        else -> "Doğrudan Akış ${found.size + 1}"
-                    }
-                    found[resolved] = WatchBuddyVideoLink(
-                        name = label,
-                        url = resolved,
-                        referer = pageUrl,
-                        userAgent = ua
-                    )
+                val lower = resolved.lowercase(Locale.ROOT)
+                if (skipHints.any { lower.contains(it) }) continue
+                // Skip tiny static theme/background webm loops
+                if (lower.contains(".webm") && (lower.contains("/assets/") || lower.contains("/theme/") || lower.contains("/static/"))) continue
+                rawUrls.add(resolved)
+                if (rawUrls.size >= 24) break
+            }
+
+            // Sort HLS (.m3u8 / master.txt / /hls/) first, then .mp4, then .webm
+            val sortedUrls = rawUrls.distinct().sortedBy { u ->
+                val l = u.lowercase(Locale.ROOT)
+                when {
+                    l.contains(".m3u8") || l.contains(".m3u") || l.contains("master.txt") || l.contains("/hls/") || l.contains("/manifests/") -> 0
+                    l.contains(".mp4") -> 1
+                    else -> 2
                 }
+            }
+
+            var hlsCount = 0
+            var mp4Count = 0
+            var otherCount = 0
+            for (resolved in sortedUrls) {
+                val lower = resolved.lowercase(Locale.ROOT)
+                val label = when {
+                    lower.contains(".m3u8") || lower.contains(".m3u") || lower.contains("master.txt") || lower.contains("/hls/") || lower.contains("/manifests/") -> {
+                        hlsCount += 1
+                        "HLS Akış $hlsCount"
+                    }
+                    lower.contains(".mp4") -> {
+                        mp4Count += 1
+                        "MP4 Akış $mp4Count"
+                    }
+                    else -> {
+                        otherCount += 1
+                        "Video Akış $otherCount"
+                    }
+                }
+                found[resolved] = WatchBuddyVideoLink(
+                    name = label,
+                    url = resolved,
+                    referer = pageUrl,
+                    userAgent = ua
+                )
                 if (found.size >= 8) break
             }
             return found.values.toList()
@@ -743,18 +778,84 @@ class DirectSiteFallback(
         internal fun stripTags(raw: String): String =
             decodeHtmlEntities(raw.replace(Regex("<[^>]+>"), " ")).replace(Regex("\\s+"), " ").trim()
 
-        internal fun decodeHtmlEntities(raw: String): String = raw
-            .replace("&amp;", "&")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&apos;", "'")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&nbsp;", " ")
-            .replace("&#x27;", "'")
-            .replace("&#x2F;", "/")
-            .replace("&#8211;", "–")
-            .replace("&#8212;", "—")
+        internal fun decodeHtmlEntities(raw: String): String {
+            if (!raw.contains('&')) return raw
+            var out = raw
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&nbsp;", " ")
+            // Decode named Turkish, Latin-1, and common typography entities
+            out = NAMED_ENTITY_REGEX.replace(out) { m ->
+                NAMED_HTML_ENTITIES[m.groupValues[1]] ?: m.value
+            }
+            // Decode numeric decimal entities (e.g. &#214; -> Ö)
+            out = DECIMAL_ENTITY_REGEX.replace(out) { m ->
+                val code = m.groupValues[1].toIntOrNull()
+                if (code != null && code in 1..0x10FFFF) {
+                    runCatching { String(Character.toChars(code)) }.getOrDefault(m.value)
+                } else {
+                    m.value
+                }
+            }
+            // Decode numeric hex entities (e.g. &#xD6; -> Ö)
+            out = HEX_ENTITY_REGEX.replace(out) { m ->
+                val code = m.groupValues[1].toIntOrNull(16)
+                if (code != null && code in 1..0x10FFFF) {
+                    runCatching { String(Character.toChars(code)) }.getOrDefault(m.value)
+                } else {
+                    m.value
+                }
+            }
+            return out
+        }
+
+        private val NAMED_ENTITY_REGEX = Regex("""&([A-Za-z]{2,10});""")
+        private val DECIMAL_ENTITY_REGEX = Regex("""&#(\d{1,7});""")
+        private val HEX_ENTITY_REGEX = Regex("""&#[xX]([0-9A-Fa-f]{1,6});""")
+
+        private val NAMED_HTML_ENTITIES = mapOf(
+            "Ouml" to "Ö", "ouml" to "ö",
+            "Uuml" to "Ü", "uuml" to "ü",
+            "Ccedil" to "Ç", "ccedil" to "ç",
+            "Iuml" to "Ï", "iuml" to "ï",
+            "Euml" to "Ë", "euml" to "ë",
+            "Auml" to "Ä", "auml" to "ä",
+            "Yuml" to "Ÿ", "yuml" to "ÿ",
+            "Scaron" to "Š", "scaron" to "š",
+            "Gbreve" to "Ğ", "gbreve" to "ğ",
+            "Idot" to "İ", "inodot" to "ı",
+            "Scedil" to "Ş", "scedil" to "ş",
+            "Aacute" to "Á", "aacute" to "á",
+            "Eacute" to "É", "eacute" to "é",
+            "Iacute" to "Í", "iacute" to "í",
+            "Oacute" to "Ó", "oacute" to "ó",
+            "Uacute" to "Ú", "uacute" to "ú",
+            "Yacute" to "Ý", "yacute" to "ý",
+            "Agrave" to "À", "agrave" to "à",
+            "Egrave" to "È", "egrave" to "è",
+            "Igrave" to "Ì", "igrave" to "ì",
+            "Ograve" to "Ò", "ograve" to "ò",
+            "Ugrave" to "Ù", "ugrave" to "ù",
+            "Acirc" to "Â", "acirc" to "â",
+            "Ecirc" to "Ê", "ecirc" to "ê",
+            "Icirc" to "Î", "icirc" to "î",
+            "Ocirc" to "Ô", "ocirc" to "ô",
+            "Ucirc" to "Û", "ucirc" to "û",
+            "Atilde" to "Ã", "atilde" to "ã",
+            "Otilde" to "Õ", "otilde" to "õ",
+            "Ntilde" to "Ñ", "ntilde" to "ñ",
+            "szlig" to "ß",
+            "rsquo" to "’", "lsquo" to "‘",
+            "rdquo" to "”", "ldquo" to "“",
+            "hellip" to "…",
+            "ndash" to "–", "mdash" to "—",
+            "copy" to "©", "reg" to "®", "trade" to "™",
+            "middot" to "·", "bull" to "•", "times" to "×",
+            "laquo" to "«", "raquo" to "»"
+        )
 
         fun sanitizeHttpUrl(raw: String): String? {
             val trimmed = raw.trim()

@@ -31,8 +31,19 @@ object DirectStreamSniffer {
     private val SKIP_URL_HINTS = listOf(
         "doubleclick", "googlesyndication", "google-analytics", "googletagmanager",
         "facebook.com", "adservice", "adsystem", "ads.", "/ads/", "banner",
-        "preview", "trailer", "sample", "logo.", "favicon", "analytics"
+        "preview", "trailer", "sample", "teaser", "logo.", "favicon", "analytics",
+        "/assets/", "/static/", "/theme/"
     )
+
+    fun isHlsUrl(rawUrl: String): Boolean {
+        val lower = rawUrl.trim().lowercase(Locale.ROOT)
+        return lower.contains(".m3u8") ||
+            lower.contains(".m3u") ||
+            lower.contains("master.txt") ||
+            lower.contains("/hls/") ||
+            lower.contains("/manifests/") ||
+            lower.contains("playlist.m3u8")
+    }
 
     fun looksLikePlayableStream(rawUrl: String): Boolean {
         val lower = rawUrl.trim().lowercase(Locale.ROOT)
@@ -41,11 +52,10 @@ object DirectStreamSniffer {
         val path = lower.substringBefore("?").substringBefore("#")
         return path.endsWith(".m3u8") ||
             path.endsWith(".mp4") ||
-            path.endsWith(".webm") ||
             path.endsWith(".m3u") ||
             lower.contains(".m3u8?") ||
             lower.contains(".mp4?") ||
-            lower.contains("/hls/") && (lower.contains("master") || lower.contains("playlist") || lower.contains("index")) ||
+            (lower.contains("/hls/") && (lower.contains("master") || lower.contains("playlist") || lower.contains("index") || lower.contains("chunklist"))) ||
             lower.contains("master.txt") ||
             lower.contains("/manifests/")
     }
@@ -55,11 +65,12 @@ object DirectStreamSniffer {
         context: Context,
         targetUrl: String,
         referer: String? = null,
-        timeoutMs: Long = 10_000L
+        timeoutMs: Long = 11_000L
     ): List<WatchBuddyVideoLink> = mutex.withLock {
         withContext(Dispatchers.Main) {
             val captured = linkedMapOf<String, WatchBuddyVideoLink>()
-            val firstHit = CompletableDeferred<Unit>()
+            val firstHlsHit = CompletableDeferred<Unit>()
+            val pageFinished = CompletableDeferred<Unit>()
             val cm = runCatching { CookieManager.getInstance() }.getOrNull()
             cm?.setAcceptCookie(true)
             var wv: WebView? = null
@@ -80,6 +91,31 @@ object DirectStreamSniffer {
                     cm?.setAcceptThirdPartyCookies(this, true)
                     webChromeClient = WebChromeClient()
                     webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (!pageFinished.isCompleted) pageFinished.complete(Unit)
+                            // Gently trigger lazy player start buttons (rapidrame/closeload/plyr/video.js)
+                            view?.evaluateJavascript(
+                                """
+                                (function(){
+                                    try {
+                                        var selectors = [
+                                            '.vjs-big-play-button', '.plyr__control--overlaid', '.jw-icon-display',
+                                            '.play-btn', '.btn-play', '.play-button', '[data-play]',
+                                            '.video-play', '#play', 'button[aria-label*="play" i]'
+                                        ];
+                                        for (var i = 0; i < selectors.length; i++) {
+                                            var el = document.querySelector(selectors[i]);
+                                            if (el) { el.click(); break; }
+                                        }
+                                        var v = document.querySelector('video');
+                                        if (v && typeof v.play === 'function') { v.muted = true; v.play().catch(function(){}); }
+                                    } catch(e) {}
+                                })();
+                                """.trimIndent(),
+                                null
+                            )
+                        }
+
                         override fun shouldInterceptRequest(
                             view: WebView?,
                             request: WebResourceRequest?
@@ -104,8 +140,8 @@ object DirectStreamSniffer {
                                 if (!reqOrigin.isNullOrBlank()) extras["Origin"] = reqOrigin
                                 if (cookie.isNotBlank()) extras["Cookie"] = cookie
 
-                                val isHls = reqUrl.contains(".m3u8", true) || reqUrl.contains("/hls/", true) || reqUrl.contains("master.txt", true)
-                                val label = if (isHls) "Direkt HLS ${captured.size + 1}" else "Direkt MP4 ${captured.size + 1}"
+                                val isHls = isHlsUrl(reqUrl)
+                                val label = if (isHls) "HLS Akış ${captured.size + 1}" else "MP4 Akış ${captured.size + 1}"
                                 captured[reqUrl] = WatchBuddyVideoLink(
                                     name = label,
                                     url = reqUrl,
@@ -113,7 +149,9 @@ object DirectStreamSniffer {
                                     userAgent = ua,
                                     extraHeaders = extras
                                 )
-                                if (!firstHit.isCompleted) firstHit.complete(Unit)
+                                if (isHls && !firstHlsHit.isCompleted) {
+                                    firstHlsHit.complete(Unit)
+                                }
                             }
                             return super.shouldInterceptRequest(view, request)
                         }
@@ -125,7 +163,7 @@ object DirectStreamSniffer {
 
                         override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
                             handler?.cancel()
-                            if (!firstHit.isCompleted) firstHit.complete(Unit)
+                            if (!firstHlsHit.isCompleted) firstHlsHit.complete(Unit)
                         }
                     }
 
@@ -135,14 +173,18 @@ object DirectStreamSniffer {
                     loadUrl(targetUrl, initialHeaders)
                 }
 
-                withTimeoutOrNull(timeoutMs) { firstHit.await() }
+                withTimeoutOrNull(timeoutMs) { firstHlsHit.await() }
+                if (firstHlsHit.isCompleted) {
+                    // Brief grace period to catch secondary quality/dub playlists if requested together
+                    kotlinx.coroutines.delay(750L)
+                }
                 runCatching { cm?.flush() }
             } catch (_: Throwable) {
                 // Ignore WebView errors and return whatever was captured
             } finally {
                 runCatching { wv?.destroy() }
             }
-            captured.values.toList()
+            captured.values.sortedBy { if (isHlsUrl(it.url)) 0 else 1 }
         }
     }
 }

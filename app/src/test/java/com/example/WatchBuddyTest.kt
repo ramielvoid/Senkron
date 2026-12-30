@@ -692,6 +692,89 @@ class WatchBuddyTest {
         assertEquals(com.example.data.HdFilmCehennemiDirectClient.BASE_URL, controller.verificationUrl)
         assertFalse(hitHosts.contains("stream.watchbuddy.tv"))
     }
+
+    @Test
+    fun directSiteFallbackDecodesNamedAndNumericTurkishHtmlEntities() {
+        assertEquals(
+            "Örümcek Adam 2",
+            com.example.data.DirectSiteFallback.decodeHtmlEntities("&Ouml;r&uuml;mcek Adam 2")
+        )
+        assertEquals(
+            "İnanılmaz Çiçek & Şölen",
+            com.example.data.DirectSiteFallback.decodeHtmlEntities("&#304;nan&#x131;lmaz &Ccedil;i&ccedil;ek &amp; &Scedil;&ouml;len")
+        )
+    }
+
+    @Test
+    fun hdFilmCehennemiExtractsCategoriesFromNavAndSkipsPosterCards() {
+        val homeHtml = """
+            <html><body>
+              <header>
+                <nav>
+                  <a href="/">Ana Sayfa</a>
+                  <a href="/yabanci-diziler/">Diziler</a>
+                  <a href="/kategori/aksiyon-filmleri/">Aksiyon</a>
+                  <a href="/tur/komedi/">Komedi</a>
+                  <a href="/animasyon/">Animasyon</a>
+                </nav>
+              </header>
+              <main>
+                <a href="/street-fighter-film-izle/">
+                  <img src="/uploads/sf.jpg" alt="Street Fighter" />
+                  <strong>Street Fighter</strong>
+                </a>
+              </main>
+            </body></html>
+        """.trimIndent()
+
+        val categories = com.example.data.HdFilmCehennemiDirectClient.extractCategoriesFromHome(
+            html = homeHtml,
+            origin = "https://www.hdfilmcehennemi.nl"
+        )
+        val labels = categories.map { it.displayName }
+        assertTrue(labels.contains("Yeni Eklenenler"))
+        assertTrue(labels.contains("Diziler"))
+        assertTrue(labels.contains("Aksiyon"))
+        assertTrue(labels.contains("Komedi"))
+        assertTrue(labels.contains("Animasyon"))
+        assertFalse(labels.contains("Street Fighter"))
+    }
+
+    @Test
+    fun hdFilmCehennemiUpgradesLowResPosterAndRenumbersHlsFirst() {
+        assertEquals(
+            "https://image.tmdb.org/t/p/w500/abc123.jpg",
+            com.example.data.HdFilmCehennemiDirectClient.upgradePosterUrl("https://image.tmdb.org/t/p/w185/abc123.jpg")
+        )
+        assertEquals(
+            "https://cdn.example.com/poster.jpg?w=500&q=90",
+            com.example.data.HdFilmCehennemiDirectClient.upgradePosterUrl("https://cdn.example.com/poster.jpg?w=120&q=90")
+        )
+
+        val rawLinks = listOf(
+            WatchBuddyVideoLink("Doğrudan Akış 1", "https://cdn.example.com/video.mp4"),
+            WatchBuddyVideoLink("Doğrudan Akış 1", "https://cdn.example.com/hls/master.m3u8"),
+            WatchBuddyVideoLink("Doğrudan Akış 1", "https://cdn2.example.com/stream/master.txt")
+        )
+        val renumbered = com.example.data.HdFilmCehennemiDirectClient.renumberVideoLinks(rawLinks)
+        assertEquals(listOf("HLS Akış 1", "HLS Akış 2", "MP4 Akış 1"), renumbered.map { it.name })
+    }
+
+    @Test
+    fun hdFilmCehennemiUnpacksDeanEdwardsPackedJsHlsSource() {
+        val packed = """
+            <script>
+            eval(function(p,a,c,k,e,d){e=function(c){return c};if(!''.replace(/^/,String)){while(c--){d[c]=k[c]||c}k=[function(e){return d[e]}];e=function(){return'\\w+'};c=1};while(c--){if(k[c]){p=p.replace(new RegExp('\\b'+e(c)+'\\b','g'),k[c])}}return p}('0 1="2://3.4/5/6.7";',8,8,'var|src|https|cdn|example|hls|master|m3u8'.split('|'),0,{}))
+            </script>
+        """.trimIndent()
+        val links = com.example.data.HdFilmCehennemiDirectClient.extractStreamLinks(
+            html = packed,
+            pageUrl = "https://player.example.com/embed/1"
+        )
+        assertEquals(1, links.size)
+        assertEquals("https://cdn.example/hls/master.m3u8", links.first().url)
+        assertEquals("HLS Akış 1", links.first().name)
+    }
 }
 
 

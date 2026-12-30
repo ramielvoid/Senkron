@@ -41,6 +41,8 @@ class HdFilmCehennemiDirectClient(
                 } else {
                     decoded
                 }
+                val isHome = base.trimEnd('/').equals(liveBaseUrl.trimEnd('/'), ignoreCase = true) ||
+                    base.trimEnd('/').equals(BASE_URL.trimEnd('/'), ignoreCase = true)
                 val pagedUrl = buildPagedUrl(base, page)
                 val fetch = effectiveFetcher.fetchHtml(pagedUrl, referer = "$liveBaseUrl/")
                 updateLiveOrigin(fetch.finalUrl)
@@ -53,13 +55,62 @@ class HdFilmCehennemiDirectClient(
                         requiresVerification = true
                     )
                 }
+                val origin = DirectSiteFallback.extractOrigin(fetch.finalUrl.ifBlank { pagedUrl }) ?: liveBaseUrl
+                if (isHome && fetch.html.isNotBlank()) {
+                    val discovered = extractCategoriesFromHome(fetch.html, origin)
+                    if (discovered.size >= 2) {
+                        discoveredCategories = discovered
+                    }
+                }
+                val firstItems = if (fetch.html.isNotBlank() && fetch.statusCode in 200..299) {
+                    parseCards(fetch.html, origin)
+                } else {
+                    emptyList()
+                }
+                if (firstItems.isNotEmpty()) return@runCatching firstItems
+
+                // If a default category URL returned empty/404, try matching a real category discovered from the homepage
+                if (!isHome) {
+                    val matchUrl = findMatchingDiscoveredCategoryUrl(base)
+                    if (matchUrl != null && !matchUrl.equals(base, ignoreCase = true)) {
+                        val altPaged = buildPagedUrl(matchUrl, page)
+                        val altFetch = effectiveFetcher.fetchHtml(altPaged, referer = "$liveBaseUrl/")
+                        updateLiveOrigin(altFetch.finalUrl)
+                        if (altFetch.html.isNotBlank() && altFetch.statusCode in 200..299) {
+                            val altOrigin = DirectSiteFallback.extractOrigin(altFetch.finalUrl.ifBlank { altPaged }) ?: liveBaseUrl
+                            val altItems = parseCards(altFetch.html, altOrigin)
+                            if (altItems.isNotEmpty()) return@runCatching altItems
+                        }
+                    }
+                }
+
                 if (fetch.html.isBlank()) {
                     throw IOException("hdfilmcehennemi.nl yanıt vermedi.")
                 }
-                val origin = DirectSiteFallback.extractOrigin(fetch.finalUrl.ifBlank { pagedUrl }) ?: liveBaseUrl
-                parseCards(fetch.html, origin)
+                firstItems
             }
         }
+
+    private fun findMatchingDiscoveredCategoryUrl(rawUrl: String): String? {
+        val hint = rawUrl.lowercase(Locale.ROOT)
+        val cats = discoveredCategories
+        if (cats.isEmpty()) return null
+        val targetKeyword = when {
+            hint.contains("film") -> "film"
+            hint.contains("dizi") -> "dizi"
+            hint.contains("aksiyon") -> "aksiyon"
+            hint.contains("komedi") -> "komedi"
+            hint.contains("korku") -> "korku"
+            hint.contains("dram") -> "dram"
+            hint.contains("bilim") -> "bilim"
+            hint.contains("animasyon") -> "animasyon"
+            else -> null
+        } ?: return null
+        return cats.firstOrNull { cat ->
+            WatchBuddyClient.foldTurkish(cat.displayName.lowercase(Locale.ROOT)).contains(targetKeyword) ||
+                cat.encodedUrl.lowercase(Locale.ROOT).contains(targetKeyword)
+        }?.encodedUrl
+    }
 
     suspend fun search(query: String): Result<List<WatchBuddyMediaItem>> =
         withContext(Dispatchers.IO) {
@@ -272,29 +323,34 @@ class HdFilmCehennemiDirectClient(
                     if (collected.size >= 6) break
                 }
 
-                // 3. Passive WebView stream sniffer for JS-initialized players (e.g. dynamic HLS / rapidrame)
+                // 3. Passive WebView stream sniffer for JS-initialized HLS players (e.g. rapidrame/closeload/rplayer)
                 val ctx = effectiveFetcher.androidContext
-                if (collected.isEmpty() && ctx != null) {
+                val hasHls = collected.values.any { DirectStreamSniffer.isHlsUrl(it.url) }
+                if (!hasHls && ctx != null) {
                     val sniffTargets = if (iframeUrls.isNotEmpty()) {
-                        iframeUrls.take(2) + pageUrl
+                        iframeUrls.take(3) + pageUrl
                     } else {
                         listOf(pageUrl)
                     }
                     for (sniffUrl in sniffTargets) {
                         val ref = if (sniffUrl == pageUrl) "$liveBaseUrl/" else pageUrl
-                        val sniffed = DirectStreamSniffer.sniffStreamUrls(ctx, sniffUrl, referer = ref, timeoutMs = 9_500L)
+                        val sniffed = DirectStreamSniffer.sniffStreamUrls(ctx, sniffUrl, referer = ref, timeoutMs = 10_500L)
                         sniffed.forEach { link -> collected.putIfAbsent(link.url, link) }
-                        if (collected.isNotEmpty()) break
+                        if (collected.values.any { DirectStreamSniffer.isHlsUrl(it.url) }) break
                     }
                 }
 
-                collected.values.toList()
+                // Prioritize HLS (.m3u8) first, then MP4, and assign unique readable labels
+                renumberVideoLinks(collected.values.toList())
             }
         }
 
     companion object {
         const val PLUGIN_NAME = "HDFilmCehennemi (Direkt)"
         const val BASE_URL = "https://www.hdfilmcehennemi.nl"
+
+        @Volatile
+        var discoveredCategories: List<WatchBuddyCategory> = emptyList()
 
         private val SKIP_IFRAME_HINTS = listOf(
             "youtube.com", "youtu.be", "google", "facebook", "twitter", "telegram",
@@ -422,6 +478,122 @@ class HdFilmCehennemiDirectClient(
             }
         }
 
+        fun extractCategoriesFromHome(html: String, origin: String): List<WatchBuddyCategory> {
+            val cleanOrigin = origin.trimEnd('/')
+            val results = linkedMapOf<String, WatchBuddyCategory>()
+            val seenNames = hashSetOf<String>()
+            results["$cleanOrigin/"] = WatchBuddyCategory(
+                encodedUrl = "$cleanOrigin/",
+                encodedName = "Yeni Eklenenler",
+                displayName = "Yeni Eklenenler"
+            )
+            seenNames.add("yeni eklenenler")
+
+            // Prefer anchors inside <nav> or <header> first so real menu categories win over body links
+            val navBlockRegex = Regex(
+                """<(?:nav|header)\b[^>]*>(.*?)</(?:nav|header)>""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            )
+            val navHtml = navBlockRegex.findAll(html).joinToString(" ") { it.groupValues[1] }
+            val scanOrder = if (navHtml.isNotBlank()) listOf(navHtml, html) else listOf(html)
+
+            val anchorRegex = Regex(
+                """<a\b[^>]*href=["']([^"'#][^"']*)["'][^>]*>(.*?)</a>""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            )
+            val categoryPathRegex = Regex("""/(?:kategori|tur|genre|category|filmler|diziler|animasyon|yabanci-diziler|yerli-filmler|imdb-7-uzeri)(?:/|$)""", RegexOption.IGNORE_CASE)
+            val preferredHints = listOf("/kategori/", "/tur/", "/diziler", "/filmler", "animasyon", "aksiyon", "komedi", "korku", "dram", "bilim-kurgu", "macera", "gerilim", "romantik")
+            val skipHints = listOf(
+                "/giris", "/kayit", "/uye", "/iletisim", "/dmca", "/hakkimizda", "/gizlilik",
+                "/page/", "/yil/", "/ulke/", "/oyuncu/", "/yonetmen/", "/dil/", "/search", "/arama",
+                "/istek", "/liste", "/profil", "/rss", "/feed", "/sitemap"
+            )
+
+            for (chunk in scanOrder) {
+                for (m in anchorRegex.findAll(chunk)) {
+                    val inner = m.groupValues[2]
+                    // Poster cards contain <img>; real navigation category links do not
+                    if (inner.contains("<img", ignoreCase = true)) continue
+
+                    val rawHref = DirectSiteFallback.decodeHtmlEntities(m.groupValues[1].trim())
+                    val resolved = DirectSiteFallback.resolveUrl(rawHref, cleanOrigin) ?: continue
+                    val lower = resolved.lowercase(Locale.ROOT)
+                    if (!lower.startsWith(cleanOrigin.lowercase(Locale.ROOT))) continue
+                    val normalizedUrl = resolved.trimEnd('/') + "/"
+                    if (normalizedUrl == "$cleanOrigin/") continue
+                    if (skipHints.any { lower.contains(it) }) continue
+
+                    val pathOnly = lower.removePrefix(cleanOrigin.lowercase(Locale.ROOT)).substringBefore("?")
+                    val isExplicitCat = categoryPathRegex.containsMatchIn(pathOnly)
+                    val looksLikeMovieSlug = !isExplicitCat && (pathOnly.contains("-izle") || pathOnly.matches(Regex("""^/[^/]+-\d{4}/?$""")))
+                    if (looksLikeMovieSlug) continue
+                    if (!isExplicitCat && preferredHints.none { pathOnly.contains(it) }) continue
+
+                    val label = DirectSiteFallback.stripTags(inner)
+                        .replace(Regex("""\s+"""), " ")
+                        .trim()
+                    if (label.length !in 3..26) continue
+                    if (label.contains("izle", ignoreCase = true) && label.length > 18) continue
+
+                    val normLabel = WatchBuddyClient.foldTurkish(label.lowercase(Locale.ROOT))
+                    if (normLabel in seenNames) continue
+
+                    if (!results.containsKey(normalizedUrl)) {
+                        results[normalizedUrl] = WatchBuddyCategory(
+                            encodedUrl = normalizedUrl,
+                            encodedName = label,
+                            displayName = label
+                        )
+                        seenNames.add(normLabel)
+                    }
+                    if (results.size >= 8) return results.values.toList()
+                }
+            }
+            return results.values.toList()
+        }
+
+        fun upgradePosterUrl(rawUrl: String?): String? {
+            val clean = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val decoded = DirectSiteFallback.decodeHtmlEntities(clean)
+            return decoded
+                // Upgrade low-res TMDB sizes to sharp w500
+                .replace(Regex("""/t/p/w(?:92|154|185|200|300|342)/"""), "/t/p/w500/")
+                // Remove common small resize query params (e.g. ?w=120&h=180)
+                .replace(Regex("""([?&])(?:w|width)=(?:[1-9]\d|1\d\d|2[0-4]\d)(?=&|$)"""), "$1w=500")
+        }
+
+        fun renumberVideoLinks(links: List<WatchBuddyVideoLink>): List<WatchBuddyVideoLink> {
+            val sorted = links.distinctBy { it.url }.sortedBy { link ->
+                val l = link.url.lowercase(Locale.ROOT)
+                when {
+                    DirectStreamSniffer.isHlsUrl(l) -> 0
+                    l.contains(".mp4") -> 1
+                    else -> 2
+                }
+            }
+            var hlsIdx = 0
+            var mp4Idx = 0
+            var otherIdx = 0
+            return sorted.map { link ->
+                val l = link.url.lowercase(Locale.ROOT)
+                val label = when {
+                    DirectStreamSniffer.isHlsUrl(l) -> {
+                        hlsIdx += 1
+                        "HLS Akış $hlsIdx"
+                    }
+                    l.contains(".mp4") -> {
+                        mp4Idx += 1
+                        "MP4 Akış $mp4Idx"
+                    }
+                    else -> {
+                        otherIdx += 1
+                        "Video Akış $otherIdx"
+                    }
+                }
+                link.copy(name = label)
+            }
+        }
+
         fun parseSearchJson(raw: String, origin: String): List<WatchBuddyMediaItem> {
             val trimmed = raw.trim()
             if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return emptyList()
@@ -453,11 +625,15 @@ class HdFilmCehennemiDirectClient(
                                 val title = DirectSiteFallback.stripTags(
                                     entry.optString("title", "").ifBlank { entry.optString("name", "") }
                                 ).ifBlank { continue }
-                                val rawPoster = entry.optString("poster", "")
-                                    .ifBlank { entry.optString("image", "") }
-                                    .ifBlank { entry.optString("thumb", "") }
-                                val poster = rawPoster.takeIf { it.isNotBlank() }
+                                val rawPoster = listOf(
+                                    "poster_large", "big_poster", "poster_url", "cover",
+                                    "backdrop", "poster", "image", "thumb"
+                                ).firstNotNullOfOrNull { key ->
+                                    entry.optString(key, "").trim().takeIf { it.isNotEmpty() && it != "null" }
+                                }
+                                val poster = rawPoster
                                     ?.let { DirectSiteFallback.resolveUrl(it, origin) }
+                                    ?.let(::upgradePosterUrl)
                                 items.putIfAbsent(
                                     fullUrl,
                                     WatchBuddyMediaItem(
@@ -483,6 +659,7 @@ class HdFilmCehennemiDirectClient(
             )
             val imgRegex = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
             val srcRegex = Regex("""(?:data-lazy-src|data-src|data-original|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            val srcsetRegex = Regex("""(?:data-srcset|srcset)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
             val altRegex = Regex("""(?:alt|title)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
             val titleTagRegex = Regex("""<(?:strong|h[1-6]|span|div)\b[^>]*class=["'][^"']*(?:title|poster-title|name|caption)[^"']*["'][^>]*>(.*?)</(?:strong|h[1-6]|span|div)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             val strongRegex = Regex("""<strong\b[^>]*>(.*?)</strong>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
@@ -498,9 +675,13 @@ class HdFilmCehennemiDirectClient(
                 if (fullUrl.trimEnd('/') == origin.trimEnd('/')) continue
                 if (SKIP_HREF_HINTS.any { lowerUrl.contains(it) }) continue
 
-                val rawPoster = srcRegex.find(imgTag)?.groupValues?.get(1)?.trim()
-                    ?.takeUnless { it.startsWith("data:image", true) || it.contains("blank.", true) }
-                val poster = rawPoster?.let { DirectSiteFallback.resolveUrl(DirectSiteFallback.decodeHtmlEntities(it), origin) }
+                val bestSrcset = srcsetRegex.find(imgTag)?.groupValues?.get(1)?.let(::pickLargestFromSrcset)
+                val rawPoster = bestSrcset
+                    ?: srcRegex.find(imgTag)?.groupValues?.get(1)?.trim()
+                        ?.takeUnless { it.startsWith("data:image", true) || it.contains("blank.", true) }
+                val poster = rawPoster
+                    ?.let { DirectSiteFallback.resolveUrl(DirectSiteFallback.decodeHtmlEntities(it), origin) }
+                    ?.let(::upgradePosterUrl)
 
                 val title = titleTagRegex.find(inner)?.groupValues?.get(1)?.let(DirectSiteFallback::stripTags)?.takeIf { it.length >= 2 }
                     ?: strongRegex.find(inner)?.groupValues?.get(1)?.let(DirectSiteFallback::stripTags)?.takeIf { it.length >= 2 }
@@ -568,12 +749,46 @@ class HdFilmCehennemiDirectClient(
                 }
             }
 
+            val ogSecure = Regex("""<meta\b[^>]*property=["']og:image:secure_url["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.get(1)
+            val twitterImg = Regex("""<meta\b[^>]*(?:name|property)=["']twitter:image["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.get(1)
+            val posterImgTag = Regex("""<img\b[^>]*class=["'][^"']*poster[^"']*["'][^>]*>""", RegexOption.IGNORE_CASE)
+                .find(html)?.value
+            val posterFromImg = posterImgTag?.let { tag ->
+                Regex("""(?:data-srcset|srcset)=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(tag)?.groupValues?.get(1)?.let(::pickLargestFromSrcset)
+                    ?: Regex("""(?:data-lazy-src|data-src|data-original|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(tag)?.groupValues?.get(1)
+            }
+            val bestPoster = listOfNotNull(ogSecure, baseDetail.poster, twitterImg, posterFromImg)
+                .mapNotNull { DirectSiteFallback.resolveUrl(DirectSiteFallback.decodeHtmlEntities(it.trim()), origin) }
+                .firstOrNull { !it.startsWith("data:image", ignoreCase = true) }
+                ?.let(::upgradePosterUrl)
+
             return baseDetail.copy(
                 title = cleanedTitle,
+                poster = bestPoster ?: baseDetail.poster,
+                cover = bestPoster ?: baseDetail.cover,
                 rating = rating,
                 tags = if (tags.isNotEmpty()) tags else baseDetail.tags,
                 episodes = episodes.sortedWith(compareBy({ it.season }, { it.episode }))
             )
+        }
+
+        private fun pickLargestFromSrcset(srcset: String): String? {
+            return srcset.split(",")
+                .mapNotNull { entry ->
+                    val parts = entry.trim().split(Regex("""\s+"""))
+                    val url = parts.firstOrNull()?.takeIf { it.isNotBlank() && !it.startsWith("data:image", true) } ?: return@mapNotNull null
+                    val descriptor = parts.getOrNull(1).orEmpty().lowercase(Locale.ROOT)
+                    val score = when {
+                        descriptor.endsWith("w") -> descriptor.dropLast(1).toFloatOrNull() ?: 1f
+                        descriptor.endsWith("x") -> (descriptor.dropLast(1).toFloatOrNull() ?: 1f) * 1000f
+                        else -> 1f
+                    }
+                    url to score
+                }
+                .maxByOrNull { it.second }
+                ?.first
         }
 
         fun extractPlayerIframes(html: String, pageUrl: String): List<String> {
@@ -612,6 +827,47 @@ class HdFilmCehennemiDirectClient(
             return found.toList()
         }
 
+        /**
+         * Unpacks Dean Edwards `eval(function(p,a,c,k,e,d){...})` packed JS commonly used by
+         * HLS embed players so `.m3u8` / `master.txt` sources can be extracted directly.
+         */
+        internal fun unpackJsPacked(html: String): List<String> {
+            val packedRegex = Regex(
+                """eval\(function\(p,a,c,k,e,[dr]\)\{.*?\}\('((?:\\'|[^'])*)',\s*(\d+),\s*(\d+),\s*'((?:\\'|[^'])*)'\.split\('\|'\)""",
+                setOf(RegexOption.DOT_MATCHES_ALL)
+            )
+            val unpacked = mutableListOf<String>()
+            for (m in packedRegex.findAll(html)) {
+                runCatching {
+                    val payload = m.groupValues[1].replace("\\'", "'").replace("\\\\", "\\")
+                    val radix = m.groupValues[2].toInt().coerceIn(2, 62)
+                    val symtab = m.groupValues[4].split('|')
+                    val dict = HashMap<String, String>(symtab.size)
+                    for (i in symtab.indices) {
+                        val key = encodeBaseN(i, radix)
+                        dict[key] = symtab[i].ifEmpty { key }
+                    }
+                    val expanded = Regex("""\b\w+\b""").replace(payload) { tok ->
+                        dict[tok.value] ?: tok.value
+                    }
+                    unpacked.add(expanded)
+                }
+            }
+            return unpacked
+        }
+
+        private fun encodeBaseN(num: Int, radix: Int): String {
+            if (num == 0) return "0"
+            val chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            var n = num
+            val sb = StringBuilder()
+            while (n > 0) {
+                sb.append(chars[n % radix])
+                n /= radix
+            }
+            return sb.reverse().toString()
+        }
+
         fun extractStreamLinks(
             html: String,
             pageUrl: String,
@@ -627,40 +883,36 @@ class HdFilmCehennemiDirectClient(
             }
             val results = linkedMapOf<String, WatchBuddyVideoLink>()
 
-            DirectSiteFallback.parseVideoLinks(html, pageUrl).forEach { link ->
-                if (DirectStreamSniffer.looksLikePlayableStream(link.url)) {
-                    results.putIfAbsent(
-                        link.url,
-                        link.copy(
-                            referer = ref,
-                            userAgent = WatchBuddyClient.ANDROID_CHROME_UA,
-                            extraHeaders = extras
-                        )
-                    )
-                }
-            }
+            val blobs = mutableListOf(html)
+            blobs.addAll(unpackJsPacked(html))
 
             val atobRegex = Regex("""atob\(\s*["']([A-Za-z0-9+/=]{24,})["']\s*\)""")
-            for (m in atobRegex.findAll(html)) {
-                val decoded = runCatching {
-                    String(Base64.decode(m.groupValues[1], Base64.DEFAULT), Charsets.UTF_8)
-                }.getOrNull().orEmpty()
-                if (decoded.contains(".m3u8", true) || decoded.contains(".mp4", true)) {
-                    DirectSiteFallback.parseVideoLinks(decoded, pageUrl).forEach { link ->
-                        if (DirectStreamSniffer.looksLikePlayableStream(link.url)) {
-                            results.putIfAbsent(
-                                link.url,
-                                link.copy(
-                                    referer = ref,
-                                    userAgent = WatchBuddyClient.ANDROID_CHROME_UA,
-                                    extraHeaders = extras
-                                )
-                            )
-                        }
+            for (blob in blobs.toList()) {
+                for (m in atobRegex.findAll(blob)) {
+                    val decoded = runCatching {
+                        String(Base64.decode(m.groupValues[1], Base64.DEFAULT), Charsets.UTF_8)
+                    }.getOrNull().orEmpty()
+                    if (decoded.contains(".m3u8", true) || decoded.contains(".mp4", true) || decoded.contains("master.txt", true)) {
+                        blobs.add(decoded)
                     }
                 }
             }
-            return results.values.toList()
+
+            for (blob in blobs) {
+                DirectSiteFallback.parseVideoLinks(blob, pageUrl).forEach { link ->
+                    if (DirectStreamSniffer.looksLikePlayableStream(link.url)) {
+                        results.putIfAbsent(
+                            link.url,
+                            link.copy(
+                                referer = ref,
+                                userAgent = WatchBuddyClient.ANDROID_CHROME_UA,
+                                extraHeaders = extras
+                            )
+                        )
+                    }
+                }
+            }
+            return renumberVideoLinks(results.values.toList())
         }
     }
 }

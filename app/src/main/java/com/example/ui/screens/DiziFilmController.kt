@@ -56,7 +56,8 @@ class DiziFilmController(
     val currentRoute: DiziFilmRoute get() = backStack.last()
     val canNavigateBack: Boolean get() = backStack.size > 1
 
-    val directPlugin: WatchBuddyPlugin = HdFilmCehennemiDirectClient.createPlugin()
+    var directPlugin by mutableStateOf(HdFilmCehennemiDirectClient.createPlugin())
+        private set
 
     // Single direct source state (WatchBuddy plugins removed per user request)
     private var remotePlugins by mutableStateOf<List<WatchBuddyPlugin>>(listOf(directPlugin))
@@ -385,6 +386,21 @@ class DiziFilmController(
                         )
                     }
                 )
+                if (res.isSuccess && HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
+                    val discovered = HdFilmCehennemiDirectClient.discoveredCategories
+                    if (discovered.size >= 2 && discovered != directPlugin.mainPage) {
+                        val readyState = categoryRows[key]
+                        if (readyState is CategoryRowState.Ready && category.encodedUrl.trimEnd('/') == directPlugin.mainUrl?.trimEnd('/')) {
+                            val firstKey = categoryKey(pluginName, discovered.first())
+                            categoryRows.putIfAbsent(firstKey, readyState)
+                        }
+                        val updated = directPlugin.copy(mainPage = discovered)
+                        directPlugin = updated
+                        activePluginDetail = updated
+                        activePlugins = listOf(updated)
+                        remotePlugins = listOf(updated)
+                    }
+                }
                 delay(360L)
             }
         }

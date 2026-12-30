@@ -794,7 +794,8 @@ private fun buildSenkronMediaSource(
         }
 
     val mediaItemBuilder = MediaItem.Builder().setUri(step.url)
-    if (step.forceHlsMime) {
+    val looksHls = com.example.data.DirectStreamSniffer.isHlsUrl(step.url)
+    if (step.forceHlsMime || looksHls) {
         mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
     }
     if (step.includeSubtitle && subtitleUrl != null) {
