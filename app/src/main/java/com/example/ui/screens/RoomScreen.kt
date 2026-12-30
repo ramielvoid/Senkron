@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Mood
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Settings
@@ -280,6 +281,26 @@ fun RoomScreen(
         }
     }
 
+    // Temporary test helper (remove when user confirms notification sound & bubble)
+    fun triggerTestNotification() {
+        scope.launch { waterDropPlayer.play() }
+        if (latestIsFullscreen && !latestShowFullscreenChat) {
+            val eventId = System.nanoTime()
+            incomingBubble = ChatMessage(
+                id = "test_$eventId",
+                roomId = viewModel.roomId,
+                senderId = "test_sender",
+                senderName = "Test",
+                text = "Test mesajı! Bildirim sesi ve balon çalışıyor.",
+                kind = MessageKind.CHAT.name
+            ) to eventId
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("Test bildirim sesi çalındı.")
+            }
+        }
+    }
+
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
             when (event) {
@@ -412,6 +433,7 @@ fun RoomScreen(
                                             onBack = onBack,
                                             onCopyCode = { copyRoomCode(room.roomCode) },
                                             onAddVideoClick = { showAddVideoSheet = true },
+                                            onTestNotificationClick = { triggerTestNotification() },
                                             onSettingsClick = { showSettingsSheet = true }
                                         )
                                     }
@@ -580,6 +602,36 @@ fun RoomScreen(
                                         .padding(top = 12.dp, end = 14.dp)
                                 ) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        // Temporary test button (remove when user confirms notification & bubble)
+                                        Surface(
+                                            color = Color(0xBB161B26),
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(1.dp, TealSync.copy(alpha = 0.7f)),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable { triggerTestNotification() }
+                                                .testTag("fullscreen_test_notification_button")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 12.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.NotificationsActive,
+                                                    contentDescription = "Test bildirimi gönder",
+                                                    tint = TealSync,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text(
+                                                    text = "Test",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = TealSync
+                                                )
+                                            }
+                                        }
+
                                         Surface(
                                             color = if (showFullscreenEmojiPicker) CoralPrimary else Color(0xBB161B26),
                                             shape = RoundedCornerShape(999.dp),
@@ -815,6 +867,7 @@ private fun RoomTopHeader(
     onBack: () -> Unit,
     onCopyCode: () -> Unit,
     onAddVideoClick: () -> Unit,
+    onTestNotificationClick: () -> Unit,
     onSettingsClick: () -> Unit
 ) {
     Surface(color = ObsidianSurface, modifier = Modifier.fillMaxWidth()) {
@@ -873,6 +926,18 @@ private fun RoomTopHeader(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+
+            // Temporary test button (remove when user confirms notification sound)
+            IconButton(
+                onClick = onTestNotificationClick,
+                modifier = Modifier.testTag("room_test_notification_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.NotificationsActive,
+                    contentDescription = "Bildirim sesini test et",
+                    tint = TealSync
+                )
             }
 
             IconButton(
