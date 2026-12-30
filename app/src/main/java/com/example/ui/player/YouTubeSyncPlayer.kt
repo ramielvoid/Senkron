@@ -13,7 +13,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,12 +30,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.ClosedCaptionOff
-import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -90,7 +87,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 private const val FULL_VIEWPORT_IFRAME_JS =
-    """(function(){try{document.documentElement.style.cssText='margin:0;padding:0;width:100vw;height:100vh;overflow:hidden;background:#000;';document.body.style.cssText='margin:0;padding:0;width:100vw;height:100vh;overflow:hidden;background:#000;';var f=document.querySelector('iframe');if(f){f.style.position='fixed';f.style.top='0';f.style.left='0';f.style.width='100vw';f.style.height='100vh';f.style.maxWidth='none';f.style.maxHeight='none';f.style.border='0';}window.dispatchEvent(new Event('resize'));}catch(e){}})();"""
+    """(function(){try{var m=document.querySelector('meta[name="viewport"]');if(!m){m=document.createElement('meta');m.name='viewport';document.head&&document.head.appendChild(m);}m.content='width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no';document.documentElement.style.cssText='margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;';document.body.style.cssText='margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;';var f=document.querySelector('iframe');if(f){f.style.cssText='position:fixed!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;border:0!important;margin:0!important;padding:0!important;transform:none!important;background:#000!important;';}window.dispatchEvent(new Event('resize'));}catch(e){}})();"""
 
 private fun buildCaptionsToggleJs(enable: Boolean): String = if (enable) {
     """(function(){try{if(typeof player!=='undefined'&&player&&typeof player.loadModule==='function'){player.loadModule('captions');var list=(typeof player.getOption==='function')?(player.getOption('captions','tracklist')||[]):[];if(!list||!list.length){player.loadModule('cc');list=(typeof player.getOption==='function')?(player.getOption('cc','tracklist')||[]):[];}var pick=null;for(var i=0;i<list.length;i++){if(list[i].languageCode==='tr'){pick=list[i];break;}}if(!pick){for(var j=0;j<list.length;j++){if(list[j].languageCode==='en'){pick=list[j];break;}}}if(!pick&&list.length>0){pick=list[0];}if(typeof player.setOption==='function'){var targetTrack=pick||{languageCode:'tr'};player.setOption('captions','track',targetTrack);player.setOption('cc','track',targetTrack);}return 'OK';}return 'UNSUPPORTED';}catch(e){return 'UNSUPPORTED';}})();"""
@@ -228,6 +225,8 @@ fun YouTubeSyncPlayer(
     var lastCaptionReloadState by remember { mutableStateOf<Boolean?>(null) }
     var appliedQualityLabel by remember(safeVideoId) { mutableStateOf<String?>(null) }
     var qualityEnforceAttempts by remember(safeVideoId) { mutableIntStateOf(0) }
+    var doubleTapSide by remember { mutableStateOf<DoubleTapSeekSide?>(null) }
+    var doubleTapKey by remember { mutableIntStateOf(0) }
 
     val latestRoom by rememberUpdatedState(room)
     val latestVideoId by rememberUpdatedState(safeVideoId)
@@ -634,15 +633,27 @@ fun YouTubeSyncPlayer(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Tap shield over the iframe so tapping anywhere toggles auto-hiding controls
+            // Persistent touch shield over the YouTube iframe: blocks direct touches, handles tap + double-tap ±10s seek
             if (errorMessage == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { controlsVisible = !controlsVisible }
+                PlayerTouchShield(
+                    canControl = canControl,
+                    onSingleTap = { controlsVisible = !controlsVisible },
+                    onDoubleTapSeek = { deltaMs, side ->
+                        val maxDur = if (localDurMs > 0L) localDurMs else latestRoom.durationMs
+                        val target = (localPosMs + deltaMs).let { t ->
+                            if (maxDur > 0L) t.coerceIn(0L, maxDur) else t.coerceAtLeast(0L)
+                        }
+                        localPosMs = target
+                        if (maxDur > 0L) {
+                            sliderPosition = (target.toFloat() / maxDur.toFloat()).coerceIn(0f, 1f)
+                        }
+                        seekLockUntilMs = System.currentTimeMillis() + 1200L
+                        playerRef?.seekTo((target / 1000f).coerceAtLeast(0f))
+                        onSeekTo(target)
+                        doubleTapSide = side
+                        doubleTapKey += 1
+                    },
+                    onDoubleTapCenter = { onTogglePlayPause(localPosMs) }
                 )
             }
 
@@ -744,10 +755,6 @@ fun YouTubeSyncPlayer(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { controlsVisible = false }
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
@@ -791,68 +798,31 @@ fun YouTubeSyncPlayer(
                     }
                 }
 
-                // Center playback controls
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    IconButton(
-                        onClick = {
-                            onSeekTo((localPosMs - 10_000L).coerceAtLeast(0L))
+                // Center playback button (left/right ±10s handled via double-tap)
+                Surface(
+                    color = if (canControl) CoralPrimary else Color.White.copy(alpha = 0.25f),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(58.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = canControl) {
+                            onTogglePlayPause(localPosMs)
                             controlsVisible = true
-                        },
-                        enabled = canControl,
-                        modifier = Modifier.testTag("yt_seek_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Replay10,
-                            contentDescription = stringResource(R.string.cd_seek_back),
-                            tint = if (canControl) Color.White else Color.White.copy(alpha = 0.4f),
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-
-                    Surface(
-                        color = if (canControl) CoralPrimary else Color.White.copy(alpha = 0.25f),
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = canControl) {
-                                onTogglePlayPause(localPosMs)
-                                controlsVisible = true
-                            }
-                            .testTag("yt_play_pause_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (room.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = stringResource(R.string.cd_play_pause),
-                                tint = Color.White,
-                                modifier = Modifier.size(34.dp)
-                            )
                         }
-                    }
-
-                    IconButton(
-                        onClick = {
-                            onSeekTo(localPosMs + 10_000L)
-                            controlsVisible = true
-                        },
-                        enabled = canControl,
-                        modifier = Modifier.testTag("yt_seek_forward_button")
-                    ) {
+                        .testTag("yt_play_pause_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Rounded.Forward10,
-                            contentDescription = stringResource(R.string.cd_seek_forward),
-                            tint = if (canControl) Color.White else Color.White.copy(alpha = 0.4f),
-                            modifier = Modifier.size(30.dp)
+                            imageVector = if (room.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = stringResource(R.string.cd_play_pause),
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp)
                         )
                     }
                 }
 
-                // Bottom seekbar & utilities (isolated scrub state so dragging never recomposes WebView)
+                // Bottom seekbar & utilities (tight to bottom edge; isolated scrub state)
                 YouTubeBottomControlBar(
                     sliderPosition = sliderPosition,
                     localPosMs = localPosMs,
@@ -890,10 +860,16 @@ fun YouTubeSyncPlayer(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .padding(start = 10.dp, end = 10.dp, bottom = 0.dp)
                 )
             }
         }
+
+        DoubleTapSeekFeedbackOverlay(
+            side = doubleTapSide,
+            triggerKey = doubleTapKey,
+            onDismiss = { doubleTapSide = null }
+        )
     }
 }
 

@@ -197,7 +197,7 @@ fun SenkronSeekBar(
     val latestOnSeekCommitted by rememberUpdatedState(onSeekCommitted)
 
     Box(
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.BottomCenter,
         modifier = modifier
             .fillMaxWidth()
             .height(48.dp)
@@ -252,7 +252,7 @@ fun SenkronSeekBar(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(24.dp)
+                .height(18.dp)
         ) {
             val isDraggingNow = dragFraction != null
             val drawFraction = (dragFraction ?: latestValue).coerceIn(0f, 1f)

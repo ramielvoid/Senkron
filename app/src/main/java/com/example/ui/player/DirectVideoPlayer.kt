@@ -8,7 +8,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,12 +25,10 @@ import android.util.TypedValue
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.ClosedCaptionOff
-import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -127,6 +124,8 @@ fun DirectVideoPlayer(
     var retryCount by remember { mutableIntStateOf(0) }
     var retryTrigger by remember { mutableIntStateOf(0) }
     var isVideoEnded by remember { mutableStateOf(false) }
+    var doubleTapSide by remember { mutableStateOf<DoubleTapSeekSide?>(null) }
+    var doubleTapKey by remember { mutableIntStateOf(0) }
 
     val latestRoom by rememberUpdatedState(room)
 
@@ -330,16 +329,32 @@ fun DirectVideoPlayer(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianBg)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { controlsVisible = !controlsVisible }
     ) {
         DirectExoPlayerHost(
             exoPlayer = exoPlayer,
             isFullscreen = isFullscreen,
             controlsVisible = controlsVisible,
             modifier = Modifier.fillMaxSize()
+        )
+
+        PlayerTouchShield(
+            canControl = canControl,
+            onSingleTap = { controlsVisible = !controlsVisible },
+            onDoubleTapSeek = { deltaMs, side ->
+                val effectiveDurMs = if (localDurMs > 0L) localDurMs else room.durationMs
+                val rawTarget = (localPosMs + deltaMs).coerceAtLeast(0L)
+                val target = if (effectiveDurMs > 0L) rawTarget.coerceAtMost(effectiveDurMs) else rawTarget
+                localPosMs = target
+                if (effectiveDurMs > 0L) {
+                    sliderPosition = (target.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
+                }
+                seekLockUntilMs = System.currentTimeMillis() + 1200L
+                exoPlayer.seekTo(target)
+                onSeekTo(target)
+                doubleTapSide = side
+                doubleTapKey += 1
+            },
+            onDoubleTapCenter = { onTogglePlayPause(localPosMs) }
         )
 
         if (isBuffering && playbackError == null) {
@@ -451,56 +466,25 @@ fun DirectVideoPlayer(
                     }
                 }
 
-                // Center playback controls
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    IconButton(
-                        onClick = { onSeekTo((localPosMs - 10_000L).coerceAtLeast(0L)) },
-                        enabled = canControl,
-                        modifier = Modifier.testTag("player_seek_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Replay10,
-                            contentDescription = stringResource(R.string.cd_seek_back),
-                            tint = if (canControl) Color.White else Color.White.copy(alpha = 0.4f),
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-
-                    Surface(
-                        color = if (canControl) CoralPrimary else Color.White.copy(alpha = 0.25f),
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = canControl) {
-                                onTogglePlayPause(localPosMs)
-                            }
-                            .testTag("player_play_pause_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (room.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = stringResource(R.string.cd_play_pause),
-                                tint = Color.White,
-                                modifier = Modifier.size(34.dp)
-                            )
+                // Center play/pause control (±10s handled via double-tap on left/right sides)
+                Surface(
+                    color = if (canControl) CoralPrimary else Color.White.copy(alpha = 0.25f),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(58.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = canControl) {
+                            onTogglePlayPause(localPosMs)
                         }
-                    }
-
-                    IconButton(
-                        onClick = { onSeekTo(localPosMs + 10_000L) },
-                        enabled = canControl,
-                        modifier = Modifier.testTag("player_seek_forward_button")
-                    ) {
+                        .testTag("player_play_pause_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Rounded.Forward10,
-                            contentDescription = stringResource(R.string.cd_seek_forward),
-                            tint = if (canControl) Color.White else Color.White.copy(alpha = 0.4f),
-                            modifier = Modifier.size(30.dp)
+                            imageVector = if (room.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = stringResource(R.string.cd_play_pause),
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp)
                         )
                     }
                 }
@@ -545,10 +529,16 @@ fun DirectVideoPlayer(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .padding(start = 10.dp, end = 10.dp, bottom = 0.dp)
                 )
             }
         }
+
+        DoubleTapSeekFeedbackOverlay(
+            side = doubleTapSide,
+            triggerKey = doubleTapKey,
+            onDismiss = { doubleTapSide = null }
+        )
     }
 }
 
