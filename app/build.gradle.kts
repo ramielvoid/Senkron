@@ -131,7 +131,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
-  implementation("net.java.dev.jna:jna:5.14.0@aar")
+  implementation("net.java.dev.jna:jna:5.17.0@aar")
   implementation(files("libs/rustls-platform-verifier-0.2.0.aar"))
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
