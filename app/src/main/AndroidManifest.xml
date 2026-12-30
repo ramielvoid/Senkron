@@ -23,6 +23,7 @@
             android:exported="true"
             android:hardwareAccelerated="true"
             android:label="@string/app_name"
+            android:launchMode="singleTop"
             android:resizeableActivity="true"
             android:theme="@style/Theme.Senkron"
             android:windowSoftInputMode="adjustResize">
@@ -30,6 +31,35 @@
                 <action android:name="android.intent.action.MAIN" />
 
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data
+                    android:host="oda"
+                    android:scheme="senkron" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data
+                    android:host="senkron.watch"
+                    android:pathPrefix="/oda/"
+                    android:scheme="https" />
+                <data
+                    android:host="www.senkron.watch"
+                    android:pathPrefix="/oda/"
+                    android:scheme="https" />
+                <data
+                    android:host="senkron.watch"
+                    android:pathPrefix="/oda/"
+                    android:scheme="http" />
             </intent-filter>
         </activity>
     </application>

@@ -29,28 +29,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.MeetingRoom
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Group
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MeetingRoom
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -122,7 +115,6 @@ private enum class LobbyTab(
     val unselectedIcon: ImageVector
 ) {
     MY_ROOMS(R.string.tab_my_rooms, Icons.Rounded.MeetingRoom, Icons.Outlined.MeetingRoom),
-    DISCOVER(R.string.tab_discover, Icons.Rounded.Explore, Icons.Outlined.Explore),
     FRIENDS(R.string.tab_friends, Icons.Rounded.Group, Icons.Outlined.Group),
     PROFILE(R.string.tab_profile, Icons.Rounded.Person, Icons.Outlined.Person)
 }
@@ -136,7 +128,6 @@ fun LobbyScreen(
     modifier: Modifier = Modifier
 ) {
     val myRoomsState by viewModel.myRooms.collectAsStateWithLifecycle()
-    val publicRoomsState by viewModel.publicRooms.collectAsStateWithLifecycle()
     val userProfileState by viewModel.userProfile.collectAsStateWithLifecycle()
     val friendshipsState by viewModel.friendships.collectAsStateWithLifecycle()
     val roomInvitesState by viewModel.roomInvites.collectAsStateWithLifecycle()
@@ -310,15 +301,8 @@ fun LobbyScreen(
                             roomsState = myRoomsState,
                             onCreateClick = { showCreateSheet = true },
                             onJoinCodeClick = { showJoinSheet = true },
-                            onRoomClick = { viewModel.openOrJoinRoom(it) },
+                            onRoomClick = { viewModel.openRoom(it) },
                             onProfileClick = { currentTab = LobbyTab.PROFILE }
-                        )
-
-                        LobbyTab.DISCOVER -> DiscoverTab(
-                            currentUserId = viewModel.currentUserId,
-                            roomsState = publicRoomsState,
-                            onRoomClick = { viewModel.openOrJoinRoom(it) },
-                            onCreateClick = { showCreateSheet = true }
                         )
 
                         LobbyTab.FRIENDS -> FriendsTab(
@@ -359,8 +343,8 @@ fun LobbyScreen(
         CreateRoomSheet(
             isBusy = isBusy,
             onDismiss = { showCreateSheet = false },
-            onCreate = { title, desc, visibility, controlMode, videoUrl ->
-                viewModel.createRoom(title, desc, visibility, controlMode, videoUrl)
+            onCreate = { title, desc, videoUrl ->
+                viewModel.createRoom(title, desc, videoUrl)
             }
         )
     }
@@ -369,7 +353,7 @@ fun LobbyScreen(
         JoinByCodeSheet(
             isBusy = isBusy,
             onDismiss = { showJoinSheet = false },
-            onJoin = { code -> viewModel.joinRoomByCode(code) }
+            onJoin = { codeOrLink -> viewModel.joinRoomByCodeOrLink(codeOrLink) }
         )
     }
 }
@@ -572,148 +556,6 @@ private fun MyRoomsTab(
 }
 
 @Composable
-private fun DiscoverTab(
-    currentUserId: String,
-    roomsState: UiState<List<Room>>,
-    onRoomClick: (Room) -> Unit,
-    onCreateClick: () -> Unit
-) {
-    var searchQuery by remember { mutableStateOf("") }
-    var onlyLive by remember { mutableStateOf(false) }
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 16.dp, bottom = 100.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "Açık Odaları Keşfet",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Canlı oynatılan herkese açık odalara tek dokunuşla katıl.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Oda veya video ara...") },
-                    singleLine = true,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = null
-                        )
-                    },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.cd_clear_search)
-                                )
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("discover_search_input")
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !onlyLive,
-                        onClick = { onlyLive = false },
-                        label = { Text("Tümü") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = TealSyncContainer,
-                            selectedLabelColor = TealSync
-                        )
-                    )
-                    FilterChip(
-                        selected = onlyLive,
-                        onClick = { onlyLive = true },
-                        label = { Text("Şimdi Oynatılıyor") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = CoralPrimaryContainer,
-                            selectedLabelColor = CoralPrimary,
-                            selectedLeadingIconColor = CoralPrimary
-                        )
-                    )
-                }
-            }
-        }
-
-        when (roomsState) {
-            is UiState.Loading -> {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 48.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = TealSync)
-                    }
-                }
-            }
-            is UiState.Error -> {
-                item { ErrorNoticeCard(message = roomsState.message) }
-            }
-            is UiState.Success -> {
-                val filtered = roomsState.data.filter { room ->
-                    val matchesLive = !onlyLive || room.playing
-                    val q = searchQuery.trim()
-                    val matchesQuery = q.isEmpty() ||
-                        room.title.contains(q, ignoreCase = true) ||
-                        room.mediaTitle.contains(q, ignoreCase = true) ||
-                        room.hostName.contains(q, ignoreCase = true)
-                    matchesLive && matchesQuery
-                }
-
-                if (filtered.isEmpty()) {
-                    item {
-                        EmptyRoomsState(
-                            title = stringResource(R.string.empty_discover_title),
-                            subtitle = stringResource(R.string.empty_discover_subtitle),
-                            onCreateClick = onCreateClick
-                        )
-                    }
-                } else {
-                    items(filtered, key = { it.id }) { room ->
-                        RoomCard(
-                            room = room,
-                            isMember = currentUserId in room.memberUids,
-                            onClick = { onRoomClick(room) }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun RoomCard(
     room: Room,
     isMember: Boolean,
@@ -809,30 +651,6 @@ private fun RoomCard(
                 ) {
                     if (room.mediaUrl.isNotBlank()) {
                         SourceTypeBadge(room.sourceTypeEnum)
-                    }
-                    if (room.visibilityEnum == RoomVisibility.PRIVATE) {
-                        Surface(
-                            color = Color(0xBB0B0E14),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text(
-                                    text = "Özel",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
                     }
                 }
             }

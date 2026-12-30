@@ -23,8 +23,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,12 +67,18 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Mood
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,6 +92,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -173,7 +182,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 
 private enum class RoomTab(val label: String) {
@@ -259,6 +267,8 @@ fun RoomScreen(
     var showAddVideoSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showInviteFriendsSheet by remember { mutableStateOf(false) }
+    var moderatingMember by remember { mutableStateOf<RoomMember?>(null) }
+    var messagePendingDelete by remember { mutableStateOf<ChatMessage?>(null) }
     var activeEmojiBursts by remember { mutableStateOf<List<EmojiBurstEvent>>(emptyList()) }
 
     val waterDropPlayer = remember(context) { WaterDropSoundPlayer(context.applicationContext) }
@@ -368,8 +378,16 @@ fun RoomScreen(
         scope.launch { snackbarHostState.showSnackbar("Oda kodu kopyalandı: $code") }
     }
 
+    fun copyInviteLink(code: String) {
+        val link = MediaUrlParser.buildInviteLink(code)
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("Senkron Davet Linki", link))
+        scope.launch { snackbarHostState.showSnackbar("Davet linki kopyalandı!") }
+    }
+
     fun shareInvite(room: Room) {
-        val shareText = "Senkron'da '${room.title}' odasına katıl! Oda kodu: ${room.roomCode}"
+        val inviteLink = MediaUrlParser.buildInviteLink(room.roomCode)
+        val shareText = "Senkron'da '${room.title}' özel odasına katıl!\nKod: ${room.roomCode}\nLink: $inviteLink"
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, shareText)
@@ -447,8 +465,17 @@ fun RoomScreen(
                         }
                     }
                 } else {
-                    val isHost = room.hostId == viewModel.currentUserId
+                    val isHost = room.isHost(viewModel.currentUserId)
+                    val isModerator = room.isModerator(viewModel.currentUserId)
                     val canControl = room.canControl(viewModel.currentUserId)
+                    val isMuted = room.isUserMuted(viewModel.currentUserId)
+                    val canDeleteMessage: (ChatMessage) -> Boolean = { msg ->
+                        msg.kindEnum != MessageKind.SYSTEM && (
+                            msg.senderId == viewModel.currentUserId ||
+                                isHost ||
+                                (isModerator && !room.isHost(msg.senderId) && !room.isModerator(msg.senderId))
+                            )
+                    }
 
                     Box(
                         modifier = Modifier
@@ -542,12 +569,19 @@ fun RoomScreen(
                                             currentUserId = viewModel.currentUserId,
                                             canControl = canControl,
                                             isHost = isHost,
+                                            isMuted = isMuted,
+                                            canDeleteMessage = canDeleteMessage,
+                                            onRequestDeleteMessage = { messagePendingDelete = it },
                                             onSendMessage = { viewModel.sendChatMessage(it) },
                                             onReaction = { viewModel.sendReaction(it) },
                                             onAddVideoClick = { showAddVideoSheet = true },
                                             onPlayQueueItem = { viewModel.playFromQueue(it) },
                                             onRemoveQueueItem = { viewModel.removeFromQueue(it) },
                                             onInviteFriendsClick = { showInviteFriendsSheet = true },
+                                            onCopyCode = { copyRoomCode(room.roomCode) },
+                                            onCopyLink = { copyInviteLink(room.roomCode) },
+                                            onShareInvite = { shareInvite(room) },
+                                            onModerateMember = { moderatingMember = it },
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .weight(1f)
@@ -573,12 +607,19 @@ fun RoomScreen(
                                         currentUserId = viewModel.currentUserId,
                                         canControl = canControl,
                                         isHost = isHost,
+                                        isMuted = isMuted,
+                                        canDeleteMessage = canDeleteMessage,
+                                        onRequestDeleteMessage = { messagePendingDelete = it },
                                         onSendMessage = { viewModel.sendChatMessage(it) },
                                         onReaction = { viewModel.sendReaction(it) },
                                         onAddVideoClick = { showAddVideoSheet = true },
                                         onPlayQueueItem = { viewModel.playFromQueue(it) },
                                         onRemoveQueueItem = { viewModel.removeFromQueue(it) },
                                         onInviteFriendsClick = { showInviteFriendsSheet = true },
+                                        onCopyCode = { copyRoomCode(room.roomCode) },
+                                        onCopyLink = { copyInviteLink(room.roomCode) },
+                                        onShareInvite = { shareInvite(room) },
+                                        onModerateMember = { moderatingMember = it },
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxHeight()
@@ -680,34 +721,36 @@ fun RoomScreen(
                                             }
                                         }
 
-                                        Surface(
-                                            color = if (showFullscreenEmojiPicker) CoralPrimary else Color(0x990D1017),
-                                            shape = CircleShape,
-                                            border = BorderStroke(
-                                                0.75.dp,
-                                                if (showFullscreenEmojiPicker) CoralPrimary else Color.White.copy(alpha = 0.18f)
-                                            ),
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .clip(CircleShape)
-                                                .clickable {
-                                                    showFullscreenEmojiPicker = !showFullscreenEmojiPicker
+                                        if (!isMuted) {
+                                            Surface(
+                                                color = if (showFullscreenEmojiPicker) CoralPrimary else Color(0x990D1017),
+                                                shape = CircleShape,
+                                                border = BorderStroke(
+                                                    0.75.dp,
+                                                    if (showFullscreenEmojiPicker) CoralPrimary else Color.White.copy(alpha = 0.18f)
+                                                ),
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable {
+                                                        showFullscreenEmojiPicker = !showFullscreenEmojiPicker
+                                                    }
+                                                    .testTag("fullscreen_emoji_button")
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Mood,
+                                                        contentDescription = "Emoji gönder",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(21.dp)
+                                                    )
                                                 }
-                                                .testTag("fullscreen_emoji_button")
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Mood,
-                                                    contentDescription = "Emoji gönder",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(21.dp)
-                                                )
                                             }
                                         }
                                     }
 
                                     AnimatedVisibility(
-                                        visible = showFullscreenEmojiPicker,
+                                        visible = showFullscreenEmojiPicker && !isMuted,
                                         enter = fadeIn() + scaleIn(initialScale = 0.9f),
                                         exit = fadeOut() + scaleOut(targetScale = 0.9f),
                                         modifier = Modifier.padding(top = 8.dp)
@@ -817,8 +860,11 @@ fun RoomScreen(
                                 FullscreenOverlayChat(
                                     messagesState = messagesState,
                                     isImeVisible = isImeVisible,
+                                    isMuted = isMuted,
                                     autoFocusInput = autoFocusFullscreenChat,
                                     onAutoFocusConsumed = { autoFocusFullscreenChat = false },
+                                    canDeleteMessage = canDeleteMessage,
+                                    onRequestDeleteMessage = { messagePendingDelete = it },
                                     onSendMessage = { viewModel.sendChatMessage(it) },
                                     onReaction = { viewModel.sendReaction(it) },
                                     onClose = { closeFullscreenOverlays() },
@@ -851,9 +897,10 @@ fun RoomScreen(
                             isBusy = isBusy,
                             onDismiss = { showSettingsSheet = false },
                             onCopyCode = { copyRoomCode(room.roomCode) },
+                            onCopyLink = { copyInviteLink(room.roomCode) },
                             onShareInvite = { shareInvite(room) },
-                            onSaveSettings = { title, desc, mode ->
-                                viewModel.updateSettings(title, desc, mode)
+                            onSaveSettings = { title, desc ->
+                                viewModel.updateSettings(title, desc)
                                 showSettingsSheet = false
                             },
                             onLeaveRoom = {
@@ -875,6 +922,60 @@ fun RoomScreen(
                             onDismiss = { showInviteFriendsSheet = false },
                             onInviteFriend = { friendship ->
                                 viewModel.inviteFriendToRoom(friendship)
+                            }
+                        )
+                    }
+
+                    val targetMember = moderatingMember
+                    if (targetMember != null && room.canModerateTarget(viewModel.currentUserId, targetMember.userId)) {
+                        MemberModerationSheet(
+                            room = room,
+                            member = targetMember,
+                            isActorHost = isHost,
+                            isBusy = isBusy,
+                            onDismiss = { moderatingMember = null },
+                            onToggleModerator = {
+                                moderatingMember = null
+                                viewModel.toggleModerator(targetMember)
+                            },
+                            onToggleMute = {
+                                moderatingMember = null
+                                viewModel.toggleMuteMember(targetMember)
+                            },
+                            onKick = {
+                                moderatingMember = null
+                                viewModel.kickMember(targetMember)
+                            }
+                        )
+                    }
+
+                    val pendingMessage = messagePendingDelete
+                    if (pendingMessage != null) {
+                        AlertDialog(
+                            onDismissRequest = { messagePendingDelete = null },
+                            containerColor = ObsidianCard,
+                            titleContentColor = MaterialTheme.colorScheme.onSurface,
+                            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            title = { Text("Mesajı Sil") },
+                            text = {
+                                Text(
+                                    text = "${pendingMessage.senderName} kullanıcısının mesajını odadan silmek istiyor musun?"
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        viewModel.deleteMessage(pendingMessage)
+                                        messagePendingDelete = null
+                                    }
+                                ) {
+                                    Text("Sil", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { messagePendingDelete = null }) {
+                                    Text("Vazgeç")
+                                }
                             }
                         )
                     }
@@ -1187,12 +1288,19 @@ private fun RoomSocialPanel(
     currentUserId: String,
     canControl: Boolean,
     isHost: Boolean,
+    isMuted: Boolean,
+    canDeleteMessage: (ChatMessage) -> Boolean,
+    onRequestDeleteMessage: (ChatMessage) -> Unit,
     onSendMessage: (String) -> Unit,
     onReaction: (String) -> Unit,
     onAddVideoClick: () -> Unit,
     onPlayQueueItem: (QueueItem) -> Unit,
     onRemoveQueueItem: (QueueItem) -> Unit,
     onInviteFriendsClick: () -> Unit,
+    onCopyCode: () -> Unit,
+    onCopyLink: () -> Unit,
+    onShareInvite: () -> Unit,
+    onModerateMember: (RoomMember) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val queueCount = (queueState as? UiState.Success)?.data?.size ?: 0
@@ -1274,6 +1382,9 @@ private fun RoomSocialPanel(
             RoomTab.CHAT -> ChatPanel(
                 messagesState = messagesState,
                 currentUserId = currentUserId,
+                isMuted = isMuted,
+                canDeleteMessage = canDeleteMessage,
+                onRequestDeleteMessage = onRequestDeleteMessage,
                 onSendMessage = onSendMessage,
                 onReaction = onReaction,
                 modifier = Modifier.weight(1f)
@@ -1293,18 +1404,26 @@ private fun RoomSocialPanel(
                 membersState = membersState,
                 currentUserId = currentUserId,
                 onInviteFriendsClick = onInviteFriendsClick,
+                onCopyCode = onCopyCode,
+                onCopyLink = onCopyLink,
+                onShareInvite = onShareInvite,
+                onModerateMember = onModerateMember,
                 modifier = Modifier.weight(1f)
             )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FullscreenOverlayChat(
     messagesState: UiState<List<ChatMessage>>,
     isImeVisible: Boolean,
+    isMuted: Boolean,
     autoFocusInput: Boolean,
     onAutoFocusConsumed: () -> Unit,
+    canDeleteMessage: (ChatMessage) -> Boolean,
+    onRequestDeleteMessage: (ChatMessage) -> Unit,
     onSendMessage: (String) -> Unit,
     onReaction: (String) -> Unit,
     onClose: () -> Unit,
@@ -1327,8 +1446,8 @@ private fun FullscreenOverlayChat(
         }
     }
 
-    LaunchedEffect(autoFocusInput) {
-        if (autoFocusInput) {
+    LaunchedEffect(autoFocusInput, isMuted) {
+        if (autoFocusInput && !isMuted) {
             delay(160L)
             runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
@@ -1351,10 +1470,23 @@ private fun FullscreenOverlayChat(
             ) {
                 items(chatMessages, key = { it.id }) { msg ->
                     val nameTint = senderAccentColor(msg.senderId)
+                    val deletable = canDeleteMessage(msg)
                     Surface(
                         color = Color(0x8F0D1017),
                         shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.widthIn(max = 330.dp)
+                        modifier = Modifier
+                            .widthIn(max = 330.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .then(
+                                if (deletable) {
+                                    Modifier.combinedClickable(
+                                        onClick = {},
+                                        onLongClick = { onRequestDeleteMessage(msg) }
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
                         Text(
                             text = buildAnnotatedString {
@@ -1379,149 +1511,190 @@ private fun FullscreenOverlayChat(
             }
         }
 
-        AnimatedVisibility(
-            visible = showEmojiBar,
-            enter = fadeIn() + scaleIn(initialScale = 0.92f),
-            exit = fadeOut() + scaleOut(targetScale = 0.92f)
-        ) {
-            Surface(
-                color = Color(0xBA0D1017),
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f))
+        if (!isMuted) {
+            AnimatedVisibility(
+                visible = showEmojiBar,
+                enter = fadeIn() + scaleIn(initialScale = 0.92f),
+                exit = fadeOut() + scaleOut(targetScale = 0.92f)
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                Surface(
+                    color = Color(0xBA0D1017),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f))
                 ) {
-                    FullscreenReactions.forEach { emoji ->
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable {
-                                    onReaction(emoji)
-                                    showEmojiBar = false
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(text = emoji, fontSize = 20.sp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        FullscreenReactions.forEach { emoji ->
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onReaction(emoji)
+                                        showEmojiBar = false
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = emoji, fontSize = 20.sp)
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Floating pill composer: [🙂] [Mesaj...] [↑] [×]
-        Surface(
-            color = Color(0xF0151822),
-            shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(
-                width = 1.dp,
-                color = if (isImeVisible) CoralPrimary.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.16f)
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 4.dp, end = 4.dp)
+            // Floating pill composer: [🙂] [Mesaj...] [↑] [×]
+            Surface(
+                color = Color(0xF0151822),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isImeVisible) CoralPrimary.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.16f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
             ) {
-                IconButton(
-                    onClick = { showEmojiBar = !showEmojiBar },
-                    modifier = Modifier.testTag("fullscreen_overlay_emoji_toggle")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 4.dp, end = 4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Mood,
-                        contentDescription = "Emoji seç",
-                        tint = if (showEmojiBar) CoralPrimary else Color.White.copy(alpha = 0.78f),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                Box(
-                    contentAlignment = Alignment.CenterStart,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(vertical = 10.dp)
-                ) {
-                    if (draft.isEmpty()) {
-                        Text(
-                            text = "Mesaj yaz...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.55f)
+                    IconButton(
+                        onClick = { showEmojiBar = !showEmojiBar },
+                        modifier = Modifier.testTag("fullscreen_overlay_emoji_toggle")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mood,
+                            contentDescription = "Emoji seç",
+                            tint = if (showEmojiBar) CoralPrimary else Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = { if (it.length <= 1000) draft = it },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(
-                            onSend = {
-                                if (draft.isNotBlank()) {
-                                    onSendMessage(draft)
-                                    draft = ""
-                                }
-                            }
-                        ),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
-                        cursorBrush = SolidColor(CoralPrimary),
+
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                            .onPreviewKeyEvent { keyEvent ->
-                                if (keyEvent.type == KeyEventType.KeyDown &&
-                                    (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
-                                ) {
+                            .weight(1f)
+                            .padding(vertical = 10.dp)
+                    ) {
+                        if (draft.isEmpty()) {
+                            Text(
+                                text = "Mesaj yaz...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.55f)
+                            )
+                        }
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = { if (it.length <= 1000) draft = it },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(
+                                onSend = {
                                     if (draft.isNotBlank()) {
                                         onSendMessage(draft)
                                         draft = ""
                                     }
-                                    true
-                                } else {
-                                    false
                                 }
-                            }
-                            .testTag("fullscreen_chat_message_input")
-                    )
-                }
+                            ),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+                            cursorBrush = SolidColor(CoralPrimary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                                .onPreviewKeyEvent { keyEvent ->
+                                    if (keyEvent.type == KeyEventType.KeyDown &&
+                                        (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+                                    ) {
+                                        if (draft.isNotBlank()) {
+                                            onSendMessage(draft)
+                                            draft = ""
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .testTag("fullscreen_chat_message_input")
+                        )
+                    }
 
-                Surface(
-                    color = if (draft.isNotBlank()) CoralPrimary else Color.White.copy(alpha = 0.12f),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = draft.isNotBlank()) {
-                            onSendMessage(draft)
-                            draft = ""
+                    Surface(
+                        color = if (draft.isNotBlank()) CoralPrimary else Color.White.copy(alpha = 0.12f),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = draft.isNotBlank()) {
+                                onSendMessage(draft)
+                                draft = ""
+                            }
+                            .testTag("fullscreen_chat_send_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowUpward,
+                                contentDescription = stringResource(R.string.cd_send_message),
+                                tint = if (draft.isNotBlank()) Color(0xFF111318) else Color.White.copy(alpha = 0.55f),
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
-                        .testTag("fullscreen_chat_send_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    }
+
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.testTag("close_fullscreen_chat_button")
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.ArrowUpward,
-                            contentDescription = stringResource(R.string.cd_send_message),
-                            tint = if (draft.isNotBlank()) Color(0xFF111318) else Color.White.copy(alpha = 0.55f),
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Sohbeti kapat",
+                            tint = Color.White.copy(alpha = 0.85f),
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.testTag("close_fullscreen_chat_button")
+            }
+        } else {
+            Surface(
+                color = Color(0xE8151822),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, CoralPrimary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 14.dp, end = 4.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Sohbeti kapat",
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(20.dp)
+                        imageVector = Icons.Rounded.MicOff,
+                        contentDescription = null,
+                        tint = CoralPrimary,
+                        modifier = Modifier.size(18.dp)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Sohbette susturuldun.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.testTag("close_fullscreen_chat_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Sohbeti kapat",
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1532,6 +1705,9 @@ private fun FullscreenOverlayChat(
 private fun ChatPanel(
     messagesState: UiState<List<ChatMessage>>,
     currentUserId: String,
+    isMuted: Boolean,
+    canDeleteMessage: (ChatMessage) -> Boolean,
+    onRequestDeleteMessage: (ChatMessage) -> Unit,
     onSendMessage: (String) -> Unit,
     onReaction: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -1615,7 +1791,9 @@ private fun ChatPanel(
                                 ChatMessageRow(
                                     message = msg,
                                     isMine = msg.senderId == currentUserId,
-                                    showSenderHeader = showSenderHeader
+                                    showSenderHeader = showSenderHeader,
+                                    canDelete = canDeleteMessage(msg),
+                                    onLongClickDelete = { onRequestDeleteMessage(msg) }
                                 )
                             }
                         }
@@ -1624,159 +1802,191 @@ private fun ChatPanel(
             }
         }
 
-        AnimatedVisibility(
-            visible = showEmojiTray,
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 }
-        ) {
+        if (isMuted) {
             Surface(
                 color = ObsidianCard,
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(1.dp, BorderSubtle),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, CoralPrimary.copy(alpha = 0.4f)),
                 modifier = Modifier
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
                     .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
-                    QuickReactions.forEach { emoji ->
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable {
-                                    onReaction(emoji)
-                                    showEmojiTray = false
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(text = emoji, fontSize = 22.sp)
+                    Icon(
+                        imageVector = Icons.Rounded.MicOff,
+                        contentDescription = null,
+                        tint = CoralPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Bu odada moderatör tarafından susturuldun.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            AnimatedVisibility(
+                visible = showEmojiTray,
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 }
+            ) {
+                Surface(
+                    color = ObsidianCard,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        QuickReactions.forEach { emoji ->
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onReaction(emoji)
+                                        showEmojiTray = false
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = emoji, fontSize = 22.sp)
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Sleek pill composer matching reference: [🙂]  [Mesaj yaz...]  [↑]
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(ObsidianBg)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                color = if (showEmojiTray) CoralPrimary else ObsidianCard,
-                shape = CircleShape,
+            // Sleek pill composer matching reference: [🙂]  [Mesaj yaz...]  [↑]
+            Row(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable { showEmojiTray = !showEmojiTray }
-                    .testTag("chat_emoji_picker_button")
+                    .fillMaxWidth()
+                    .background(ObsidianBg)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Mood,
-                        contentDescription = "Emoji seç",
-                        tint = if (showEmojiTray) Color(0xFF111318) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-
-            Surface(
-                color = ObsidianCard,
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-            ) {
-                Box(
-                    contentAlignment = Alignment.CenterStart,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                Surface(
+                    color = if (showEmojiTray) CoralPrimary else ObsidianCard,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable { showEmojiTray = !showEmojiTray }
+                        .testTag("chat_emoji_picker_button")
                 ) {
-                    if (draft.isEmpty()) {
-                        Text(
-                            text = "Mesaj yaz...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mood,
+                            contentDescription = "Emoji seç",
+                            tint = if (showEmojiTray) Color(0xFF111318) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = { if (it.length <= 1000) draft = it },
-                        maxLines = 3,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(
-                            onSend = {
-                                if (draft.isNotBlank()) {
-                                    onSendMessage(draft)
-                                    draft = ""
-                                }
-                            }
-                        ),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        cursorBrush = SolidColor(CoralPrimary),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onPreviewKeyEvent { keyEvent ->
-                                if (keyEvent.type == KeyEventType.KeyDown &&
-                                    !keyEvent.isShiftPressed &&
-                                    (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
-                                ) {
+                }
+
+                Surface(
+                    color = ObsidianCard,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                    ) {
+                        if (draft.isEmpty()) {
+                            Text(
+                                text = "Mesaj yaz...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = { if (it.length <= 1000) draft = it },
+                            maxLines = 3,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(
+                                onSend = {
                                     if (draft.isNotBlank()) {
                                         onSendMessage(draft)
                                         draft = ""
                                     }
-                                    true
-                                } else {
-                                    false
                                 }
-                            }
-                            .testTag("chat_message_input")
-                    )
-                }
-            }
-
-            Surface(
-                color = if (draft.isNotBlank()) CoralPrimary else ObsidianCard,
-                shape = CircleShape,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = draft.isNotBlank()) {
-                        onSendMessage(draft)
-                        draft = ""
+                            ),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(CoralPrimary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onPreviewKeyEvent { keyEvent ->
+                                    if (keyEvent.type == KeyEventType.KeyDown &&
+                                        !keyEvent.isShiftPressed &&
+                                        (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+                                    ) {
+                                        if (draft.isNotBlank()) {
+                                            onSendMessage(draft)
+                                            draft = ""
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .testTag("chat_message_input")
+                        )
                     }
-                    .testTag("chat_send_button")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowUpward,
-                        contentDescription = stringResource(R.string.cd_send_message),
-                        tint = if (draft.isNotBlank()) Color(0xFF111318) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(21.dp)
-                    )
+                }
+
+                Surface(
+                    color = if (draft.isNotBlank()) CoralPrimary else ObsidianCard,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = draft.isNotBlank()) {
+                            onSendMessage(draft)
+                            draft = ""
+                        }
+                        .testTag("chat_send_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = stringResource(R.string.cd_send_message),
+                            tint = if (draft.isNotBlank()) Color(0xFF111318) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatMessageRow(
     message: ChatMessage,
     isMine: Boolean,
-    showSenderHeader: Boolean
+    showSenderHeader: Boolean,
+    canDelete: Boolean,
+    onLongClickDelete: () -> Unit
 ) {
     if (message.kindEnum == MessageKind.SYSTEM) {
         Box(
@@ -1800,6 +2010,20 @@ private fun ChatMessageRow(
         return
     }
 
+    val bubbleModifier = Modifier
+        .widthIn(max = 270.dp)
+        .clip(RoundedCornerShape(20.dp))
+        .then(
+            if (canDelete) {
+                Modifier.combinedClickable(
+                    onClick = {},
+                    onLongClick = onLongClickDelete
+                )
+            } else {
+                Modifier
+            }
+        )
+
     if (isMine) {
         Row(
             modifier = Modifier
@@ -1810,7 +2034,7 @@ private fun ChatMessageRow(
             Surface(
                 color = Color(0xFFFF6B5B),
                 shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.widthIn(max = 270.dp)
+                modifier = bubbleModifier
             ) {
                 Text(
                     text = message.text,
@@ -1841,7 +2065,7 @@ private fun ChatMessageRow(
             Surface(
                 color = Color(0xFF23262E),
                 shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.widthIn(max = 270.dp)
+                modifier = bubbleModifier
             ) {
                 Text(
                     text = message.text,
@@ -1985,6 +2209,10 @@ private fun MembersPanel(
     membersState: UiState<List<RoomMember>>,
     currentUserId: String,
     onInviteFriendsClick: () -> Unit,
+    onCopyCode: () -> Unit,
+    onCopyLink: () -> Unit,
+    onShareInvite: () -> Unit,
+    onModerateMember: (RoomMember) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -2003,45 +2231,147 @@ private fun MembersPanel(
                 val members = membersState.data
                 LazyColumn(
                     contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     item {
-                        Surface(
-                            color = ObsidianCard,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable(onClick = onInviteFriendsClick)
-                                .testTag("room_invite_friends_button")
-                        ) {
-                            Row(
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                color = ObsidianCard,
+                                shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(onClick = onInviteFriendsClick)
+                                    .testTag("room_invite_friends_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        color = CoralPrimaryContainer,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PersonAdd,
+                                                contentDescription = null,
+                                                tint = CoralPrimary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(
+                                        text = stringResource(R.string.action_invite_friend),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = CoralPrimary
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Surface(
-                                    color = CoralPrimaryContainer,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.size(38.dp)
+                                    color = ObsidianCard,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, BorderSubtle),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable(onClick = onCopyLink)
+                                        .testTag("members_copy_link_button")
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                    ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.PersonAdd,
+                                            imageVector = Icons.Rounded.Link,
                                             contentDescription = null,
-                                            tint = CoralPrimary,
-                                            modifier = Modifier.size(20.dp)
+                                            tint = TealSync,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = "Link",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = TealSync,
+                                            maxLines = 1
                                         )
                                     }
                                 }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text(
-                                    text = stringResource(R.string.action_invite_friend),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = CoralPrimary
-                                )
+
+                                Surface(
+                                    color = ObsidianCard,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, BorderSubtle),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable(onClick = onCopyCode)
+                                        .testTag("members_copy_code_button")
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = room.roomCode,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    color = TealSyncContainer,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable(onClick = onShareInvite)
+                                        .testTag("members_share_invite_button")
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Share,
+                                            contentDescription = null,
+                                            tint = TealSync,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = "Paylaş",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = TealSync,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2066,12 +2396,21 @@ private fun MembersPanel(
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 members.forEachIndexed { idx, member ->
-                                    val isHostMember = member.roleEnum == MemberRole.HOST || member.userId == room.hostId
+                                    val role = room.roleOf(member.userId)
+                                    val isMutedMember = room.isUserMuted(member.userId)
+                                    val canModerateThis = room.canModerateTarget(currentUserId, member.userId)
                                     val isMe = member.userId == currentUserId
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            .then(
+                                                if (canModerateThis) {
+                                                    Modifier.clickable { onModerateMember(member) }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .padding(start = 14.dp, end = if (canModerateThis) 4.dp else 14.dp, top = 10.dp, bottom = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Box {
@@ -2092,39 +2431,96 @@ private fun MembersPanel(
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(12.dp))
-                                        Text(
-                                            text = buildAnnotatedString {
-                                                withStyle(
-                                                    SpanStyle(
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        fontWeight = FontWeight.Medium
-                                                    )
-                                                ) {
-                                                    append(member.displayName)
-                                                }
-                                                if (isMe) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = buildAnnotatedString {
                                                     withStyle(
                                                         SpanStyle(
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            fontWeight = FontWeight.Medium
                                                         )
                                                     ) {
-                                                        append(" (Sen)")
+                                                        append(member.displayName)
                                                     }
+                                                    if (isMe) {
+                                                        withStyle(
+                                                            SpanStyle(
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        ) {
+                                                            append(" (Sen)")
+                                                        }
+                                                    }
+                                                },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (isMutedMember) {
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.MicOff,
+                                                        contentDescription = null,
+                                                        tint = CoralPrimary,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = "Susturuldu",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = CoralPrimary
+                                                    )
                                                 }
-                                            },
-                                            style = MaterialTheme.typography.titleSmall,
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        val roleContainer = when (role) {
+                                            MemberRole.HOST -> CoralPrimaryContainer
+                                            MemberRole.MODERATOR -> VioletRoom.copy(alpha = 0.2f)
+                                            MemberRole.MEMBER -> TealSyncContainer
+                                        }
+                                        val roleTint = when (role) {
+                                            MemberRole.HOST -> CoralPrimary
+                                            MemberRole.MODERATOR -> VioletRoom
+                                            MemberRole.MEMBER -> TealSync
+                                        }
                                         Surface(
-                                            color = if (isHostMember) CoralPrimaryContainer else TealSyncContainer,
+                                            color = roleContainer,
                                             shape = RoundedCornerShape(999.dp)
                                         ) {
-                                            Text(
-                                                text = if (isHostMember) "Kurucu" else "İzleyici",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = if (isHostMember) CoralPrimary else TealSync,
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                            )
+                                            ) {
+                                                if (role == MemberRole.MODERATOR) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Shield,
+                                                        contentDescription = null,
+                                                        tint = roleTint,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                }
+                                                Text(
+                                                    text = role.labelTr,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = roleTint
+                                                )
+                                            }
+                                        }
+                                        if (canModerateThis) {
+                                            IconButton(
+                                                onClick = { onModerateMember(member) },
+                                                modifier = Modifier.testTag("member_moderate_${member.userId}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MoreVert,
+                                                    contentDescription = "Üyeyi yönet",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
                                         }
                                     }
                                     if (idx < members.lastIndex) {

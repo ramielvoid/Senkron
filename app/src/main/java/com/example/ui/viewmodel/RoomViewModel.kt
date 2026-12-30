@@ -3,7 +3,6 @@ package com.example.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ChatMessage
-import com.example.data.ControlMode
 import com.example.data.Friendship
 import com.example.data.FriendshipStatus
 import com.example.data.MediaUrlParser
@@ -17,7 +16,6 @@ import com.example.data.UiState
 import com.example.data.friendlyFirestoreMessage
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -26,10 +24,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -41,7 +35,6 @@ sealed interface RoomEvent {
     data class NewChatMessage(val message: ChatMessage, val eventId: Long) : RoomEvent
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class RoomViewModel(
     private val repository: SenkronRepository,
     val roomId: String,
@@ -65,9 +58,22 @@ class RoomViewModel(
     private var hasLoadedMessagesOnce = false
     private var lastReactionIdSeen: String? = null
     private var lastChatIdSeen: String? = null
+    private var wasMemberInRoom = false
+    private var kickedTriggered = false
 
     val roomState: StateFlow<UiState<Room?>> = repository.observeRoom(currentUserId, roomId)
-        .map<Room?, UiState<Room?>> { UiState.Success(it) }
+        .map<Room?, UiState<Room?>> { room ->
+            if (room != null) {
+                if (currentUserId in room.memberUids) {
+                    wasMemberInRoom = true
+                } else if (wasMemberInRoom && !kickedTriggered) {
+                    kickedTriggered = true
+                    _events.tryEmit(RoomEvent.ShowMessage("Odadan çıkarıldın.", isError = true))
+                    _events.tryEmit(RoomEvent.CloseRoom)
+                }
+            }
+            UiState.Success(room)
+        }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -81,51 +87,43 @@ class RoomViewModel(
             initialValue = UiState.Loading
         )
 
-    private val roomVisibilityFlow = roomState
-        .map { (it as? UiState.Success)?.data?.visibilityEnum }
-        .filterNotNull()
-        .distinctUntilChanged()
+    val messagesState: StateFlow<UiState<List<ChatMessage>>> = repository.observeMessages(currentUserId, roomId)
+        .map<List<ChatMessage>, UiState<List<ChatMessage>>> { list ->
+            val latestReaction = list.lastOrNull { it.kindEnum == MessageKind.REACTION }
+            val latestChat = list.lastOrNull { it.kindEnum == MessageKind.CHAT }
 
-    val messagesState: StateFlow<UiState<List<ChatMessage>>> = roomVisibilityFlow
-        .flatMapLatest { visibility ->
-            repository.observeMessages(currentUserId, roomId, visibility)
-                .map<List<ChatMessage>, UiState<List<ChatMessage>>> { list ->
-                    val latestReaction = list.lastOrNull { it.kindEnum == MessageKind.REACTION }
-                    val latestChat = list.lastOrNull { it.kindEnum == MessageKind.CHAT }
-
-                    if (!hasLoadedMessagesOnce) {
-                        hasLoadedMessagesOnce = true
-                        lastReactionIdSeen = latestReaction?.id
-                        lastChatIdSeen = latestChat?.id
-                    } else {
-                        if (latestReaction != null && latestReaction.id != lastReactionIdSeen) {
-                            lastReactionIdSeen = latestReaction.id
-                            _events.tryEmit(
-                                RoomEvent.FloatingReaction(
-                                    emoji = latestReaction.text,
-                                    id = System.nanoTime()
-                                )
-                            )
-                        }
-                        if (latestChat != null && latestChat.id != lastChatIdSeen) {
-                            lastChatIdSeen = latestChat.id
-                            _events.tryEmit(
-                                RoomEvent.NewChatMessage(
-                                    message = latestChat,
-                                    eventId = System.nanoTime()
-                                )
-                            )
-                        }
-                    }
-                    UiState.Success(list)
+            if (!hasLoadedMessagesOnce) {
+                hasLoadedMessagesOnce = true
+                lastReactionIdSeen = latestReaction?.id
+                lastChatIdSeen = latestChat?.id
+            } else {
+                if (latestReaction != null && latestReaction.id != lastReactionIdSeen) {
+                    lastReactionIdSeen = latestReaction.id
+                    _events.tryEmit(
+                        RoomEvent.FloatingReaction(
+                            emoji = latestReaction.text,
+                            id = System.nanoTime()
+                        )
+                    )
                 }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    emit(UiState.Error(friendlyFirestoreMessage(firestoreError ?: error)))
+                if (latestChat != null && latestChat.id != lastChatIdSeen) {
+                    lastChatIdSeen = latestChat.id
+                    _events.tryEmit(
+                        RoomEvent.NewChatMessage(
+                            message = latestChat,
+                            eventId = System.nanoTime()
+                        )
+                    )
                 }
+            }
+            UiState.Success(list)
+        }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(UiState.Error(friendlyFirestoreMessage(firestoreError ?: error)))
         }
         .stateIn(
             scope = viewModelScope,
@@ -133,17 +131,14 @@ class RoomViewModel(
             initialValue = UiState.Loading
         )
 
-    val queueState: StateFlow<UiState<List<QueueItem>>> = roomVisibilityFlow
-        .flatMapLatest { visibility ->
-            repository.observeQueue(currentUserId, roomId, visibility)
-                .map<List<QueueItem>, UiState<List<QueueItem>>> { UiState.Success(it) }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    emit(UiState.Error(friendlyFirestoreMessage(firestoreError ?: error)))
-                }
+    val queueState: StateFlow<UiState<List<QueueItem>>> = repository.observeQueue(currentUserId, roomId)
+        .map<List<QueueItem>, UiState<List<QueueItem>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(UiState.Error(friendlyFirestoreMessage(firestoreError ?: error)))
         }
         .stateIn(
             scope = viewModelScope,
@@ -151,17 +146,14 @@ class RoomViewModel(
             initialValue = UiState.Loading
         )
 
-    val membersState: StateFlow<UiState<List<RoomMember>>> = roomVisibilityFlow
-        .flatMapLatest { visibility ->
-            repository.observeMembers(currentUserId, roomId, visibility)
-                .map<List<RoomMember>, UiState<List<RoomMember>>> { UiState.Success(it) }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    emit(UiState.Error(friendlyFirestoreMessage(firestoreError ?: error)))
-                }
+    val membersState: StateFlow<UiState<List<RoomMember>>> = repository.observeMembers(currentUserId, roomId)
+        .map<List<RoomMember>, UiState<List<RoomMember>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(UiState.Error(friendlyFirestoreMessage(firestoreError ?: error)))
         }
         .stateIn(
             scope = viewModelScope,
@@ -190,7 +182,7 @@ class RoomViewModel(
     fun togglePlayPause(positionMs: Long = _localPositionMs.value) {
         val room = currentRoom() ?: return
         if (!room.canControl(currentUserId)) {
-            _events.tryEmit(RoomEvent.ShowMessage("Oynatma kontrolü sadece kurucuya açık.", isError = true))
+            _events.tryEmit(RoomEvent.ShowMessage("Oynatma kontrolü kurucu ve moderatörlere açık.", isError = true))
             return
         }
         if (room.mediaUrl.isBlank()) {
@@ -217,7 +209,7 @@ class RoomViewModel(
     fun seekTo(positionMs: Long) {
         val room = currentRoom() ?: return
         if (!room.canControl(currentUserId)) {
-            _events.tryEmit(RoomEvent.ShowMessage("Oynatma kontrolü sadece kurucuya açık.", isError = true))
+            _events.tryEmit(RoomEvent.ShowMessage("Oynatma kontrolü kurucu ve moderatörlere açık.", isError = true))
             return
         }
         val clamped = if (_localDurationMs.value > 0L) {
@@ -245,7 +237,7 @@ class RoomViewModel(
     fun changePlaybackRate(rate: Double) {
         val room = currentRoom() ?: return
         if (!room.canControl(currentUserId)) {
-            _events.tryEmit(RoomEvent.ShowMessage("Oynatma kontrolü sadece kurucuya açık.", isError = true))
+            _events.tryEmit(RoomEvent.ShowMessage("Oynatma kontrolü kurucu ve moderatörlere açık.", isError = true))
             return
         }
         viewModelScope.launch {
@@ -267,7 +259,7 @@ class RoomViewModel(
     fun setMediaAndPlay(rawUrl: String, customTitle: String) {
         val room = currentRoom() ?: return
         if (!room.canControl(currentUserId)) {
-            _events.tryEmit(RoomEvent.ShowMessage("Video değiştirme yetkisi sadece kurucuda.", isError = true))
+            _events.tryEmit(RoomEvent.ShowMessage("Video değiştirme yetkisi kurucu ve moderatörlerde.", isError = true))
             return
         }
         val parsed = MediaUrlParser.parse(rawUrl, customTitle).getOrElse { err ->
@@ -280,7 +272,7 @@ class RoomViewModel(
     fun playFromQueue(item: QueueItem) {
         val room = currentRoom() ?: return
         if (!room.canControl(currentUserId)) {
-            _events.tryEmit(RoomEvent.ShowMessage("Video değiştirme yetkisi sadece kurucuda.", isError = true))
+            _events.tryEmit(RoomEvent.ShowMessage("Video değiştirme yetkisi kurucu ve moderatörlerde.", isError = true))
             return
         }
         val parsed = ParsedMedia(
@@ -340,6 +332,10 @@ class RoomViewModel(
 
     fun sendChatMessage(text: String) {
         val room = currentRoom() ?: return
+        if (room.isUserMuted(currentUserId)) {
+            _events.tryEmit(RoomEvent.ShowMessage("Bu odada susturulduğun için mesaj gönderemezsin.", isError = true))
+            return
+        }
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
         viewModelScope.launch {
@@ -359,6 +355,10 @@ class RoomViewModel(
 
     fun sendReaction(emoji: String) {
         val room = currentRoom() ?: return
+        if (room.isUserMuted(currentUserId)) {
+            _events.tryEmit(RoomEvent.ShowMessage("Susturulduğun için tepki gönderemezsin.", isError = true))
+            return
+        }
         _events.tryEmit(RoomEvent.FloatingReaction(emoji, System.nanoTime()))
         viewModelScope.launch {
             repository.sendMessage(
@@ -372,15 +372,101 @@ class RoomViewModel(
         }
     }
 
-    fun updateSettings(title: String, description: String, controlMode: ControlMode) {
+    fun updateSettings(title: String, description: String) {
         val room = currentRoom() ?: return
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.updateRoomSettings(room.id, title, description, controlMode)
+            val result = repository.updateRoomSettings(room.id, title, description)
             _isBusy.value = false
             result.onSuccess {
                 _events.tryEmit(RoomEvent.ShowMessage("Oda ayarları kaydedildi."))
             }.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun toggleModerator(member: RoomMember) {
+        val room = currentRoom() ?: return
+        if (!room.isHost(currentUserId) || member.userId == room.hostId) return
+        val currentlyMod = room.isModerator(member.userId)
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.setMemberModerator(
+                room = room,
+                targetUid = member.userId,
+                targetName = member.displayName,
+                makeModerator = !currentlyMod
+            )
+            _isBusy.value = false
+            result.onSuccess {
+                val msg = if (!currentlyMod) {
+                    "${member.displayName} moderatör yapıldı."
+                } else {
+                    "${member.displayName} moderatörlükten alındı."
+                }
+                _events.tryEmit(RoomEvent.ShowMessage(msg))
+            }.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun toggleMuteMember(member: RoomMember) {
+        val room = currentRoom() ?: return
+        if (!room.canModerateTarget(currentUserId, member.userId)) return
+        val currentlyMuted = room.isUserMuted(member.userId)
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.setMemberMuted(
+                room = room,
+                targetUid = member.userId,
+                targetName = member.displayName,
+                muted = !currentlyMuted
+            )
+            _isBusy.value = false
+            result.onSuccess {
+                val msg = if (!currentlyMuted) {
+                    "${member.displayName} susturuldu."
+                } else {
+                    "${member.displayName} susturması kaldırıldı."
+                }
+                _events.tryEmit(RoomEvent.ShowMessage(msg))
+            }.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun kickMember(member: RoomMember) {
+        val room = currentRoom() ?: return
+        if (!room.canModerateTarget(currentUserId, member.userId)) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.kickMember(
+                room = room,
+                targetUid = member.userId,
+                targetName = member.displayName
+            )
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit(RoomEvent.ShowMessage("${member.displayName} odadan çıkarıldı."))
+            }.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun deleteMessage(message: ChatMessage) {
+        val room = currentRoom() ?: return
+        val canDelete = message.senderId == currentUserId ||
+            room.isHost(currentUserId) ||
+            (room.isModerator(currentUserId) && !room.isHost(message.senderId) && !room.isModerator(message.senderId))
+        if (!canDelete || message.kindEnum == MessageKind.SYSTEM) return
+
+        viewModelScope.launch {
+            val result = repository.deleteChatMessage(room.id, message.id)
+            result.onFailure { err ->
                 _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
             }
         }

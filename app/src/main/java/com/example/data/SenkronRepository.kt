@@ -205,26 +205,6 @@ class SenkronRepository(
         )
     }
 
-    fun observePublicRooms(userId: String): Flow<List<Room>> = flow {
-        require(userId.isNotBlank()) { "userId must not be blank" }
-        emitAll(
-            db.collection("rooms")
-                .whereEqualTo("visibility", RoomVisibility.PUBLIC.name)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        Room::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedWith(
-                        compareByDescending<Room> { it.playing }
-                            .thenByDescending { it.memberCount }
-                            .thenByDescending { it.updatedAt?.toDate()?.time ?: 0L }
-                    )
-                }
-                .logFirestoreErrors(userId, OperationType.LIST, "rooms")
-        )
-    }
-
     fun observeRoom(userId: String, roomId: String): Flow<Room?> = flow {
         require(userId.isNotBlank() && roomId.isNotBlank()) { "userId/roomId must not be blank" }
         val path = "rooms/$roomId"
@@ -245,20 +225,13 @@ class SenkronRepository(
 
     fun observeMessages(
         userId: String,
-        roomId: String,
-        visibility: RoomVisibility
+        roomId: String
     ): Flow<List<ChatMessage>> = flow {
         require(userId.isNotBlank() && roomId.isNotBlank()) { "userId/roomId must not be blank" }
         val path = "rooms/$roomId/messages"
-        val baseQuery = if (visibility == RoomVisibility.PUBLIC) {
-            db.collection("rooms").document(roomId).collection("messages")
-                .whereEqualTo("visibility", RoomVisibility.PUBLIC.name)
-        } else {
-            db.collection("rooms").document(roomId).collection("messages")
-                .whereArrayContains("memberUids", userId)
-        }
         emitAll(
-            baseQuery.snapshots()
+            db.collection("rooms").document(roomId).collection("messages")
+                .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
                         ChatMessage::class.java,
@@ -271,20 +244,13 @@ class SenkronRepository(
 
     fun observeQueue(
         userId: String,
-        roomId: String,
-        visibility: RoomVisibility
+        roomId: String
     ): Flow<List<QueueItem>> = flow {
         require(userId.isNotBlank() && roomId.isNotBlank()) { "userId/roomId must not be blank" }
         val path = "rooms/$roomId/queue"
-        val baseQuery = if (visibility == RoomVisibility.PUBLIC) {
-            db.collection("rooms").document(roomId).collection("queue")
-                .whereEqualTo("visibility", RoomVisibility.PUBLIC.name)
-        } else {
-            db.collection("rooms").document(roomId).collection("queue")
-                .whereArrayContains("memberUids", userId)
-        }
         emitAll(
-            baseQuery.snapshots()
+            db.collection("rooms").document(roomId).collection("queue")
+                .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
                         QueueItem::class.java,
@@ -297,27 +263,25 @@ class SenkronRepository(
 
     fun observeMembers(
         userId: String,
-        roomId: String,
-        visibility: RoomVisibility
+        roomId: String
     ): Flow<List<RoomMember>> = flow {
         require(userId.isNotBlank() && roomId.isNotBlank()) { "userId/roomId must not be blank" }
         val path = "rooms/$roomId/members"
-        val baseQuery = if (visibility == RoomVisibility.PUBLIC) {
-            db.collection("rooms").document(roomId).collection("members")
-                .whereEqualTo("visibility", RoomVisibility.PUBLIC.name)
-        } else {
-            db.collection("rooms").document(roomId).collection("members")
-                .whereArrayContains("memberUids", userId)
-        }
         emitAll(
-            baseQuery.snapshots()
+            db.collection("rooms").document(roomId).collection("members")
+                .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
                         RoomMember::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedWith(
-                        compareBy<RoomMember> { if (it.roleEnum == MemberRole.HOST) 0 else 1 }
-                            .thenBy { it.displayName.lowercase() }
+                        compareBy<RoomMember> {
+                            when (it.roleEnum) {
+                                MemberRole.HOST -> 0
+                                MemberRole.MODERATOR -> 1
+                                MemberRole.MEMBER -> 2
+                            }
+                        }.thenBy { it.displayName.lowercase() }
                     )
                 }
                 .logFirestoreErrors(userId, OperationType.LIST, path)
@@ -329,8 +293,6 @@ class SenkronRepository(
     suspend fun createRoom(
         title: String,
         description: String?,
-        visibility: RoomVisibility,
-        controlMode: ControlMode,
         hostName: String,
         hostPhotoUrl: String?,
         initialMedia: ParsedMedia?
@@ -360,8 +322,7 @@ class SenkronRepository(
                 "title" to cleanTitle,
                 "description" to cleanDesc,
                 "roomCode" to roomCode,
-                "visibility" to visibility.name,
-                "controlMode" to controlMode.name,
+                "visibility" to RoomVisibility.PRIVATE.name,
                 "sourceType" to (initialMedia?.sourceType?.name ?: VideoSourceType.YOUTUBE.name),
                 "mediaUrl" to (initialMedia?.canonicalUrl ?: ""),
                 "mediaTitle" to (initialMedia?.title ?: ""),
@@ -375,6 +336,8 @@ class SenkronRepository(
                 "updatedByName" to cleanHostName,
                 "memberUids" to listOf(uid),
                 "memberCount" to 1L,
+                "moderatorIds" to emptyList<String>(),
+                "mutedUserIds" to emptyList<String>(),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
@@ -383,7 +346,7 @@ class SenkronRepository(
                 "roomId" to roomId,
                 "hostId" to uid,
                 "title" to cleanTitle,
-                "visibility" to visibility.name,
+                "visibility" to RoomVisibility.PRIVATE.name,
                 "createdAt" to FieldValue.serverTimestamp()
             )
 
@@ -393,7 +356,7 @@ class SenkronRepository(
                 "displayName" to cleanHostName,
                 "photoUrl" to cleanHostPhoto,
                 "role" to MemberRole.HOST.name,
-                "visibility" to visibility.name,
+                "visibility" to RoomVisibility.PRIVATE.name,
                 "memberUids" to listOf(uid),
                 "joinedAt" to FieldValue.serverTimestamp(),
                 "lastSeenAt" to FieldValue.serverTimestamp()
@@ -412,7 +375,7 @@ class SenkronRepository(
                 "text" to welcomeText.take(1000),
                 "kind" to MessageKind.SYSTEM.name,
                 "videoTimeMs" to 0L,
-                "visibility" to visibility.name,
+                "visibility" to RoomVisibility.PRIVATE.name,
                 "memberUids" to listOf(uid),
                 "createdAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
@@ -448,14 +411,12 @@ class SenkronRepository(
     }
 
     suspend fun joinRoomByCode(
-        rawCode: String,
+        rawCodeOrLink: String,
         displayName: String,
         photoUrl: String?
     ): Result<String> {
-        val code = rawCode.trim().uppercase().filter { it.isLetterOrDigit() }
-        if (code.length != 6) {
-            return Result.failure(IllegalArgumentException("Oda kodu 6 karakter olmalıdır."))
-        }
+        val code = MediaUrlParser.extractRoomCode(rawCodeOrLink)
+            ?: return Result.failure(IllegalArgumentException("Geçerli bir 6 haneli oda kodu veya davet linki girin."))
         var path = "room_codes/$code"
         return try {
             requireUserId()
@@ -476,22 +437,6 @@ class SenkronRepository(
         }
     }
 
-    suspend fun joinPublicRoom(
-        roomId: String,
-        displayName: String,
-        photoUrl: String?
-    ): Result<String> {
-        return try {
-            requireUserId()
-            joinRoomInternal(roomId, displayName, photoUrl)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, "rooms/$roomId")
-            Result.failure(e)
-        }
-    }
-
     private suspend fun joinRoomInternal(
         roomId: String,
         displayName: String,
@@ -502,8 +447,9 @@ class SenkronRepository(
         val cleanName = displayName.trim().ifBlank { "İzleyici" }.take(60)
         val cleanPhoto = photoUrl?.trim()?.takeIf { it.isNotBlank() }?.take(1000)
 
-        var visibility = RoomVisibility.PUBLIC.name
+        var visibility = RoomVisibility.PRIVATE.name
         var updatedMembers: List<String> = listOf(uid)
+        var moderatorIds: List<String> = emptyList()
         var wasAlreadyMember = false
         var hostId = uid
 
@@ -513,7 +459,10 @@ class SenkronRepository(
                 throw IllegalStateException("Bu oda artık mevcut değil.")
             }
             hostId = snap.getString("hostId") ?: uid
-            visibility = snap.getString("visibility") ?: RoomVisibility.PUBLIC.name
+            visibility = snap.getString("visibility") ?: RoomVisibility.PRIVATE.name
+            moderatorIds = (snap.get("moderatorIds") as? List<*>)
+                ?.filterIsInstance<String>()
+                ?: emptyList()
             val currentMembers = (snap.get("memberUids") as? List<*>)
                 ?.filterIsInstance<String>()
                 ?: emptyList()
@@ -539,7 +488,11 @@ class SenkronRepository(
 
         val memberRef = roomRef.collection("members").document(uid)
         val memberSnap = runCatching { memberRef.get().await() }.getOrNull()
-        val role = if (uid == hostId) MemberRole.HOST.name else MemberRole.MEMBER.name
+        val role = when {
+            uid == hostId -> MemberRole.HOST.name
+            uid in moderatorIds -> MemberRole.MODERATOR.name
+            else -> MemberRole.MEMBER.name
+        }
         if (memberSnap == null || !memberSnap.exists()) {
             val memberPayload = mapOf(
                 "roomId" to roomId,
@@ -611,16 +564,26 @@ class SenkronRepository(
                 val currentMembers = (snap.get("memberUids") as? List<*>)
                     ?.filterIsInstance<String>()
                     ?: emptyList()
+                val currentMods = (snap.get("moderatorIds") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    ?: emptyList()
+                val currentMutes = (snap.get("mutedUserIds") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    ?: emptyList()
                 if (uid in currentMembers) {
                     val remaining = currentMembers.filterNot { it == uid }
-                    tx.update(
-                        roomRef,
-                        mapOf(
-                            "memberUids" to remaining,
-                            "memberCount" to remaining.size.toLong(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
+                    val updateMap = mutableMapOf<String, Any>(
+                        "memberUids" to remaining,
+                        "memberCount" to remaining.size.toLong(),
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
+                    if (uid in currentMods) {
+                        updateMap["moderatorIds"] = currentMods.filterNot { it == uid }
+                    }
+                    if (uid in currentMutes) {
+                        updateMap["mutedUserIds"] = currentMutes.filterNot { it == uid }
+                    }
+                    tx.update(roomRef, updateMap)
                 }
             }.await()
             runCatching { roomRef.collection("members").document(uid).delete().await() }
@@ -655,8 +618,7 @@ class SenkronRepository(
     suspend fun updateRoomSettings(
         roomId: String,
         title: String,
-        description: String?,
-        controlMode: ControlMode
+        description: String?
     ): Result<Unit> {
         val path = "rooms/$roomId"
         return try {
@@ -668,7 +630,6 @@ class SenkronRepository(
                 mapOf(
                     "title" to cleanTitle,
                     "description" to cleanDesc,
-                    "controlMode" to controlMode.name,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -677,6 +638,195 @@ class SenkronRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- MODERATION MUTATIONS ---
+
+    suspend fun setMemberModerator(
+        room: Room,
+        targetUid: String,
+        targetName: String,
+        makeModerator: Boolean
+    ): Result<Unit> {
+        val path = "rooms/${room.id}"
+        return try {
+            val uid = requireUserId()
+            require(room.isHost(uid)) { "Sadece oda kurucusu moderatör atayabilir." }
+            require(targetUid != room.hostId) { "Kurucunun rolü değiştirilemez." }
+
+            val roomRef = db.collection("rooms").document(room.id)
+            db.runTransaction { tx ->
+                val snap = tx.get(roomRef)
+                if (!snap.exists()) throw IllegalStateException("Oda bulunamadı.")
+                val members = (snap.get("memberUids") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                require(targetUid in members) { "Kullanıcı odada değil." }
+                val currentMods = (snap.get("moderatorIds") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                val nextMods = if (makeModerator) {
+                    (currentMods + targetUid).distinct()
+                } else {
+                    currentMods.filterNot { it == targetUid }
+                }
+                tx.update(
+                    roomRef,
+                    mapOf(
+                        "moderatorIds" to nextMods,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+
+            runCatching {
+                roomRef.collection("members").document(targetUid).update(
+                    mapOf(
+                        "role" to if (makeModerator) MemberRole.MODERATOR.name else MemberRole.MEMBER.name
+                    )
+                ).await()
+            }
+
+            runCatching {
+                val actionText = if (makeModerator) {
+                    "$targetName moderatör olarak atandı."
+                } else {
+                    "$targetName moderatörlükten alındı."
+                }
+                sendMessage(
+                    room = room,
+                    senderName = targetName,
+                    senderPhotoUrl = null,
+                    text = actionText,
+                    kind = MessageKind.SYSTEM
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setMemberMuted(
+        room: Room,
+        targetUid: String,
+        targetName: String,
+        muted: Boolean
+    ): Result<Unit> {
+        val path = "rooms/${room.id}"
+        return try {
+            val uid = requireUserId()
+            require(room.canModerateTarget(uid, targetUid)) { "Bu üye üzerinde yetkiniz yok." }
+
+            val roomRef = db.collection("rooms").document(room.id)
+            db.runTransaction { tx ->
+                val snap = tx.get(roomRef)
+                if (!snap.exists()) throw IllegalStateException("Oda bulunamadı.")
+                val members = (snap.get("memberUids") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                require(targetUid in members) { "Kullanıcı odada değil." }
+                val currentMutes = (snap.get("mutedUserIds") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                val nextMutes = if (muted) {
+                    (currentMutes + targetUid).distinct()
+                } else {
+                    currentMutes.filterNot { it == targetUid }
+                }
+                tx.update(
+                    roomRef,
+                    mapOf(
+                        "mutedUserIds" to nextMutes,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+
+            runCatching {
+                val actionText = if (muted) {
+                    "$targetName sohbette susturuldu."
+                } else {
+                    "$targetName kullanıcısının susturması kaldırıldı."
+                }
+                sendMessage(
+                    room = room,
+                    senderName = targetName,
+                    senderPhotoUrl = null,
+                    text = actionText,
+                    kind = MessageKind.SYSTEM
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun kickMember(
+        room: Room,
+        targetUid: String,
+        targetName: String
+    ): Result<Unit> {
+        val path = "rooms/${room.id}"
+        return try {
+            val uid = requireUserId()
+            require(room.canModerateTarget(uid, targetUid)) { "Bu üyeyi odadan çıkarma yetkiniz yok." }
+
+            val roomRef = db.collection("rooms").document(room.id)
+            db.runTransaction { tx ->
+                val snap = tx.get(roomRef)
+                if (!snap.exists()) throw IllegalStateException("Oda bulunamadı.")
+                val currentMembers = (snap.get("memberUids") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                val currentMods = (snap.get("moderatorIds") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                val currentMutes = (snap.get("mutedUserIds") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+
+                val nextMembers = currentMembers.filterNot { it == targetUid }
+                val updateMap = mutableMapOf<String, Any>(
+                    "memberUids" to nextMembers,
+                    "memberCount" to nextMembers.size.toLong(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (targetUid in currentMods) {
+                    updateMap["moderatorIds"] = currentMods.filterNot { it == targetUid }
+                }
+                if (targetUid in currentMutes) {
+                    updateMap["mutedUserIds"] = currentMutes.filterNot { it == targetUid }
+                }
+                tx.update(roomRef, updateMap)
+            }.await()
+
+            runCatching { roomRef.collection("members").document(targetUid).delete().await() }
+            runCatching {
+                sendMessage(
+                    room = room,
+                    senderName = targetName,
+                    senderPhotoUrl = null,
+                    text = "$targetName odadan çıkarıldı.",
+                    kind = MessageKind.SYSTEM
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteChatMessage(roomId: String, messageId: String): Result<Unit> {
+        val path = "rooms/$roomId/messages/$messageId"
+        return try {
+            requireUserId()
+            db.collection("rooms").document(roomId)
+                .collection("messages").document(messageId)
+                .delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }

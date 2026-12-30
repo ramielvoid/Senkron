@@ -17,7 +17,7 @@
     },
     "Room": {
       "title": "Room",
-      "description": "Synchronized watch party room supporting YouTube and direct video streams.",
+      "description": "Private synchronized watch party room with role-based moderation.",
       "type": "object",
       "properties": {
         "hostId": { "type": "string", "description": "UID of the room creator/host." },
@@ -26,8 +26,7 @@
         "title": { "type": "string", "description": "Room title." },
         "description": { "type": "string", "description": "Optional short room description." },
         "roomCode": { "type": "string", "description": "6-character uppercase invite code." },
-        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE"], "description": "Whether the room appears in public discovery." },
-        "controlMode": { "type": "string", "enum": ["EVERYONE", "HOST_ONLY"], "description": "Who can control playback and switch media." },
+        "visibility": { "type": "string", "enum": ["PRIVATE"], "description": "All rooms are private and invite-only via code, link, or friend invite." },
         "sourceType": { "type": "string", "enum": ["YOUTUBE", "DIRECT"], "description": "Current video source type." },
         "mediaUrl": { "type": "string", "description": "Current direct video or YouTube URL." },
         "mediaTitle": { "type": "string", "description": "Title of the currently loaded video." },
@@ -41,11 +40,13 @@
         "updatedByName": { "type": "string", "description": "Display name of the user who last triggered a playback update." },
         "memberUids": { "type": "array", "description": "Bounded list (max 50) of member UIDs in the room." },
         "memberCount": { "type": "integer", "description": "Current number of members in the room." },
+        "moderatorIds": { "type": "array", "description": "Bounded list of member UIDs promoted to Moderator by the host." },
+        "mutedUserIds": { "type": "array", "description": "Bounded list of member UIDs muted in chat by host or moderators." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on mutation." }
       },
       "required": [
-        "hostId", "hostName", "title", "roomCode", "visibility", "controlMode",
+        "hostId", "hostName", "title", "roomCode", "visibility",
         "sourceType", "mediaUrl", "mediaTitle", "playing", "positionMs",
         "playbackRate", "syncNonce", "updatedByUid", "updatedByName",
         "memberUids", "memberCount", "createdAt", "updatedAt"
@@ -53,13 +54,13 @@
     },
     "RoomCodeLookup": {
       "title": "RoomCodeLookup",
-      "description": "Direct point-lookup document mapping an invite code to its roomId without exposing private room lists.",
+      "description": "Direct point-lookup document mapping an invite code or link code to its roomId without exposing private room lists.",
       "type": "object",
       "properties": {
         "roomId": { "type": "string", "description": "Target room document ID." },
         "hostId": { "type": "string", "description": "UID of the room host." },
         "title": { "type": "string", "description": "Room title preview." },
-        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE"], "description": "Visibility of the room." },
+        "visibility": { "type": "string", "enum": ["PRIVATE"], "description": "Private visibility of the room." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." }
       },
       "required": ["roomId", "hostId", "title", "visibility", "createdAt"]
@@ -76,7 +77,7 @@
         "text": { "type": "string", "description": "Message text content." },
         "kind": { "type": "string", "enum": ["CHAT", "SYSTEM", "REACTION"], "description": "Message category." },
         "videoTimeMs": { "type": "integer", "description": "Optional playback timestamp when sent." },
-        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE"], "description": "Denormalized visibility from parent room." },
+        "visibility": { "type": "string", "enum": ["PRIVATE"], "description": "Denormalized visibility from parent room." },
         "memberUids": { "type": "array", "description": "Denormalized bounded list of room member UIDs." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." }
       },
@@ -94,7 +95,7 @@
         "url": { "type": "string", "description": "Direct video or YouTube URL." },
         "sourceType": { "type": "string", "enum": ["YOUTUBE", "DIRECT"], "description": "Source type." },
         "youtubeId": { "type": "string", "description": "Optional 11-character YouTube video ID." },
-        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE"], "description": "Denormalized room visibility." },
+        "visibility": { "type": "string", "enum": ["PRIVATE"], "description": "Denormalized room visibility." },
         "memberUids": { "type": "array", "description": "Denormalized bounded list of member UIDs." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." }
       },
@@ -109,8 +110,8 @@
         "userId": { "type": "string", "description": "Member Firebase Auth UID." },
         "displayName": { "type": "string", "description": "Member display name." },
         "photoUrl": { "type": "string", "description": "Optional avatar URL." },
-        "role": { "type": "string", "enum": ["HOST", "MEMBER"], "description": "Member role inside the room." },
-        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE"], "description": "Denormalized room visibility." },
+        "role": { "type": "string", "enum": ["HOST", "MODERATOR", "MEMBER"], "description": "Member role inside the room." },
+        "visibility": { "type": "string", "enum": ["PRIVATE"], "description": "Denormalized room visibility." },
         "memberUids": { "type": "array", "description": "Denormalized bounded list of member UIDs." },
         "joinedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on join." },
         "lastSeenAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on presence heartbeat." }
@@ -172,7 +173,7 @@
     },
     "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/Room" },
-      "description": "Synchronized watch party rooms with playback state and membership."
+      "description": "Private synchronized watch party rooms with playback state, membership, and moderation."
     },
     "/room_codes/{roomCode}": {
       "schema": { "$ref": "#/entities/RoomCodeLookup" },

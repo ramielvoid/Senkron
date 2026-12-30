@@ -121,4 +121,49 @@ object MediaUrlParser {
             String.format(Locale.ROOT, "%02d:%02d", minutes, seconds)
         }
     }
+
+    private val ROOM_CODE_EXACT_REGEX = Regex("^[A-Za-z0-9]{6}$")
+    private val INVITE_LINK_REGEX = Regex(
+        """(?:senkron://oda/|https?://(?:www\.)?senkron\.watch/oda/)([A-Za-z0-9]{6})""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TRAILING_CODE_REGEX = Regex("""(?:^|[/=?&:\s])([A-Za-z0-9]{6})(?:$|[/#?\s])""")
+
+    fun buildInviteLink(roomCode: String): String {
+        val clean = roomCode.trim().uppercase(Locale.ROOT).filter { it.isLetterOrDigit() }.take(6)
+        return "https://senkron.watch/oda/$clean"
+    }
+
+    fun extractRoomCode(rawInput: String?): String? {
+        val trimmed = rawInput?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+
+        INVITE_LINK_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { code ->
+            return code.uppercase(Locale.ROOT)
+        }
+
+        val alphaNumOnly = trimmed.filter { it.isLetterOrDigit() }
+        if (ROOM_CODE_EXACT_REGEX.matches(trimmed)) {
+            return trimmed.uppercase(Locale.ROOT)
+        }
+
+        val parsedUri = runCatching { Uri.parse(trimmed) }.getOrNull()
+        val queryCode = parsedUri?.getQueryParameter("code")
+            ?: parsedUri?.getQueryParameter("oda")
+        if (queryCode != null && ROOM_CODE_EXACT_REGEX.matches(queryCode.trim())) {
+            return queryCode.trim().uppercase(Locale.ROOT)
+        }
+
+        val lastSegment = parsedUri?.lastPathSegment?.trim()
+        if (lastSegment != null && ROOM_CODE_EXACT_REGEX.matches(lastSegment)) {
+            return lastSegment.uppercase(Locale.ROOT)
+        }
+
+        if (alphaNumOnly.length == 6) {
+            return alphaNumOnly.uppercase(Locale.ROOT)
+        }
+
+        return TRAILING_CODE_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.uppercase(Locale.ROOT)
+    }
 }
+

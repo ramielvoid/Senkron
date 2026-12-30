@@ -18,8 +18,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Mail
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Share
@@ -27,8 +30,6 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -52,17 +53,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.ControlMode
 import com.example.data.Friendship
 import com.example.data.MediaUrlParser
+import com.example.data.MemberRole
 import com.example.data.Room
+import com.example.data.RoomMember
 import com.example.ui.components.SourceTypeBadge
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CoralPrimary
+import com.example.ui.theme.CoralPrimaryContainer
 import com.example.ui.theme.ObsidianCard
 import com.example.ui.theme.ObsidianElevated
 import com.example.ui.theme.TealSync
+import com.example.ui.theme.TealSyncContainer
+import com.example.ui.theme.VioletRoom
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -205,7 +210,7 @@ fun AddVideoSheet(
             if (!canPlayImmediately) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Not: Bu odada hemen oynatma yetkisi sadece kurucuya ait. Bağlantıyı sıraya ekleyebilirsin.",
+                    text = "Not: Bu odada hemen oynatma yetkisi kurucu ve moderatörlere ait. Bağlantıyı sıraya ekleyebilirsin.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -222,15 +227,16 @@ fun RoomSettingsSheet(
     isBusy: Boolean,
     onDismiss: () -> Unit,
     onCopyCode: () -> Unit,
+    onCopyLink: () -> Unit,
     onShareInvite: () -> Unit,
-    onSaveSettings: (title: String, description: String, controlMode: ControlMode) -> Unit,
+    onSaveSettings: (title: String, description: String) -> Unit,
     onLeaveRoom: () -> Unit,
     onDeleteRoom: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var title by remember(room.title) { mutableStateOf(room.title) }
     var description by remember(room.description) { mutableStateOf(room.description.orEmpty()) }
-    var controlMode by remember(room.controlMode) { mutableStateOf(room.controlModeEnum) }
+    val inviteLink = remember(room.roomCode) { MediaUrlParser.buildInviteLink(room.roomCode) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -253,7 +259,7 @@ fun RoomSettingsSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Invite card
+            // Invite card with both 6-char code and shareable link
             Surface(
                 color = ObsidianElevated,
                 shape = RoundedCornerShape(16.dp),
@@ -262,7 +268,7 @@ fun RoomSettingsSheet(
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = "Oda Davet Kodu",
+                        text = "Özel Oda Daveti",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -272,7 +278,15 @@ fun RoomSettingsSheet(
                         style = MaterialTheme.typography.displaySmall,
                         color = TealSync
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = inviteLink,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = onCopyCode,
@@ -280,23 +294,50 @@ fun RoomSettingsSheet(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
+                                .testTag("settings_copy_code_button")
                         ) {
                             Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.action_copy_code))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = stringResource(R.string.action_copy_code),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Button(
-                            onClick = onShareInvite,
+                        OutlinedButton(
+                            onClick = onCopyLink,
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = TealSync),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
+                                .testTag("settings_copy_link_button")
                         ) {
-                            Icon(Icons.Rounded.Share, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSecondary)
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.action_share_invite), color = MaterialTheme.colorScheme.onSecondary)
+                            Icon(Icons.Rounded.Link, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = stringResource(R.string.action_copy_link),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = onShareInvite,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = TealSync),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_share_invite_button")
+                    ) {
+                        Icon(Icons.Rounded.Share, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSecondary)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.action_share_invite),
+                            color = MaterialTheme.colorScheme.onSecondary,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -320,38 +361,9 @@ fun RoomSettingsSheet(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "Oynatma kontrolü",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ControlMode.entries.forEach { option ->
-                        val selected = controlMode == option
-                        FilterChip(
-                            selected = selected,
-                            onClick = { controlMode = option },
-                            label = { Text(option.labelTr) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (option == ControlMode.EVERYONE) Icons.Rounded.Group else Icons.Rounded.Shield,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = CoralPrimary.copy(alpha = 0.2f),
-                                selectedLabelColor = CoralPrimary,
-                                selectedLeadingIconColor = CoralPrimary
-                            )
-                        )
-                    }
-                }
                 Spacer(modifier = Modifier.height(14.dp))
                 Button(
-                    onClick = { onSaveSettings(title, description, controlMode) },
+                    onClick = { onSaveSettings(title, description) },
                     enabled = !isBusy && title.trim().length >= 2,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
@@ -404,6 +416,204 @@ fun RoomSettingsSheet(
                         color = MaterialTheme.colorScheme.error,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MemberModerationSheet(
+    room: Room,
+    member: RoomMember,
+    isActorHost: Boolean,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onToggleModerator: () -> Unit,
+    onToggleMute: () -> Unit,
+    onKick: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val role = room.roleOf(member.userId)
+    val isMod = role == MemberRole.MODERATOR
+    val isMuted = room.isUserMuted(member.userId)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ObsidianCard,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                UserAvatar(
+                    displayName = member.displayName,
+                    photoUrl = member.photoUrl,
+                    size = 46.dp
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = member.displayName,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            color = if (isMod) VioletRoom.copy(alpha = 0.2f) else TealSyncContainer,
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = role.labelTr,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (isMod) VioletRoom else TealSync,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                        if (isMuted) {
+                            Surface(
+                                color = CoralPrimaryContainer,
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = "Susturuldu",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = CoralPrimary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = BorderSubtle)
+
+            if (isActorHost) {
+                Surface(
+                    color = ObsidianElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = !isBusy) { onToggleModerator() }
+                        .testTag("moderation_toggle_mod_${member.userId}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = VioletRoom,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isMod) "Moderatörlüğü Kaldır" else "Moderatör Yap",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (isMod) {
+                                    "Oynatma ve moderasyon yetkilerini geri alır."
+                                } else {
+                                    "Videoyu kontrol edebilir, üyeleri susturup çıkarabilir."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                color = ObsidianElevated,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, BorderSubtle),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(enabled = !isBusy) { onToggleMute() }
+                    .testTag("moderation_toggle_mute_${member.userId}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                        contentDescription = null,
+                        tint = TealSync,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isMuted) "Susturmayı Kaldır" else "Sohbette Sustur",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (isMuted) {
+                                "Üyenin tekrar sohbet ve emoji göndermesine izin verir."
+                            } else {
+                                "Üye videoyu izleyebilir ancak sohbete yazamaz."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                color = CoralPrimaryContainer.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(enabled = !isBusy) { onKick() }
+                    .testTag("moderation_kick_${member.userId}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PersonRemove,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Odadan Çıkar",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = "Üyeyi odadan anında çıkarır.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

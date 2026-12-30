@@ -14,15 +14,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -41,13 +38,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.text.KeyboardOptions
 import com.example.R
-import com.example.data.ControlMode
 import com.example.data.MediaUrlParser
-import com.example.data.RoomVisibility
 import com.example.ui.components.SourceTypeBadge
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CoralPrimary
@@ -64,16 +57,12 @@ fun CreateRoomSheet(
     onCreate: (
         title: String,
         description: String,
-        visibility: RoomVisibility,
-        controlMode: ControlMode,
         initialVideoUrl: String
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
-    var visibility by remember { mutableStateOf(RoomVisibility.PUBLIC) }
-    var controlMode by remember { mutableStateOf(ControlMode.EVERYONE) }
     var videoUrl by remember { mutableStateOf("") }
 
     val detectedMedia = remember(videoUrl) {
@@ -94,13 +83,13 @@ fun CreateRoomSheet(
                 .padding(bottom = 28.dp)
         ) {
             Text(
-                text = "Yeni İzleme Odası",
+                text = "Yeni Özel Oda",
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Arkadaşlarını 6 haneli kodla davet edip birlikte izlemeye başla.",
+                text = "Tüm odalar özeldir. Arkadaşlarını davet linki veya 6 haneli kodla çağırabilirsin.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -161,72 +150,45 @@ fun CreateRoomSheet(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = "Oda görünürlüğü",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RoomVisibility.entries.forEach { option ->
-                    val selected = visibility == option
-                    FilterChip(
-                        selected = selected,
-                        onClick = { visibility = option },
-                        label = { Text(option.labelTr) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (option == RoomVisibility.PUBLIC) {
-                                    Icons.Rounded.Public
-                                } else {
-                                    Icons.Rounded.Lock
-                                },
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = TealSync.copy(alpha = 0.2f),
-                            selectedLabelColor = TealSync,
-                            selectedLeadingIconColor = TealSync
-                        ),
-                        modifier = Modifier.testTag("visibility_${option.name.lowercase()}")
+            Surface(
+                color = ObsidianElevated,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, BorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = TealSync,
+                        modifier = Modifier.size(20.dp)
                     )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-            Text(
-                text = "Oynatma kontrolü",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ControlMode.entries.forEach { option ->
-                    val selected = controlMode == option
-                    FilterChip(
-                        selected = selected,
-                        onClick = { controlMode = option },
-                        label = { Text(option.labelTr) },
-                        leadingIcon = {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                imageVector = if (option == ControlMode.EVERYONE) {
-                                    Icons.Rounded.Group
-                                } else {
-                                    Icons.Rounded.Shield
-                                },
+                                imageVector = Icons.Rounded.Lock,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                                tint = TealSync,
+                                modifier = Modifier.size(13.dp)
                             )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = CoralPrimary.copy(alpha = 0.2f),
-                            selectedLabelColor = CoralPrimary,
-                            selectedLeadingIconColor = CoralPrimary
-                        ),
-                        modifier = Modifier.testTag("control_${option.name.lowercase()}")
-                    )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Özel Oda & Moderasyon",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Videoyu kurucu ve atadığı moderatörler yönetir; üyeleri susturabilir veya çıkarabilir.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -247,9 +209,7 @@ fun CreateRoomSheet(
                     Text(stringResource(R.string.action_cancel))
                 }
                 Button(
-                    onClick = {
-                        onCreate(title, description, visibility, controlMode, videoUrl)
-                    },
+                    onClick = { onCreate(title, description, videoUrl) },
                     enabled = !isBusy && title.trim().length >= 2,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
@@ -273,10 +233,11 @@ fun CreateRoomSheet(
 fun JoinByCodeSheet(
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onJoin: (code: String) -> Unit
+    onJoin: (codeOrLink: String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var code by remember { mutableStateOf("") }
+    var input by remember { mutableStateOf("") }
+    val detectedCode = remember(input) { MediaUrlParser.extractRoomCode(input) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -291,13 +252,13 @@ fun JoinByCodeSheet(
                 .padding(bottom = 28.dp)
         ) {
             Text(
-                text = "Oda Kodu ile Katıl",
+                text = "Kod veya Link ile Katıl",
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Arkadaşının paylaştığı 6 karakterli oda kodunu gir.",
+                text = "Arkadaşının paylaştığı 6 haneli oda kodunu ya da davet linkini yapıştır.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -311,25 +272,48 @@ fun JoinByCodeSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 OutlinedTextField(
-                    value = code,
+                    value = input,
                     onValueChange = { raw ->
-                        val cleaned = raw.uppercase().filter { it.isLetterOrDigit() }.take(6)
-                        code = cleaned
+                        if (raw.length <= 240) input = raw
                     },
-                    label = { Text("Oda Kodu") },
-                    placeholder = { Text("SNK482") },
+                    label = { Text("Oda Kodu veya Davet Linki") },
+                    placeholder = { Text("SNK482 veya https://senkron.watch/oda/SNK482") },
                     singleLine = true,
-                    textStyle = MaterialTheme.typography.headlineMedium.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(6.dp)
                         .testTag("join_room_code_input")
                 )
+            }
+
+            if (detectedCode != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = TealSync,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Oda kodu algılandı: ",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = detectedCode,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = TealSync
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(20.dp))
@@ -350,8 +334,8 @@ fun JoinByCodeSheet(
                     Text(stringResource(R.string.action_cancel))
                 }
                 Button(
-                    onClick = { onJoin(code) },
-                    enabled = !isBusy && code.length == 6,
+                    onClick = { onJoin(detectedCode ?: input) },
+                    enabled = !isBusy && detectedCode != null,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = TealSync),
                     modifier = Modifier

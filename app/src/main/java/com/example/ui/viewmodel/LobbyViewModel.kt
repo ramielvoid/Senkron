@@ -2,12 +2,10 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.ControlMode
 import com.example.data.Friendship
 import com.example.data.MediaUrlParser
 import com.example.data.Room
 import com.example.data.RoomInvite
-import com.example.data.RoomVisibility
 import com.example.data.SenkronRepository
 import com.example.data.UiState
 import com.example.data.UserProfile
@@ -74,21 +72,6 @@ class LobbyViewModel(
             initialValue = UiState.Loading
         )
 
-    val publicRooms: StateFlow<UiState<List<Room>>> = repository.observePublicRooms(currentUserId)
-        .map<List<Room>, UiState<List<Room>>> { UiState.Success(it) }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            emit(UiState.Error(friendlyFirestoreMessage(firestoreError ?: error)))
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000L),
-            initialValue = UiState.Loading
-        )
-
     val friendships: StateFlow<UiState<List<Friendship>>> = repository.observeFriendships(currentUserId)
         .map<List<Friendship>, UiState<List<Friendship>>> { UiState.Success(it) }
         .catch { error ->
@@ -138,8 +121,6 @@ class LobbyViewModel(
     fun createRoom(
         title: String,
         description: String,
-        visibility: RoomVisibility,
-        controlMode: ControlMode,
         initialVideoUrl: String
     ) {
         if (_isBusy.value) return
@@ -170,8 +151,6 @@ class LobbyViewModel(
             val result = repository.createRoom(
                 title = trimmedTitle,
                 description = description.trim().takeIf { it.isNotBlank() },
-                visibility = visibility,
-                controlMode = controlMode,
                 hostName = currentDisplayName(),
                 hostPhotoUrl = currentPhotoUrl(),
                 initialMedia = parsedMedia
@@ -185,12 +164,12 @@ class LobbyViewModel(
         }
     }
 
-    fun joinRoomByCode(rawCode: String) {
+    fun joinRoomByCodeOrLink(rawInput: String) {
         if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
             val result = repository.joinRoomByCode(
-                rawCode = rawCode,
+                rawCodeOrLink = rawInput,
                 displayName = currentDisplayName(),
                 photoUrl = currentPhotoUrl()
             )
@@ -203,26 +182,8 @@ class LobbyViewModel(
         }
     }
 
-    fun openOrJoinRoom(room: Room) {
-        if (currentUserId in room.memberUids) {
-            _events.tryEmit(LobbyEvent.OpenRoom(room.id))
-            return
-        }
-        if (_isBusy.value) return
-        viewModelScope.launch {
-            _isBusy.value = true
-            val result = repository.joinPublicRoom(
-                roomId = room.id,
-                displayName = currentDisplayName(),
-                photoUrl = currentPhotoUrl()
-            )
-            _isBusy.value = false
-            result.onSuccess { roomId ->
-                _events.tryEmit(LobbyEvent.OpenRoom(roomId))
-            }.onFailure { err ->
-                _events.tryEmit(LobbyEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
-            }
-        }
+    fun openRoom(room: Room) {
+        _events.tryEmit(LobbyEvent.OpenRoom(room.id))
     }
 
     fun updateDisplayName(newName: String) {
@@ -293,7 +254,7 @@ class LobbyViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             val joinResult = repository.joinRoomByCode(
-                rawCode = invite.roomCode,
+                rawCodeOrLink = invite.roomCode,
                 displayName = currentDisplayName(),
                 photoUrl = currentPhotoUrl()
             )

@@ -7,22 +7,10 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
 enum class RoomVisibility(val labelTr: String) {
-    PUBLIC("Herkese Açık"),
     PRIVATE("Özel Oda");
 
     companion object {
-        fun fromRaw(raw: String?): RoomVisibility =
-            entries.firstOrNull { it.name == raw } ?: PUBLIC
-    }
-}
-
-enum class ControlMode(val labelTr: String) {
-    EVERYONE("Herkes Kontrol Etsin"),
-    HOST_ONLY("Sadece Kurucu");
-
-    companion object {
-        fun fromRaw(raw: String?): ControlMode =
-            entries.firstOrNull { it.name == raw } ?: EVERYONE
+        fun fromRaw(raw: String?): RoomVisibility = PRIVATE
     }
 }
 
@@ -49,6 +37,7 @@ enum class MessageKind {
 
 enum class MemberRole(val labelTr: String) {
     HOST("Kurucu"),
+    MODERATOR("Moderatör"),
     MEMBER("İzleyici");
 
     companion object {
@@ -86,8 +75,7 @@ data class Room(
     val title: String = "",
     val description: String? = null,
     val roomCode: String = "",
-    val visibility: String = RoomVisibility.PUBLIC.name,
-    val controlMode: String = ControlMode.EVERYONE.name,
+    val visibility: String = RoomVisibility.PRIVATE.name,
     val sourceType: String = VideoSourceType.YOUTUBE.name,
     val mediaUrl: String = "",
     val mediaTitle: String = "",
@@ -101,15 +89,40 @@ data class Room(
     val updatedByName: String = "",
     val memberUids: List<String> = emptyList(),
     val memberCount: Long = 1L,
+    val moderatorIds: List<String> = emptyList(),
+    val mutedUserIds: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val visibilityEnum: RoomVisibility get() = RoomVisibility.fromRaw(visibility)
-    val controlModeEnum: ControlMode get() = ControlMode.fromRaw(controlMode)
     val sourceTypeEnum: VideoSourceType get() = VideoSourceType.fromRaw(sourceType)
 
-    fun canControl(userId: String): Boolean {
-        return userId == hostId || (controlModeEnum == ControlMode.EVERYONE && userId in memberUids)
+    fun isHost(userId: String): Boolean = userId.isNotBlank() && userId == hostId
+
+    fun isModerator(userId: String): Boolean = userId.isNotBlank() && userId in moderatorIds
+
+    fun canControl(userId: String): Boolean = isHost(userId) || isModerator(userId)
+
+    fun canModerate(userId: String): Boolean = isHost(userId) || isModerator(userId)
+
+    fun isUserMuted(userId: String): Boolean =
+        userId.isNotBlank() && !isHost(userId) && userId in mutedUserIds
+
+    fun roleOf(userId: String): MemberRole = when {
+        isHost(userId) -> MemberRole.HOST
+        isModerator(userId) -> MemberRole.MODERATOR
+        else -> MemberRole.MEMBER
+    }
+
+    /**
+     * Host can moderate any non-host member.
+     * Moderators can only moderate regular MEMBERs (never the host or fellow moderators).
+     */
+    fun canModerateTarget(actorUid: String, targetUid: String): Boolean {
+        if (actorUid.isBlank() || targetUid.isBlank() || actorUid == targetUid) return false
+        if (isHost(targetUid)) return false
+        if (isHost(actorUid)) return true
+        return isModerator(actorUid) && !isModerator(targetUid)
     }
 
     /**
@@ -136,7 +149,7 @@ data class ChatMessage(
     val text: String = "",
     val kind: String = MessageKind.CHAT.name,
     val videoTimeMs: Long? = null,
-    val visibility: String = RoomVisibility.PUBLIC.name,
+    val visibility: String = RoomVisibility.PRIVATE.name,
     val memberUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
@@ -154,7 +167,7 @@ data class QueueItem(
     val url: String = "",
     val sourceType: String = VideoSourceType.YOUTUBE.name,
     val youtubeId: String? = null,
-    val visibility: String = RoomVisibility.PUBLIC.name,
+    val visibility: String = RoomVisibility.PRIVATE.name,
     val memberUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
@@ -170,7 +183,7 @@ data class RoomMember(
     val displayName: String = "",
     val photoUrl: String? = null,
     val role: String = MemberRole.MEMBER.name,
-    val visibility: String = RoomVisibility.PUBLIC.name,
+    val visibility: String = RoomVisibility.PRIVATE.name,
     val memberUids: List<String> = emptyList(),
     @ServerTimestamp val joinedAt: Timestamp? = null,
     @ServerTimestamp val lastSeenAt: Timestamp? = null

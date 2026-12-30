@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -22,11 +23,13 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.signOutUser
+import com.example.data.MediaUrlParser
 import com.example.data.SenkronRepository
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.LobbyScreen
 import com.example.ui.screens.RoomScreen
 import com.example.ui.theme.SenkronTheme
+import com.example.ui.viewmodel.LobbyEvent
 import com.example.ui.viewmodel.LobbyViewModel
 import com.example.ui.viewmodel.RoomViewModel
 import com.google.firebase.Firebase
@@ -35,19 +38,40 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
+    private val pendingInviteCodeState = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        consumeInviteIntent(intent)
         setContent {
             SenkronTheme {
-                SenkronAppContent()
+                SenkronAppContent(
+                    pendingInviteCode = pendingInviteCodeState.value,
+                    onConsumeInviteCode = { pendingInviteCodeState.value = null }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeInviteIntent(intent)
+    }
+
+    private fun consumeInviteIntent(intent: Intent?) {
+        val uriString = intent?.dataString ?: return
+        val extracted = MediaUrlParser.extractRoomCode(uriString) ?: return
+        pendingInviteCodeState.value = extracted
     }
 }
 
 @Composable
-private fun SenkronAppContent() {
+private fun SenkronAppContent(
+    pendingInviteCode: String?,
+    onConsumeInviteCode: () -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -85,6 +109,8 @@ private fun SenkronAppContent() {
                 displayName = user.displayName ?: user.email?.substringBefore("@") ?: "İzleyici",
                 email = user.email,
                 photoUrl = user.photoUrl?.toString(),
+                pendingInviteCode = pendingInviteCode,
+                onConsumeInviteCode = onConsumeInviteCode,
                 onSignOut = {
                     signOutUser(credentialManager = credentialManager, scope = scope) {
                         currentUser = null
@@ -101,6 +127,8 @@ private fun AuthenticatedSenkronApp(
     displayName: String,
     email: String?,
     photoUrl: String?,
+    pendingInviteCode: String?,
+    onConsumeInviteCode: () -> Unit,
     onSignOut: () -> Unit
 ) {
     var activeRoomId by rememberSaveable(uid) { mutableStateOf<String?>(null) }
@@ -120,6 +148,21 @@ private fun AuthenticatedSenkronApp(
             }
         }
     )
+
+    LaunchedEffect(pendingInviteCode) {
+        val code = pendingInviteCode ?: return@LaunchedEffect
+        activeRoomId = null
+        lobbyViewModel.joinRoomByCodeOrLink(code)
+        onConsumeInviteCode()
+    }
+
+    LaunchedEffect(lobbyViewModel) {
+        lobbyViewModel.events.collect { event ->
+            if (event is LobbyEvent.OpenRoom) {
+                activeRoomId = event.roomId
+            }
+        }
+    }
 
     val roomId = activeRoomId
     if (roomId == null) {
