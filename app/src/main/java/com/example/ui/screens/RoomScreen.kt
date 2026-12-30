@@ -25,6 +25,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -105,6 +106,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -265,13 +267,21 @@ fun RoomScreen(
 
     val view = LocalView.current
     val activity = remember(context) { context.findActivity() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    fun closeFullscreenOverlays() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        showFullscreenEmojiPicker = false
+        showFullscreenChat = false
+    }
 
     fun setFullscreen(target: Boolean) {
         if (isFullscreen == target) return
         isFullscreen = target
         if (!target) {
-            showFullscreenChat = false
-            showFullscreenEmojiPicker = false
+            closeFullscreenOverlays()
             autoFocusFullscreenChat = false
             transientFullscreenMessages = emptyList()
         }
@@ -281,8 +291,7 @@ fun RoomScreen(
     // Keep system bars hidden and promote landscape lock to sensorLandscape so tilting flips left/right
     LaunchedEffect(isFullscreen) {
         if (!isFullscreen) {
-            showFullscreenChat = false
-            showFullscreenEmojiPicker = false
+            closeFullscreenOverlays()
             autoFocusFullscreenChat = false
             transientFullscreenMessages = emptyList()
             applyFullscreenOrientation(activity, view, false)
@@ -310,7 +319,7 @@ fun RoomScreen(
     BackHandler {
         when {
             showFullscreenEmojiPicker -> showFullscreenEmojiPicker = false
-            showFullscreenChat -> showFullscreenChat = false
+            showFullscreenChat -> closeFullscreenOverlays()
             isFullscreen -> setFullscreen(false)
             else -> onBack()
         }
@@ -579,139 +588,64 @@ fun RoomScreen(
                         }
 
                         if (isFullscreen) {
-                            // Top-right temporary Test pill (kept until user confirms notification test)
+                            // Tapping anywhere on the video outside the overlay immediately dismisses chat, emoji tray & keyboard
+                            if (showFullscreenChat || showFullscreenEmojiPicker) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
+                                            closeFullscreenOverlays()
+                                        }
+                                        .testTag("fullscreen_chat_dismiss_scrim")
+                                )
+                            }
+
+                            // Top-right action cluster: Test pill + Sohbet & Emoji buttons + dropdown reaction tray
                             if (!showFullscreenChat) {
-                                Surface(
-                                    color = Color(0x9E0D1017),
-                                    shape = RoundedCornerShape(999.dp),
-                                    border = BorderStroke(1.dp, TealSync.copy(alpha = 0.6f)),
+                                Column(
+                                    horizontalAlignment = Alignment.End,
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout))
                                         .padding(top = 12.dp, end = 14.dp)
-                                        .height(48.dp)
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .clickable { triggerTestNotification() }
-                                        .testTag("fullscreen_test_notification_button")
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 12.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.NotificationsActive,
-                                            contentDescription = "Test bildirimi gönder",
-                                            tint = TealSync,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Text(
-                                            text = "Test",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                            color = TealSync
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Bottom-left stacked 5s live messages + Sohbet & Emoji pills when fullscreen chat is collapsed
-                            if (!showFullscreenChat) {
-                                Column(
-                                    horizontalAlignment = Alignment.Start,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout))
-                                        .padding(start = 14.dp, end = 14.dp, bottom = 78.dp)
-                                        .widthIn(max = 350.dp)
-                                ) {
-                                    AnimatedVisibility(
-                                        visible = transientFullscreenMessages.isNotEmpty(),
-                                        enter = fadeIn() + slideInVertically { it / 4 },
-                                        exit = fadeOut() + slideOutVertically { it / 4 },
-                                        modifier = Modifier.padding(bottom = 8.dp)
-                                    ) {
-                                        Column(
-                                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                                            modifier = Modifier.testTag("fullscreen_message_bubble")
-                                        ) {
-                                            transientFullscreenMessages.forEach { (msg, _) ->
-                                                val nameTint = senderAccentColor(msg.senderId)
-                                                Surface(
-                                                    color = Color(0x8F0D1017),
-                                                    shape = RoundedCornerShape(18.dp),
-                                                    modifier = Modifier
-                                                        .widthIn(max = 330.dp)
-                                                        .clip(RoundedCornerShape(18.dp))
-                                                        .clickable {
-                                                            transientFullscreenMessages = emptyList()
-                                                            showFullscreenEmojiPicker = false
-                                                            showFullscreenChat = true
-                                                            autoFocusFullscreenChat = true
-                                                        }
-                                                ) {
-                                                    Text(
-                                                        text = buildAnnotatedString {
-                                                            withStyle(
-                                                                SpanStyle(
-                                                                    color = nameTint,
-                                                                    fontWeight = FontWeight.Bold
-                                                                )
-                                                            ) {
-                                                                append(msg.senderName)
-                                                                append("  ")
-                                                            }
-                                                            withStyle(SpanStyle(color = Color.White)) {
-                                                                append(msg.text)
-                                                            }
-                                                        },
-                                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    AnimatedVisibility(
-                                        visible = showFullscreenEmojiPicker,
-                                        enter = fadeIn() + scaleIn(initialScale = 0.9f),
-                                        exit = fadeOut() + scaleOut(targetScale = 0.9f),
-                                        modifier = Modifier.padding(bottom = 8.dp)
-                                    ) {
-                                        Surface(
-                                            color = Color(0xBA0D1017),
-                                            shape = RoundedCornerShape(999.dp),
-                                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f))
-                                        ) {
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            ) {
-                                                FullscreenReactions.forEach { emoji ->
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .minimumInteractiveComponentSize()
-                                                            .size(48.dp)
-                                                            .clip(CircleShape)
-                                                            .clickable {
-                                                                viewModel.sendReaction(emoji)
-                                                                showFullscreenEmojiPicker = false
-                                                            }
-                                                            .testTag("fullscreen_reaction_$emoji"),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Text(text = emoji, fontSize = 22.sp)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        // Temporary Test pill (kept until user confirms notification test)
+                                        Surface(
+                                            color = Color(0x9E0D1017),
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(1.dp, TealSync.copy(alpha = 0.6f)),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable { triggerTestNotification() }
+                                                .testTag("fullscreen_test_notification_button")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 12.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.NotificationsActive,
+                                                    contentDescription = "Test bildirimi gönder",
+                                                    tint = TealSync,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text(
+                                                    text = "Test",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = TealSync
+                                                )
+                                            }
+                                        }
+
                                         Surface(
                                             color = Color(0x990D1017),
                                             shape = RoundedCornerShape(999.dp),
@@ -771,6 +705,97 @@ fun RoomScreen(
                                             }
                                         }
                                     }
+
+                                    AnimatedVisibility(
+                                        visible = showFullscreenEmojiPicker,
+                                        enter = fadeIn() + scaleIn(initialScale = 0.9f),
+                                        exit = fadeOut() + scaleOut(targetScale = 0.9f),
+                                        modifier = Modifier.padding(top = 8.dp)
+                                    ) {
+                                        Surface(
+                                            color = Color(0xBA0D1017),
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f))
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                FullscreenReactions.forEach { emoji ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .size(48.dp)
+                                                            .clip(CircleShape)
+                                                            .clickable {
+                                                                viewModel.sendReaction(emoji)
+                                                                showFullscreenEmojiPicker = false
+                                                            }
+                                                            .testTag("fullscreen_reaction_$emoji"),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(text = emoji, fontSize = 22.sp)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Bottom-left stacked 5s live messages (kept in original position, slightly higher)
+                            if (!showFullscreenChat) {
+                                AnimatedVisibility(
+                                    visible = transientFullscreenMessages.isNotEmpty(),
+                                    enter = fadeIn() + slideInVertically { it / 4 },
+                                    exit = fadeOut() + slideOutVertically { it / 4 },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout))
+                                        .padding(start = 14.dp, end = 14.dp, bottom = 146.dp)
+                                        .widthIn(max = 350.dp)
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.testTag("fullscreen_message_bubble")
+                                    ) {
+                                        transientFullscreenMessages.forEach { (msg, _) ->
+                                            val nameTint = senderAccentColor(msg.senderId)
+                                            Surface(
+                                                color = Color(0x8F0D1017),
+                                                shape = RoundedCornerShape(18.dp),
+                                                modifier = Modifier
+                                                    .widthIn(max = 330.dp)
+                                                    .clip(RoundedCornerShape(18.dp))
+                                                    .clickable {
+                                                        transientFullscreenMessages = emptyList()
+                                                        showFullscreenEmojiPicker = false
+                                                        showFullscreenChat = true
+                                                        autoFocusFullscreenChat = true
+                                                    }
+                                            ) {
+                                                Text(
+                                                    text = buildAnnotatedString {
+                                                        withStyle(
+                                                            SpanStyle(
+                                                                color = nameTint,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        ) {
+                                                            append(msg.senderName)
+                                                            append("  ")
+                                                        }
+                                                        withStyle(SpanStyle(color = Color.White)) {
+                                                            append(msg.text)
+                                                        }
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -796,7 +821,7 @@ fun RoomScreen(
                                     onAutoFocusConsumed = { autoFocusFullscreenChat = false },
                                     onSendMessage = { viewModel.sendChatMessage(it) },
                                     onReaction = { viewModel.sendReaction(it) },
-                                    onClose = { showFullscreenChat = false },
+                                    onClose = { closeFullscreenOverlays() },
                                     modifier = Modifier.widthIn(max = if (isImeVisible) 440.dp else 350.dp)
                                 )
                             }
