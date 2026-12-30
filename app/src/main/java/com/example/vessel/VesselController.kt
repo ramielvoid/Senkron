@@ -42,6 +42,10 @@ class VesselController(
         private set
     var searchError by mutableStateOf<String?>(null)
         private set
+    var searchHasRun by mutableStateOf(false)
+        private set
+    var lastSearchQuery by mutableStateOf("")
+        private set
     private var searchJob: Job? = null
 
     // Live TV
@@ -109,7 +113,11 @@ class VesselController(
             runCatching {
                 val shelves = engineManager.fetchHomeFeed()
                 homeShelves = shelves
+                if (shelves.isEmpty() && engineManager.engineInitError != null) {
+                    homeError = engineManager.engineInitError
+                }
             }.onFailure { err ->
+                homeShelves = emptyList()
                 homeError = err.message ?: "Katalog yüklenemedi"
             }
             isLoadingHome = false
@@ -150,19 +158,24 @@ class VesselController(
     fun runSearch(query: String = searchInput) {
         searchJob?.cancel()
         val q = query.trim()
+        lastSearchQuery = q
+        searchHasRun = true
+        searchResults = emptyList()
+        searchError = null
         if (q.length < 2) {
-            searchResults = emptyList()
+            isSearching = false
             searchError = "Arama için en az 2 karakter girin"
             return
         }
         isSearching = true
-        searchError = null
         searchJob = scope.launch {
             runCatching {
-                val results = engineManager.search(q, selectedCategoryFilter)
+                engineManager.search(q, selectedCategoryFilter)
+            }.onSuccess { results ->
                 searchResults = results
             }.onFailure { err ->
-                searchError = err.message ?: "Arama hatası"
+                searchResults = emptyList()
+                searchError = err.message ?: "Arama sırasında bilinmeyen bir hata oluştu"
             }
             isSearching = false
         }
@@ -173,6 +186,8 @@ class VesselController(
         searchInput = ""
         searchResults = emptyList()
         searchError = null
+        searchHasRun = false
+        lastSearchQuery = ""
         isSearching = false
     }
 

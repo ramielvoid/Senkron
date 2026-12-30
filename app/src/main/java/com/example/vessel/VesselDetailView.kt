@@ -59,6 +59,7 @@ import coil.compose.AsyncImage
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CoralPrimaryContainer
+import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianCard
 import com.example.ui.theme.ObsidianElevated
@@ -121,7 +122,12 @@ fun VesselDetailView(
 
         if (detail == null) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("İçerik bulunamadı", color = TextSecondary)
+                Text(
+                    text = controller.detailError ?: "İçerik bulunamadı",
+                    color = if (controller.detailError != null) ErrorRed else TextSecondary,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.padding(24.dp)
+                )
             }
             return
         }
@@ -333,7 +339,7 @@ fun VesselDetailView(
                         Text("Yayın kaynakları taranıyor...", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     }
                 } else if (controller.streamsError != null && controller.videoStreams.isEmpty()) {
-                    Text(text = controller.streamsError ?: "Kaynak bulunamadı", color = TextSecondary)
+                    Text(text = controller.streamsError ?: "Kaynak bulunamadı", color = ErrorRed)
                 } else if (controller.videoStreams.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(controller.videoStreams.indices.toList()) { idx ->
