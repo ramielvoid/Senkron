@@ -1,14 +1,23 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -42,10 +51,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddLink
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Settings
@@ -65,12 +76,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,6 +112,8 @@ import com.example.data.Room
 import com.example.data.RoomMember
 import com.example.data.UiState
 import com.example.data.VideoSourceType
+import com.example.ui.components.EmojiBurstEvent
+import com.example.ui.components.EmojiBurstOverlay
 import com.example.ui.components.LiveSyncPill
 import com.example.ui.components.SourceTypeBadge
 import com.example.ui.components.UserAvatar
@@ -116,7 +131,6 @@ import com.example.ui.theme.TealSyncContainer
 import com.example.ui.theme.VioletRoom
 import com.example.ui.viewmodel.RoomEvent
 import com.example.ui.viewmodel.RoomViewModel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class RoomTab(val label: String) {
@@ -126,6 +140,13 @@ private enum class RoomTab(val label: String) {
 }
 
 private val QuickReactions = listOf("🔥", "😂", "❤️", "😮", "👏")
+private val FullscreenReactions = listOf("🔥", "😂", "❤️", "😮", "👏", "🎉", "😍")
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @Composable
 fun RoomScreen(
@@ -146,16 +167,52 @@ fun RoomScreen(
 
     var currentTab by remember { mutableStateOf(RoomTab.CHAT) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var showFullscreenChat by remember { mutableStateOf(false) }
+    var showFullscreenEmojiPicker by remember { mutableStateOf(false) }
     var showAddVideoSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showInviteFriendsSheet by remember { mutableStateOf(false) }
-    var floatingEmoji by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    var activeEmojiBursts by remember { mutableStateOf<List<EmojiBurstEvent>>(emptyList()) }
+
+    val view = LocalView.current
+    val activity = remember(context) { context.findActivity() }
+
+    // Automatically rotate to sensor landscape & hide system bars in fullscreen
+    LaunchedEffect(isFullscreen) {
+        if (!isFullscreen) {
+            showFullscreenChat = false
+            showFullscreenEmojiPicker = false
+        }
+        val act = activity ?: return@LaunchedEffect
+        val window = act.window
+        val controller = WindowCompat.getInsetsController(window, view)
+        if (isFullscreen) {
+            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    DisposableEffect(activity) {
+        onDispose {
+            activity?.let { act ->
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                WindowCompat.getInsetsController(act.window, view)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     BackHandler {
-        if (isFullscreen) {
-            isFullscreen = false
-        } else {
-            onBack()
+        when {
+            showFullscreenEmojiPicker -> showFullscreenEmojiPicker = false
+            showFullscreenChat -> showFullscreenChat = false
+            isFullscreen -> isFullscreen = false
+            else -> onBack()
         }
     }
 
@@ -165,16 +222,9 @@ fun RoomScreen(
                 is RoomEvent.CloseRoom -> onBack()
                 is RoomEvent.ShowMessage -> snackbarHostState.showSnackbar(event.message)
                 is RoomEvent.FloatingReaction -> {
-                    floatingEmoji = event.emoji to event.id
+                    activeEmojiBursts = (activeEmojiBursts + EmojiBurstEvent(event.id, event.emoji)).takeLast(6)
                 }
             }
-        }
-    }
-
-    LaunchedEffect(floatingEmoji?.second) {
-        if (floatingEmoji != null) {
-            delay(1800L)
-            floatingEmoji = null
         }
     }
 
@@ -267,13 +317,15 @@ fun RoomScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(ObsidianBg)
-                                .windowInsetsPadding(WindowInsets.safeDrawing)
                         ) {
                             RoomVideoViewport(
                                 room = room,
                                 canControl = canControl,
                                 isFullscreen = true,
-                                floatingEmoji = floatingEmoji?.first,
+                                emojiBursts = activeEmojiBursts,
+                                onBurstFinished = { id ->
+                                    activeEmojiBursts = activeEmojiBursts.filterNot { it.id == id }
+                                },
                                 onToggleFullscreen = { isFullscreen = false },
                                 onTogglePlayPause = { viewModel.togglePlayPause(it) },
                                 onSeekTo = { viewModel.seekTo(it) },
@@ -281,6 +333,185 @@ fun RoomScreen(
                                 onAddVideoClick = { showAddVideoSheet = true },
                                 modifier = Modifier.fillMaxSize()
                             )
+
+                            // Fullscreen floating Emoji & Chat buttons (top-right, clear of bottom controls)
+                            if (!showFullscreenChat) {
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                                        .padding(top = 12.dp, end = 14.dp)
+                                ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Surface(
+                                        color = if (showFullscreenEmojiPicker) CoralPrimary else Color(0xBB161B26),
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (showFullscreenEmojiPicker) CoralPrimary else BorderSubtle
+                                        ),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable {
+                                                showFullscreenEmojiPicker = !showFullscreenEmojiPicker
+                                                if (showFullscreenEmojiPicker) showFullscreenChat = false
+                                            }
+                                            .testTag("fullscreen_emoji_button")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Mood,
+                                                contentDescription = "Emoji gönder",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Emoji",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        color = if (showFullscreenChat) TealSync else Color(0xBB161B26),
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (showFullscreenChat) TealSync else BorderSubtle
+                                        ),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable {
+                                                showFullscreenChat = !showFullscreenChat
+                                                if (showFullscreenChat) showFullscreenEmojiPicker = false
+                                            }
+                                            .testTag("fullscreen_chat_button")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Forum,
+                                                contentDescription = "Sohbeti aç",
+                                                tint = if (showFullscreenChat) ObsidianBg else Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Sohbet",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = if (showFullscreenChat) ObsidianBg else Color.White
+                                            )
+                                        }
+                                    }
+                                }
+
+                                AnimatedVisibility(
+                                    visible = showFullscreenEmojiPicker,
+                                    enter = fadeIn() + scaleIn(initialScale = 0.9f),
+                                    exit = fadeOut() + scaleOut(targetScale = 0.9f),
+                                    modifier = Modifier.padding(top = 8.dp)
+                                ) {
+                                    Surface(
+                                        color = Color(0xDD11151E),
+                                        shape = RoundedCornerShape(20.dp),
+                                        border = BorderStroke(1.dp, CoralPrimary.copy(alpha = 0.45f))
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                        ) {
+                                            FullscreenReactions.forEach { emoji ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .size(48.dp)
+                                                        .clip(CircleShape)
+                                                        .clickable {
+                                                            viewModel.sendReaction(emoji)
+                                                            showFullscreenEmojiPicker = false
+                                                        }
+                                                        .testTag("fullscreen_reaction_$emoji"),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(text = emoji, fontSize = 22.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            }
+
+                            // Slide-in translucent chat overlay in fullscreen
+                            AnimatedVisibility(
+                                visible = showFullscreenChat,
+                                enter = fadeIn() + slideInHorizontally { it },
+                                exit = fadeOut() + slideOutHorizontally { it },
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                            ) {
+                                Surface(
+                                    color = Color(0xE60E121A),
+                                    border = BorderStroke(1.dp, BorderSubtle),
+                                    modifier = Modifier
+                                        .width(330.dp)
+                                        .fillMaxHeight()
+                                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                                ) {
+                                    Column(modifier = Modifier.fillMaxSize()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(ObsidianSurface.copy(alpha = 0.9f))
+                                                .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Forum,
+                                                    contentDescription = null,
+                                                    tint = TealSync,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Canlı Sohbet",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = Color.White
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { showFullscreenChat = false },
+                                                modifier = Modifier.testTag("close_fullscreen_chat_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Sohbeti kapat",
+                                                    tint = Color.White
+                                                )
+                                            }
+                                        }
+
+                                        ChatPanel(
+                                            messagesState = messagesState,
+                                            currentUserId = viewModel.currentUserId,
+                                            onSendMessage = { viewModel.sendChatMessage(it) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     } else {
                         BoxWithConstraints(
@@ -310,7 +541,10 @@ fun RoomScreen(
                                             room = room,
                                             canControl = canControl,
                                             isFullscreen = false,
-                                            floatingEmoji = floatingEmoji?.first,
+                                            emojiBursts = activeEmojiBursts,
+                                            onBurstFinished = { id ->
+                                                activeEmojiBursts = activeEmojiBursts.filterNot { it.id == id }
+                                            },
                                             onToggleFullscreen = { isFullscreen = true },
                                             onTogglePlayPause = { viewModel.togglePlayPause(it) },
                                             onSeekTo = { viewModel.seekTo(it) },
@@ -380,7 +614,10 @@ fun RoomScreen(
                                         room = room,
                                         canControl = canControl,
                                         isFullscreen = false,
-                                        floatingEmoji = floatingEmoji?.first,
+                                        emojiBursts = activeEmojiBursts,
+                                        onBurstFinished = { id ->
+                                            activeEmojiBursts = activeEmojiBursts.filterNot { it.id == id }
+                                        },
                                         onToggleFullscreen = { isFullscreen = true },
                                         onTogglePlayPause = { viewModel.togglePlayPause(it) },
                                         onSeekTo = { viewModel.seekTo(it) },
@@ -583,7 +820,8 @@ private fun RoomVideoViewport(
     room: Room,
     canControl: Boolean,
     isFullscreen: Boolean,
-    floatingEmoji: String?,
+    emojiBursts: List<EmojiBurstEvent>,
+    onBurstFinished: (Long) -> Unit,
     onToggleFullscreen: () -> Unit,
     onTogglePlayPause: (Long) -> Unit,
     onSeekTo: (Long) -> Unit,
@@ -664,27 +902,12 @@ private fun RoomVideoViewport(
             )
         }
 
-        // Live floating emoji burst
-        AnimatedVisibility(
-            visible = floatingEmoji != null,
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = 52.dp)
-        ) {
-            Surface(
-                color = Color(0x99161B26),
-                shape = CircleShape,
-                border = BorderStroke(1.dp, TealSync.copy(alpha = 0.45f))
-            ) {
-                Text(
-                    text = floatingEmoji.orEmpty(),
-                    fontSize = 30.sp,
-                    modifier = Modifier.padding(10.dp)
-                )
-            }
-        }
+        // Full-viewport multi-particle emoji burst effect (non-blocking)
+        EmojiBurstOverlay(
+            bursts = emojiBursts,
+            onBurstFinished = onBurstFinished,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 
