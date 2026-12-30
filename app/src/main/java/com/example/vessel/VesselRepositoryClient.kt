@@ -198,6 +198,10 @@ class VesselRepositoryClient(
         prefs.edit().putStringSet(KEY_INSTALLED_PLUGINS, current).apply()
     }
 
+    fun setInstalledPluginIds(pluginIds: Set<String>) {
+        prefs.edit().putStringSet(KEY_INSTALLED_PLUGINS, pluginIds.toSet()).apply()
+    }
+
     fun getDisabledPluginIds(): Set<String> {
         return prefs.getStringSet(KEY_DISABLED_PLUGINS, emptySet())?.toSet() ?: emptySet()
     }

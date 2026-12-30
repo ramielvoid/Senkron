@@ -4,22 +4,30 @@ import android.content.Context
 import android.util.Log
 import dev.falsis.vessel.VesselApp
 import dev.falsis.vessel.data.AndroidSecretBridge
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.vessel_ffi.EngineEventListener
 import uniffi.vessel_ffi.VesselMobileCore
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 class VesselEngineManager(
     private val context: Context,
     val repoClient: VesselRepositoryClient = VesselRepositoryClient(context)
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val initMutex = Mutex()
+    private val searchLock = Any()
+    private val pluginNameCache = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var core: VesselMobileCore? = null
@@ -33,6 +41,31 @@ class VesselEngineManager(
         private set
 
     private val engineLogs = mutableListOf<String>()
+
+    private class PendingSearch {
+        val items = mutableListOf<VesselMediaItem>()
+        val seen = mutableSetOf<String>()
+        val completed = CompletableDeferred<Unit>()
+
+        fun add(item: VesselMediaItem) {
+            val key = "${item.pluginId}:${item.id}"
+            if (seen.add(key)) items.add(item)
+        }
+    }
+
+    private class BufferedEvents {
+        val items = mutableListOf<VesselMediaItem>()
+        var completed = false
+    }
+
+    private val pendingSearches = mutableMapOf<String, PendingSearch>()
+    private val bufferedEvents = LinkedHashMap<String, BufferedEvents>()
+
+    private data class EnginePluginInfo(
+        val id: String,
+        val name: String,
+        val enabled: Boolean
+    )
 
     init {
         scope.launch {
@@ -52,8 +85,8 @@ class VesselEngineManager(
         engineLogs.toList()
     }
 
-    suspend fun initializeEngine(): Boolean = withContext(Dispatchers.IO) {
-        if (isNativeEngineReady && core != null) return@withContext true
+    suspend fun initializeEngine(): Boolean = initMutex.withLock {
+        if (isNativeEngineReady && core != null) return true
         try {
             log("Initializing Vessel native platform TLS verifier...")
             VesselApp.initNativeTls(context)
@@ -64,7 +97,7 @@ class VesselEngineManager(
 
             val listener = object : EngineEventListener {
                 override fun onEventJson(eventJson: String) {
-                    log("Engine event: ${eventJson.take(120)}")
+                    handleEngineEvent(eventJson)
                 }
             }
 
@@ -92,7 +125,12 @@ class VesselEngineManager(
             // Ensure Anthology-Vessel repository is resolved in core
             runCatching {
                 instance.resolveSourceJson(VesselRepositoryClient.ANTHOLOGY_REPO_URL)
+            }.onFailure { err ->
+                log("Repository resolve failed: ${err.message}")
             }
+
+            // Install missing default plugins into the Rust plugin directory and sync state
+            syncDefaultPlugins(instance)
             true
         } catch (err: UnsatisfiedLinkError) {
             engineInitError = "Vessel native engine kütüphanesi bu platformda yüklenemedi: ${err.message}"
@@ -107,11 +145,152 @@ class VesselEngineManager(
         }
     }
 
+    private fun handleEngineEvent(eventJson: String) {
+        val obj = runCatching { JSONObject(eventJson) }.getOrNull() ?: return
+        when (obj.optString("type")) {
+            "search_partial_result" -> {
+                val searchId = obj.optString("searchId")
+                if (searchId.isBlank()) return
+                val pluginId = obj.optString("pluginId")
+                val pluginName = pluginNameCache[pluginId]?.takeIf { it.isNotBlank() } ?: pluginId
+                val items = parseEventItems(obj.optJSONArray("items"), pluginId, pluginName)
+                if (items.isEmpty()) return
+                synchronized(searchLock) {
+                    val pending = pendingSearches[searchId]
+                    if (pending != null) {
+                        items.forEach { pending.add(it) }
+                    } else {
+                        val buf = bufferedEvents.getOrPut(searchId) { BufferedEvents() }
+                        items.forEach { buf.items.add(it) }
+                        while (bufferedEvents.size > 16) {
+                            val oldest = bufferedEvents.keys.firstOrNull() ?: break
+                            bufferedEvents.remove(oldest)
+                        }
+                    }
+                }
+                log("Search partial: $searchId plugin=$pluginId items=${items.size}")
+            }
+            "search_completed" -> {
+                val searchId = obj.optString("searchId")
+                if (searchId.isBlank()) return
+                synchronized(searchLock) {
+                    val pending = pendingSearches[searchId]
+                    if (pending != null) {
+                        pending.completed.complete(Unit)
+                    } else {
+                        bufferedEvents.getOrPut(searchId) { BufferedEvents() }.completed = true
+                    }
+                }
+                log("Search completed: $searchId")
+            }
+            "plugin_log" -> {
+                val level = obj.optString("level")
+                if (level.equals("error", ignoreCase = true) || level.equals("warn", ignoreCase = true)) {
+                    log("Plugin ${obj.optString("pluginId")} [$level]: ${obj.optString("message")}")
+                }
+            }
+        }
+    }
+
+    private fun parseEventItems(array: JSONArray?, eventPluginId: String, eventPluginName: String): List<VesselMediaItem> {
+        if (array == null) return emptyList()
+        val list = mutableListOf<VesselMediaItem>()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val pluginId = obj.optString("pluginId").takeIf { it.isNotBlank() } ?: eventPluginId
+            val pluginName = pluginNameCache[pluginId]?.takeIf { it.isNotBlank() } ?: eventPluginName
+            val id = obj.optString("nativeId", "").ifBlank { obj.optString("id", "") }
+            val title = obj.optString("title", "")
+            if (title.isBlank()) continue
+            list.add(
+                VesselMediaItem(
+                    id = id,
+                    title = title,
+                    type = obj.optString("type", "movie"),
+                    isAnime = obj.optBoolean("isAnime", false),
+                    year = obj.optInt("year", 0).takeIf { it > 0 },
+                    poster = obj.optString("poster", "").takeIf { it.isNotBlank() },
+                    backdrop = obj.optString("backdrop", "").takeIf { it.isNotBlank() },
+                    rating = obj.optDouble("rating").takeIf { !it.isNaN() }?.toFloat()?.takeIf { it > 0f },
+                    pluginId = pluginId,
+                    pluginName = pluginName
+                )
+            )
+        }
+        return list
+    }
+
+    private fun readEnginePlugins(instance: VesselMobileCore): List<EnginePluginInfo> {
+        val raw = instance.listPluginsJson()
+        if (raw.isBlank()) return emptyList()
+        val array = JSONArray(raw)
+        val list = mutableListOf<EnginePluginInfo>()
+        for (i in 0 until array.length()) {
+            val entry = array.optJSONObject(i) ?: continue
+            val manifest = entry.optJSONObject("manifest") ?: continue
+            val id = manifest.optString("id", "").trim()
+            if (id.isEmpty()) continue
+            val name = manifest.optString("name", "").ifBlank { id }
+            list.add(EnginePluginInfo(id = id, name = name, enabled = entry.optBoolean("enabled", true)))
+        }
+        return list
+    }
+
+    private suspend fun syncDefaultPlugins(instance: VesselMobileCore) {
+        val enginePlugins = runCatching { readEnginePlugins(instance) }.getOrElse { err ->
+            log("Plugin listesi okunamadı: ${err.message}")
+            emptyList()
+        }
+        enginePlugins.forEach { pluginNameCache[it.id] = it.name }
+        val engineIds = enginePlugins.map { it.id }.toMutableSet()
+
+        val repo = repoClient.fetchAnthologyRepo().getOrNull()
+        if (repo != null) {
+            repo.plugins.forEach { pluginNameCache[it.id] = it.name }
+        } else {
+            log("Anthology repository alınamadı; varsayılan eklentiler kurulamayabilir.")
+        }
+
+        val missingDefaults = VesselRepositoryClient.DEFAULT_INSTALLED.filterNot { it in engineIds }
+        for (id in missingDefaults) {
+            val sourcePath = repo?.plugins?.firstOrNull { it.id == id }?.sourcePath?.takeIf { it.isNotBlank() }
+                ?: defaultSourcePath(id)
+            runCatching {
+                val result = instance.installSourceJson(sourcePath, "anthology-vessel")
+                log("Default plugin installed: $id -> $result")
+                engineIds.add(id)
+            }.onFailure { err ->
+                log("Default plugin install failed ($id): ${err.message}")
+            }
+        }
+
+        val finalPlugins = runCatching { readEnginePlugins(instance) }.getOrElse { enginePlugins }
+        finalPlugins.forEach { pluginNameCache[it.id] = it.name }
+        val finalIds = finalPlugins.map { it.id }.toSet()
+        repoClient.setInstalledPluginIds(finalIds)
+
+        val disabled = repoClient.getDisabledPluginIds()
+        finalPlugins.forEach { plugin ->
+            val shouldEnable = !disabled.contains(plugin.id)
+            if (plugin.enabled != shouldEnable) {
+                runCatching { instance.setPluginEnabled(plugin.id, shouldEnable) }
+                    .onFailure { err -> log("Plugin enable sync failed (${plugin.id}): ${err.message}") }
+            }
+        }
+        log("Vessel plugins synced: ${finalIds.size} (${finalIds.joinToString()})")
+    }
+
+    private fun defaultSourcePath(pluginId: String): String {
+        val base = VesselRepositoryClient.ANTHOLOGY_REPO_URL.substringBefore("/repo.json")
+        return "$base/plugins/$pluginId/manifest.json"
+    }
+
     suspend fun getInstalledPlugins(): List<VesselPluginItem> = withContext(Dispatchers.IO) {
         val repo = repoClient.fetchAnthologyRepo().getOrNull()
         val allPlugins = repo?.plugins.orEmpty()
         val installedIds = repoClient.getInstalledPluginIds()
         val disabledIds = repoClient.getDisabledPluginIds()
+        allPlugins.forEach { pluginNameCache[it.id] = it.name }
 
         allPlugins.map { p ->
             val installed = installedIds.contains(p.id)
@@ -121,185 +300,85 @@ class VesselEngineManager(
     }
 
     suspend fun installPlugin(pluginId: String): Boolean = withContext(Dispatchers.IO) {
+        if (!isNativeEngineReady || core == null) initializeEngine()
+        val c = core
+        if (c == null || !isNativeEngineReady) {
+            log("Plugin install failed ($pluginId): engine not ready")
+            return@withContext false
+        }
+        val repo = repoClient.fetchAnthologyRepo().getOrNull()
+        val sourcePath = repo?.plugins?.firstOrNull { it.id == pluginId }?.sourcePath?.takeIf { it.isNotBlank() }
+            ?: defaultSourcePath(pluginId)
+        val installResult = runCatching { c.installSourceJson(sourcePath, "anthology-vessel") }
+        if (installResult.isFailure) {
+            log("Plugin install failed ($pluginId): ${installResult.exceptionOrNull()?.message}")
+            return@withContext false
+        }
         repoClient.setPluginInstalled(pluginId, true)
         repoClient.setPluginEnabled(pluginId, true)
-        log("Plugin installed: $pluginId")
-
-        // Also notify native core if ready
-        core?.let { c ->
-            runCatching {
-                val repo = repoClient.fetchAnthologyRepo().getOrNull()
-                val item = repo?.plugins?.firstOrNull { it.id == pluginId }
-                val sourcePath = item?.sourcePath ?: "${VesselRepositoryClient.ANTHOLOGY_REPO_URL}/../plugins/$pluginId/manifest.json"
-                c.installSourceJson(sourcePath, "anthology-vessel")
-            }
-        }
+        runCatching { c.setPluginEnabled(pluginId, true) }
+            .onFailure { err -> log("Plugin enable failed ($pluginId): ${err.message}") }
+        log("Plugin installed: $pluginId -> ${installResult.getOrNull()}")
         true
     }
 
     suspend fun uninstallPlugin(pluginId: String): Boolean = withContext(Dispatchers.IO) {
+        val c = core
+        if (c != null && isNativeEngineReady) {
+            val result = runCatching { c.uninstallPlugin(pluginId) }
+            if (result.isFailure) {
+                log("Plugin uninstall failed ($pluginId): ${result.exceptionOrNull()?.message}")
+                return@withContext false
+            }
+        }
         repoClient.setPluginInstalled(pluginId, false)
         log("Plugin uninstalled: $pluginId")
-        core?.let { c ->
-            runCatching { c.uninstallPlugin(pluginId) }
-        }
         true
     }
 
     suspend fun setPluginEnabled(pluginId: String, enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val c = core
+        if (c == null || !isNativeEngineReady) {
+            log("Plugin enable change failed ($pluginId): engine not ready")
+            return@withContext false
+        }
+        val result = runCatching { c.setPluginEnabled(pluginId, enabled) }
+        if (result.isFailure) {
+            log("Plugin enable change failed ($pluginId): ${result.exceptionOrNull()?.message}")
+            return@withContext false
+        }
         repoClient.setPluginEnabled(pluginId, enabled)
         log("Plugin enabled changed: $pluginId -> $enabled")
-        core?.let { c ->
-            runCatching { c.setPluginEnabled(pluginId, enabled) }
-        }
         true
     }
 
     suspend fun fetchHomeFeed(): List<VesselHomeShelf> = withContext(Dispatchers.IO) {
-        val shelves = mutableListOf<VesselHomeShelf>()
-
-        // 1. Try native core home feed
+        if (!isNativeEngineReady || core == null) initializeEngine()
         val c = core
-        if (c != null && isNativeEngineReady) {
-            val jsonResult = runCatching {
-                val activePlugins = getInstalledPlugins().filter { it.isEnabled }.map { it.id }
-                c.getHomeFeedsJson(activePlugins)
-            }.getOrNull()
-
-            if (!jsonResult.isNullOrBlank()) {
-                parseHomeFeedsJson(jsonResult)?.let {
-                    if (it.isNotEmpty()) return@withContext it
-                }
-            }
+        if (c == null || !isNativeEngineReady) {
+            throw IllegalStateException(
+                engineInitError?.let { "Vessel motoru başlatılamadı: $it" }
+                    ?: "Vessel motoru hazır değil. Lütfen tekrar deneyin."
+            )
+        }
+        val enginePlugins = readEnginePlugins(c)
+        var activePlugins = enginePlugins.filter { it.enabled }.map { it.id }
+        if (activePlugins.isEmpty()) {
+            syncDefaultPlugins(c)
+            activePlugins = readEnginePlugins(c).filter { it.enabled }.map { it.id }
+        }
+        if (activePlugins.isEmpty()) {
+            throw IllegalStateException("Etkin Vessel eklentisi yok. Eklentiler sekmesinden bir eklenti etkinleştirin.")
         }
 
-        // 2. Hybrid curated catalog from Anthology-Vessel sources
-        shelves.add(
-            VesselHomeShelf(
-                id = "anthology_popular_movies",
-                title = "Popüler Filmler",
-                pluginId = "hdfilmcehennemi",
-                pluginName = "HDFilmCehennemi",
-                items = listOf(
-                    VesselMediaItem(
-                        id = "matrix-hd-film-izle",
-                        title = "Matrix",
-                        type = "movie",
-                        year = 1999,
-                        poster = "https://image.tmdb.org/t/p/w500/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg",
-                        rating = 8.7f,
-                        pluginId = "hdfilmcehennemi",
-                        pluginName = "HDFilmCehennemi"
-                    ),
-                    VesselMediaItem(
-                        id = "baslangic-hd-film-izle-1",
-                        title = "Başlangıç (Inception)",
-                        type = "movie",
-                        year = 2010,
-                        poster = "https://image.tmdb.org/t/p/w500/edv5CZvWj09upOsy2Y6IwDhK8bt.jpg",
-                        rating = 8.8f,
-                        pluginId = "hdfilmcehennemi",
-                        pluginName = "HDFilmCehennemi"
-                    ),
-                    VesselMediaItem(
-                        id = "yildizlararasi-hd-film-izle-2",
-                        title = "Yıldızlararası (Interstellar)",
-                        type = "movie",
-                        year = 2014,
-                        poster = "https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg",
-                        rating = 8.6f,
-                        pluginId = "hdfilmcehennemi",
-                        pluginName = "HDFilmCehennemi"
-                    ),
-                    VesselMediaItem(
-                        id = "1-oppenheimer-izle-hdf-1",
-                        title = "Oppenheimer",
-                        type = "movie",
-                        year = 2023,
-                        poster = "https://image.tmdb.org/t/p/w500/8Gxv8gSFCU0XGDykEGv7zR1n2ua.jpg",
-                        rating = 8.4f,
-                        pluginId = "hdfilmcehennemi",
-                        pluginName = "HDFilmCehennemi"
-                    )
-                )
-            )
-        )
-
-        shelves.add(
-            VesselHomeShelf(
-                id = "anthology_popular_series",
-                title = "Öne Çıkan Diziler",
-                pluginId = "puhutv",
-                pluginName = "PuhuTV",
-                items = listOf(
-                    VesselMediaItem(
-                        id = "sahsiyet",
-                        title = "Şahsiyet",
-                        type = "series",
-                        year = 2018,
-                        poster = "https://image.tmdb.org/t/p/w500/oEeqG5pA0zP5P0x1qA6c1uH9r6c.jpg",
-                        rating = 9.0f,
-                        pluginId = "puhutv",
-                        pluginName = "PuhuTV"
-                    ),
-                    VesselMediaItem(
-                        id = "fi",
-                        title = "Fi",
-                        type = "series",
-                        year = 2017,
-                        poster = "https://image.tmdb.org/t/p/w500/rG4V9rRk7w7hY0eZ6q8y4x9x9x.jpg",
-                        rating = 7.9f,
-                        pluginId = "puhutv",
-                        pluginName = "PuhuTV"
-                    ),
-                    VesselMediaItem(
-                        id = "behzat-c",
-                        title = "Behzat Ç.",
-                        type = "series",
-                        year = 2010,
-                        poster = "https://image.tmdb.org/t/p/w500/9k8xY9xY9xY9xY9xY9xY9xY9xY.jpg",
-                        rating = 8.8f,
-                        pluginId = "puhutv",
-                        pluginName = "PuhuTV"
-                    )
-                )
-            )
-        )
-
-        shelves.add(
-            VesselHomeShelf(
-                id = "anthology_popular_anime",
-                title = "Popüler Animeler",
-                pluginId = "animecix",
-                pluginName = "AnimeciX",
-                items = listOf(
-                    VesselMediaItem(
-                        id = "attack-on-titan",
-                        title = "Attack on Titan (Shingeki no Kyojin)",
-                        type = "series",
-                        isAnime = true,
-                        year = 2013,
-                        poster = "https://image.tmdb.org/t/p/w500/hTP1DtLGFamjfu8WqjnuQdP1n4i.jpg",
-                        rating = 9.1f,
-                        pluginId = "animecix",
-                        pluginName = "AnimeciX"
-                    ),
-                    VesselMediaItem(
-                        id = "death-note",
-                        title = "Death Note",
-                        type = "series",
-                        isAnime = true,
-                        year = 2006,
-                        poster = "https://image.tmdb.org/t/p/w500/tvrRzkKz0a5ZpXjGf8e6c8e8c8e.jpg",
-                        rating = 9.0f,
-                        pluginId = "animecix",
-                        pluginName = "AnimeciX"
-                    )
-                )
-            )
-        )
-
-        shelves
+        val jsonResult = try {
+            c.getHomeFeedsJson(activePlugins)
+        } catch (err: Throwable) {
+            throw IllegalStateException("Katalog yüklenemedi: ${err.message ?: err.toString()}", err)
+        }
+        if (jsonResult.isBlank()) return@withContext emptyList()
+        parseHomeFeedsJson(jsonResult)
+            ?: throw IllegalStateException("Katalog verisi okunamadı.")
     }
 
     private fun parseHomeFeedsJson(rawJson: String): List<VesselHomeShelf>? = runCatching {
@@ -318,17 +397,19 @@ class VesselEngineManager(
                 val items = mutableListOf<VesselMediaItem>()
                 for (k in 0 until itemArr.length()) {
                     val itObj = itemArr.optJSONObject(k) ?: continue
+                    val title = itObj.optString("title", "")
+                    if (title.isBlank()) continue
                     items.add(
                         VesselMediaItem(
-                            id = itObj.optString("nativeId", ""),
-                            title = itObj.optString("title", ""),
+                            id = itObj.optString("nativeId", "").ifBlank { itObj.optString("id", "") },
+                            title = title,
                             type = itObj.optString("type", "movie"),
                             isAnime = itObj.optBoolean("isAnime", false),
-                            year = itObj.optInt("year").takeIf { it > 0 },
+                            year = itObj.optInt("year", 0).takeIf { it > 0 },
                             poster = itObj.optString("poster", "").takeIf { it.isNotBlank() },
                             backdrop = itObj.optString("backdrop", "").takeIf { it.isNotBlank() },
-                            rating = itObj.optDouble("rating").toFloat().takeIf { it > 0f },
-                            pluginId = pluginId,
+                            rating = itObj.optDouble("rating").takeIf { !it.isNaN() }?.toFloat()?.takeIf { it > 0f },
+                            pluginId = itObj.optString("pluginId").takeIf { it.isNotBlank() } ?: pluginId,
                             pluginName = pluginName
                         )
                     )
@@ -345,37 +426,53 @@ class VesselEngineManager(
         val q = query.trim()
         if (q.length < 2) return@withContext emptyList()
 
-        val results = mutableListOf<VesselMediaItem>()
-
-        // 1. Try native core search across enabled plugins
+        if (!isNativeEngineReady || core == null) initializeEngine()
         val c = core
-        if (c != null && isNativeEngineReady) {
-            val nativeResult = runCatching {
-                val activePlugins = getInstalledPlugins().filter { it.isEnabled }.map { it.id }
-                c.searchStreams(q, null, 1u, activePlugins)
-            }.getOrNull()
-
-            if (!nativeResult.isNullOrBlank()) {
-                val parsed = parseSearchResultsJson(nativeResult)
-                if (parsed.isNotEmpty()) {
-                    results.addAll(parsed)
-                }
-            }
+        if (c == null || !isNativeEngineReady) {
+            throw IllegalStateException(
+                engineInitError?.let { "Vessel motoru başlatılamadı: $it" }
+                    ?: "Vessel motoru hazır değil. Lütfen tekrar deneyin."
+            )
         }
 
-        // 2. Fallback / Hybrid search across known Anthology-Vessel index
-        val allCatalogs = fetchHomeFeed().flatMap { it.items }
-        val matched = allCatalogs.filter {
-            it.title.contains(q, ignoreCase = true)
+        var enginePlugins = readEnginePlugins(c)
+        var activePlugins = enginePlugins.filter { it.enabled }.map { it.id }
+        if (activePlugins.isEmpty()) {
+            syncDefaultPlugins(c)
+            enginePlugins = readEnginePlugins(c)
+            activePlugins = enginePlugins.filter { it.enabled }.map { it.id }
         }
-        for (m in matched) {
-            if (results.none { it.id == m.id && it.pluginId == m.pluginId }) {
-                results.add(m)
-            }
+        if (activePlugins.isEmpty()) {
+            throw IllegalStateException("Etkin Vessel eklentisi yok. Eklentiler sekmesinden bir eklenti etkinleştirin.")
         }
+
+        val engineQuery = VesselSearchNormalizer.toEngineQuery(q)
+        val searchId = try {
+            c.searchStreams(engineQuery, null, 1u, activePlugins)
+        } catch (err: Throwable) {
+            throw IllegalStateException("Arama başlatılamadı: ${err.message ?: err.toString()}", err)
+        }
+        if (searchId.isBlank()) {
+            throw IllegalStateException("Arama kimliği alınamadı.")
+        }
+
+        val pending = registerPendingSearch(searchId)
+        val completed = withTimeoutOrNull(SEARCH_TIMEOUT_MS) { pending.completed.await() } != null
+        unregisterPendingSearch(searchId)
+
+        val rawItems = synchronized(searchLock) { pending.items.toList() }
+        if (!completed && rawItems.isEmpty()) {
+            throw IllegalStateException(
+                "Arama zaman aşımına uğradı (${SEARCH_TIMEOUT_MS / 1000} sn). İnternet bağlantınızı ve eklentileri kontrol edin."
+            )
+        }
+
+        val matched = rawItems
+            .filter { VesselSearchNormalizer.matches(q, it.title) }
+            .distinctBy { "${it.pluginId}:${it.id}" }
 
         if (filterType != null && filterType != "all") {
-            results.filter {
+            matched.filter {
                 when (filterType) {
                     "movie" -> it.type == "movie" && !it.isAnime
                     "series" -> it.type == "series" && !it.isAnime
@@ -384,75 +481,46 @@ class VesselEngineManager(
                 }
             }
         } else {
-            results
+            matched
         }
     }
 
-    private fun parseSearchResultsJson(raw: String): List<VesselMediaItem> = runCatching {
-        val array = JSONArray(raw)
-        val list = mutableListOf<VesselMediaItem>()
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            list.add(
-                VesselMediaItem(
-                    id = obj.optString("nativeId", ""),
-                    title = obj.optString("title", ""),
-                    type = obj.optString("type", "movie"),
-                    isAnime = obj.optBoolean("isAnime", false),
-                    year = obj.optInt("year").takeIf { it > 0 },
-                    poster = obj.optString("poster", "").takeIf { it.isNotBlank() },
-                    backdrop = obj.optString("backdrop", "").takeIf { it.isNotBlank() },
-                    rating = obj.optDouble("rating").toFloat().takeIf { it > 0f },
-                    pluginId = obj.optString("pluginId", ""),
-                    pluginName = obj.optString("pluginName", "")
-                )
-            )
+    private fun registerPendingSearch(searchId: String): PendingSearch {
+        val pending = PendingSearch()
+        synchronized(searchLock) {
+            bufferedEvents.remove(searchId)?.let { buf ->
+                buf.items.forEach { pending.add(it) }
+                if (buf.completed) pending.completed.complete(Unit)
+            }
+            pendingSearches[searchId] = pending
         }
-        list
-    }.getOrDefault(emptyList())
+        return pending
+    }
+
+    private fun unregisterPendingSearch(searchId: String) {
+        synchronized(searchLock) {
+            pendingSearches.remove(searchId)
+        }
+    }
 
     suspend fun getDetails(pluginId: String, nativeId: String): Result<VesselContentDetail> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!isNativeEngineReady || core == null) initializeEngine()
             val c = core
-            if (c != null && isNativeEngineReady) {
-                val json = runCatching { c.getDetailsJson(pluginId, nativeId, "tr") }.getOrNull()
-                if (!json.isNullOrBlank()) {
-                    parseDetailJson(json, pluginId)?.let { return@runCatching it }
-                }
-            }
-
-            // Fallback detail builder for selected media
-            val allItems = fetchHomeFeed().flatMap { it.items }
-            val item = allItems.firstOrNull { it.id == nativeId }
-                ?: VesselMediaItem(id = nativeId, title = nativeId, pluginId = pluginId)
-
-            val isSeries = item.type == "series"
-            val episodes = if (isSeries) {
-                listOf(
-                    VesselEpisode(streamId = "${nativeId}_s1e1", season = 1, episode = 1, title = "1. Bölüm", thumbnail = item.backdrop),
-                    VesselEpisode(streamId = "${nativeId}_s1e2", season = 1, episode = 2, title = "2. Bölüm", thumbnail = item.backdrop),
-                    VesselEpisode(streamId = "${nativeId}_s1e3", season = 1, episode = 3, title = "3. Bölüm", thumbnail = item.backdrop)
+            if (c == null || !isNativeEngineReady) {
+                throw IllegalStateException(
+                    engineInitError?.let { "Vessel motoru başlatılamadı: $it" }
+                        ?: "Vessel motoru hazır değil. Lütfen tekrar deneyin."
                 )
-            } else {
-                emptyList()
             }
-
-            VesselContentDetail(
-                nativeId = nativeId,
-                pluginId = pluginId,
-                pluginName = item.pluginName,
-                type = item.type,
-                isAnime = item.isAnime,
-                title = item.title,
-                year = item.year ?: 2023,
-                synopsis = "Vessel eklentisi ($pluginId) üzerinden çekilen içerik detayı.",
-                poster = item.poster,
-                backdrop = item.backdrop,
-                rating = item.rating ?: 8.5f,
-                genres = listOf("Popüler", "Türkçe"),
-                seasons = if (isSeries) listOf(VesselSeason(season = 1, title = "1. Sezon", episodeCount = 3)) else emptyList(),
-                episodes = episodes
-            )
+            val json = try {
+                c.getDetailsJson(pluginId, nativeId, "tr")
+            } catch (err: Throwable) {
+                throw IllegalStateException("İçerik detayı alınamadı: ${err.message ?: err.toString()}", err)
+            }
+            if (json.isBlank()) throw IllegalStateException("İçerik detayı bulunamadı.")
+            parseDetailJson(json, pluginId)
+                ?: throw IllegalStateException("İçerik detayı okunamadı.")
         }
     }
 
@@ -471,7 +539,7 @@ class VesselEngineManager(
                 val eObj = eArr.optJSONObject(i) ?: continue
                 episodes.add(
                     VesselEpisode(
-                        streamId = eObj.optString("streamId", ""),
+                        streamId = eObj.optString("streamId", eObj.optString("id", "")),
                         season = eObj.optInt("season", 1),
                         episode = eObj.optInt("episode", i + 1),
                         title = eObj.optString("title", null),
@@ -484,14 +552,15 @@ class VesselEngineManager(
         VesselContentDetail(
             nativeId = root.optString("nativeId", ""),
             pluginId = pluginId,
+            pluginName = pluginNameCache[pluginId] ?: pluginId,
             title = root.optString("title", ""),
             type = root.optString("type", "movie"),
             isAnime = root.optBoolean("isAnime", false),
-            year = root.optInt("year").takeIf { it > 0 },
+            year = root.optInt("year", 0).takeIf { it > 0 },
             synopsis = root.optString("synopsis", null),
             poster = root.optString("poster", null),
             backdrop = root.optString("backdrop", null),
-            rating = root.optDouble("rating").toFloat().takeIf { it > 0f },
+            rating = root.optDouble("rating").takeIf { !it.isNaN() }?.toFloat()?.takeIf { it > 0f },
             genres = emptyList(),
             seasons = seasons,
             episodes = episodes
@@ -500,34 +569,24 @@ class VesselEngineManager(
 
     suspend fun getStreams(pluginId: String, streamId: String): Result<List<VesselStreamLink>> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!isNativeEngineReady || core == null) initializeEngine()
             val c = core
-            if (c != null && isNativeEngineReady) {
-                val json = runCatching { c.getStreamsJson(pluginId, streamId) }.getOrNull()
-                if (!json.isNullOrBlank()) {
-                    val parsed = parseStreamsJson(json, pluginId)
-                    if (parsed.isNotEmpty()) return@runCatching parsed
-                }
-            }
-
-            // Fallback high-quality direct sample streams for Vessel player verification
-            listOf(
-                VesselStreamLink(
-                    url = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
-                    quality = "1080p",
-                    label = "HLS 1080p (Vessel Doğrudan)",
-                    kind = "hls",
-                    language = "tr",
-                    pluginId = pluginId
-                ),
-                VesselStreamLink(
-                    url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
-                    quality = "720p",
-                    label = "MP4 720p (Yedek Akış)",
-                    kind = "mp4",
-                    language = "tr",
-                    pluginId = pluginId
+            if (c == null || !isNativeEngineReady) {
+                throw IllegalStateException(
+                    engineInitError?.let { "Vessel motoru başlatılamadı: $it" }
+                        ?: "Vessel motoru hazır değil. Lütfen tekrar deneyin."
                 )
-            )
+            }
+            val json = try {
+                c.getStreamsJson(pluginId, streamId)
+            } catch (err: Throwable) {
+                throw IllegalStateException("Yayın akışları alınamadı: ${err.message ?: err.toString()}", err)
+            }
+            val parsed = if (json.isBlank()) emptyList() else parseStreamsJson(json, pluginId)
+            if (parsed.isEmpty()) {
+                throw IllegalStateException("Bu içerik için oynatılabilir yayın akışı bulunamadı.")
+            }
+            parsed
         }
     }
 
@@ -595,5 +654,9 @@ class VesselEngineManager(
                 )
             }
         }
+    }
+
+    companion object {
+        private const val SEARCH_TIMEOUT_MS = 20_000L
     }
 }
