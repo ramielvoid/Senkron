@@ -38,6 +38,7 @@ sealed interface RoomEvent {
     data object CloseRoom : RoomEvent
     data class ShowMessage(val message: String, val isError: Boolean = false) : RoomEvent
     data class FloatingReaction(val emoji: String, val id: Long) : RoomEvent
+    data class NewChatMessage(val message: ChatMessage, val eventId: Long) : RoomEvent
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -61,7 +62,9 @@ class RoomViewModel(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    private var hasLoadedMessagesOnce = false
     private var lastReactionIdSeen: String? = null
+    private var lastChatIdSeen: String? = null
 
     val roomState: StateFlow<UiState<Room?>> = repository.observeRoom(currentUserId, roomId)
         .map<Room?, UiState<Room?>> { UiState.Success(it) }
@@ -88,16 +91,32 @@ class RoomViewModel(
             repository.observeMessages(currentUserId, roomId, visibility)
                 .map<List<ChatMessage>, UiState<List<ChatMessage>>> { list ->
                     val latestReaction = list.lastOrNull { it.kindEnum == MessageKind.REACTION }
-                    if (latestReaction != null && latestReaction.id != lastReactionIdSeen) {
-                        val isInitialLoad = lastReactionIdSeen == null
-                        lastReactionIdSeen = latestReaction.id
-                        if (!isInitialLoad) {
+                    val latestChat = list.lastOrNull { it.kindEnum == MessageKind.CHAT }
+
+                    if (!hasLoadedMessagesOnce) {
+                        hasLoadedMessagesOnce = true
+                        lastReactionIdSeen = latestReaction?.id
+                        lastChatIdSeen = latestChat?.id
+                    } else {
+                        if (latestReaction != null && latestReaction.id != lastReactionIdSeen) {
+                            lastReactionIdSeen = latestReaction.id
                             _events.tryEmit(
                                 RoomEvent.FloatingReaction(
                                     emoji = latestReaction.text,
                                     id = System.nanoTime()
                                 )
                             )
+                        }
+                        if (latestChat != null && latestChat.id != lastChatIdSeen) {
+                            lastChatIdSeen = latestChat.id
+                            if (latestChat.senderId != currentUserId) {
+                                _events.tryEmit(
+                                    RoomEvent.NewChatMessage(
+                                        message = latestChat,
+                                        eventId = System.nanoTime()
+                                    )
+                                )
+                            }
                         }
                     }
                     UiState.Success(list)

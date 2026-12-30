@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -41,6 +42,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -82,16 +84,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -112,6 +118,7 @@ import com.example.data.Room
 import com.example.data.RoomMember
 import com.example.data.UiState
 import com.example.data.VideoSourceType
+import com.example.ui.audio.WaterDropSoundPlayer
 import com.example.ui.components.EmojiBurstEvent
 import com.example.ui.components.EmojiBurstOverlay
 import com.example.ui.components.LiveSyncPill
@@ -131,6 +138,7 @@ import com.example.ui.theme.TealSyncContainer
 import com.example.ui.theme.VioletRoom
 import com.example.ui.viewmodel.RoomEvent
 import com.example.ui.viewmodel.RoomViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class RoomTab(val label: String) {
@@ -169,10 +177,16 @@ fun RoomScreen(
     var isFullscreen by remember { mutableStateOf(false) }
     var showFullscreenChat by remember { mutableStateOf(false) }
     var showFullscreenEmojiPicker by remember { mutableStateOf(false) }
+    var autoFocusFullscreenChat by remember { mutableStateOf(false) }
+    var incomingBubble by remember { mutableStateOf<Pair<ChatMessage, Long>?>(null) }
     var showAddVideoSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showInviteFriendsSheet by remember { mutableStateOf(false) }
     var activeEmojiBursts by remember { mutableStateOf<List<EmojiBurstEvent>>(emptyList()) }
+
+    val waterDropPlayer = remember(context) { WaterDropSoundPlayer(context.applicationContext) }
+    val latestIsFullscreen by rememberUpdatedState(isFullscreen)
+    val latestShowFullscreenChat by rememberUpdatedState(showFullscreenChat)
 
     val view = LocalView.current
     val activity = remember(context) { context.findActivity() }
@@ -182,6 +196,8 @@ fun RoomScreen(
         if (!isFullscreen) {
             showFullscreenChat = false
             showFullscreenEmojiPicker = false
+            autoFocusFullscreenChat = false
+            incomingBubble = null
         }
         val act = activity ?: return@LaunchedEffect
         val window = act.window
@@ -216,6 +232,13 @@ fun RoomScreen(
         }
     }
 
+    LaunchedEffect(incomingBubble?.second) {
+        if (incomingBubble != null) {
+            delay(5500L)
+            incomingBubble = null
+        }
+    }
+
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
             when (event) {
@@ -223,6 +246,12 @@ fun RoomScreen(
                 is RoomEvent.ShowMessage -> snackbarHostState.showSnackbar(event.message)
                 is RoomEvent.FloatingReaction -> {
                     activeEmojiBursts = (activeEmojiBursts + EmojiBurstEvent(event.id, event.emoji)).takeLast(6)
+                }
+                is RoomEvent.NewChatMessage -> {
+                    scope.launch { waterDropPlayer.play() }
+                    if (latestIsFullscreen && !latestShowFullscreenChat) {
+                        incomingBubble = event.message to event.eventId
+                    }
                 }
             }
         }
@@ -333,6 +362,59 @@ fun RoomScreen(
                                 onAddVideoClick = { showAddVideoSheet = true },
                                 modifier = Modifier.fillMaxSize()
                             )
+
+                            // Fullscreen top-left minimal speech bubble for incoming chat messages
+                            val bubbleMessage = incomingBubble?.first
+                            AnimatedVisibility(
+                                visible = bubbleMessage != null && !showFullscreenChat,
+                                enter = fadeIn() + scaleIn(initialScale = 0.88f),
+                                exit = fadeOut() + scaleOut(targetScale = 0.92f),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                                    .padding(top = 12.dp, start = 14.dp, end = 14.dp)
+                            ) {
+                                if (bubbleMessage != null) {
+                                    val bubbleShape = RoundedCornerShape(
+                                        topStart = 18.dp,
+                                        topEnd = 18.dp,
+                                        bottomEnd = 18.dp,
+                                        bottomStart = 4.dp
+                                    )
+                                    Surface(
+                                        color = Color(0xDD11151E),
+                                        shape = bubbleShape,
+                                        shadowElevation = 6.dp,
+                                        border = BorderStroke(1.dp, TealSync.copy(alpha = 0.6f)),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .widthIn(min = 64.dp, max = 270.dp)
+                                            .clip(bubbleShape)
+                                            .clickable {
+                                                incomingBubble = null
+                                                showFullscreenEmojiPicker = false
+                                                showFullscreenChat = true
+                                                autoFocusFullscreenChat = true
+                                            }
+                                            .testTag("fullscreen_message_bubble")
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.CenterStart,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                                        ) {
+                                            Text(
+                                                text = bubbleMessage.text,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = FontWeight.Medium
+                                                ),
+                                                color = Color.White,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
 
                             // Fullscreen floating Emoji & Chat buttons (top-right, clear of bottom controls)
                             if (!showFullscreenChat) {
@@ -507,6 +589,8 @@ fun RoomScreen(
                                             messagesState = messagesState,
                                             currentUserId = viewModel.currentUserId,
                                             onSendMessage = { viewModel.sendChatMessage(it) },
+                                            autoFocusInput = autoFocusFullscreenChat,
+                                            onAutoFocusConsumed = { autoFocusFullscreenChat = false },
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
@@ -1089,10 +1173,14 @@ private fun ChatPanel(
     messagesState: UiState<List<ChatMessage>>,
     currentUserId: String,
     onSendMessage: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    autoFocusInput: Boolean = false,
+    onAutoFocusConsumed: () -> Unit = {}
 ) {
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     val chatMessages = (messagesState as? UiState.Success)?.data
         ?.filter { it.kindEnum != MessageKind.REACTION }
@@ -1101,6 +1189,15 @@ private fun ChatPanel(
     LaunchedEffect(chatMessages.size) {
         if (chatMessages.isNotEmpty()) {
             listState.animateScrollToItem(chatMessages.lastIndex)
+        }
+    }
+
+    LaunchedEffect(autoFocusInput) {
+        if (autoFocusInput) {
+            delay(180L)
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+            onAutoFocusConsumed()
         }
     }
 
@@ -1195,6 +1292,7 @@ private fun ChatPanel(
                     ),
                     modifier = Modifier
                         .weight(1f)
+                        .focusRequester(focusRequester)
                         .testTag("chat_message_input")
                 )
                 Spacer(modifier = Modifier.width(8.dp))
