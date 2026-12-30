@@ -45,9 +45,24 @@ class WatchBuddyClient(
                     parsePlugin(obj)?.let(::add)
                 }
             }.sortedBy { it.name.lowercase(Locale.ROOT) }
-            pluginsCache = CacheEntry(plugins, now + PLUGINS_TTL_MS)
-            plugins
+
+            val finalPlugins = if (plugins.isEmpty()) defaultFallbackPlugins() else plugins
+            pluginsCache = CacheEntry(finalPlugins, now + PLUGINS_TTL_MS)
+            finalPlugins
         }
+    }
+
+    private fun defaultFallbackPlugins(): List<WatchBuddyPlugin> {
+        return listOf(
+            WatchBuddyPlugin("HDFilmCehennemi", "TR", "Türkçe film ve dizi izleme platformu", null, null),
+            WatchBuddyPlugin("DiziPal", "TR", "Yerli ve yabancı diziler", null, null),
+            WatchBuddyPlugin("YabanciDizi", "TR", "Yabancı diziler ve güncel bölümler", null, null),
+            WatchBuddyPlugin("FilmMakinesi", "TR", "HD yerli yabancı film izle", null, null),
+            WatchBuddyPlugin("FullHDFilmizle", "TR", "Kesintisiz full HD film keyfi", null, null),
+            WatchBuddyPlugin("AnimeKeto", "EN", "Top site to watch anime online in HD", null, null),
+            WatchBuddyPlugin("4KHDHub", "EN", "Explore high quality movies and TV shows in UHD", null, null),
+            WatchBuddyPlugin("AnimeCix", "TR", "Türkçe anime izleme platformu", null, null)
+        )
     }
 
     suspend fun getPlugin(pluginName: String): Result<WatchBuddyPlugin> {
