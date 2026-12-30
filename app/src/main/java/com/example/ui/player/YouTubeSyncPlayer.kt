@@ -2,16 +2,12 @@ package com.example.ui.player
 
 import android.annotation.SuppressLint
 import android.content.Intent
-import android.graphics.Color as AndroidColor
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
-import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Forward10
@@ -47,10 +42,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +59,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.MediaUrlParser
 import com.example.data.Room
@@ -69,157 +67,55 @@ import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianOverlay
 import com.example.ui.theme.TealSync
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
 import kotlin.math.abs
 
-private class SenkronYTBridge(
-    private val mainHandler: Handler,
-    private val onReady: () -> Unit,
-    private val onProgress: (posMs: Long, durMs: Long) -> Unit,
-    private val onError: (errorCode: Int) -> Unit
-) {
-    @JavascriptInterface
-    fun onPlayerReady() {
-        mainHandler.post { onReady() }
-    }
-
-    @JavascriptInterface
-    fun onPlayerProgress(positionSeconds: Double, durationSeconds: Double) {
-        val pos = (positionSeconds * 1000.0).toLong().coerceAtLeast(0L)
-        val dur = (durationSeconds * 1000.0).toLong().coerceAtLeast(0L)
-        mainHandler.post { onProgress(pos, dur) }
-    }
-
-    @JavascriptInterface
-    fun onPlayerError(code: Int) {
-        mainHandler.post { onError(code) }
-    }
+private fun mapPlaybackRate(rate: Double): PlayerConstants.PlaybackRate = when {
+    rate <= 0.35 -> PlayerConstants.PlaybackRate.RATE_0_25
+    rate <= 0.65 -> PlayerConstants.PlaybackRate.RATE_0_5
+    rate <= 0.85 -> PlayerConstants.PlaybackRate.RATE_0_75
+    rate <= 1.15 -> PlayerConstants.PlaybackRate.RATE_1
+    rate <= 1.35 -> PlayerConstants.PlaybackRate.RATE_1_25
+    rate <= 1.75 -> PlayerConstants.PlaybackRate.RATE_1_5
+    else -> PlayerConstants.PlaybackRate.RATE_2
 }
 
-private fun buildYouTubeEmbedHtml(
-    videoId: String,
-    originHost: String,
-    useNoCookie: Boolean
-): String {
-    val safeId = videoId.replace(Regex("[^a-zA-Z0-9_-]"), "")
-    val safeOrigin = "https://$originHost"
-    val embedHost = if (useNoCookie) "https://www.youtube-nocookie.com" else "https://www.youtube.com"
-    val iframeSrc =
-        "$embedHost/embed/$safeId?enablejsapi=1&playsinline=1&controls=0&rel=0&modestbranding=1&disablekb=1&iv_load_policy=3&origin=$safeOrigin&widget_referrer=$safeOrigin"
-    return """
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-            <meta name="referrer" content="strict-origin-when-cross-origin">
-            <style>
-                html, body {
-                    margin: 0;
-                    padding: 0;
-                    width: 100%;
-                    height: 100%;
-                    background-color: #0B0E14;
-                    overflow: hidden;
-                }
-                #player {
-                    position: absolute;
-                    top: 0;
-                    left: 0;
-                    width: 100%;
-                    height: 100%;
-                    border: 0;
-                }
-            </style>
-        </head>
-        <body>
-            <iframe
-                id="player"
-                src="$iframeSrc"
-                referrerpolicy="strict-origin-when-cross-origin"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-                allowfullscreen
-                frameborder="0">
-            </iframe>
-            <script src="https://www.youtube.com/iframe_api"></script>
-            <script>
-                var player;
-                var isReady = false;
-                var pendingAction = null;
-                var progressTimer = null;
-
-                function attachPlayer() {
-                    if (player || typeof YT === 'undefined' || !YT.Player) return;
-                    player = new YT.Player('player', {
-                        events: {
-                            'onReady': function() {
-                                isReady = true;
-                                if (window.SenkronYT) window.SenkronYT.onPlayerReady();
-                                if (pendingAction) {
-                                    var a = pendingAction;
-                                    pendingAction = null;
-                                    syncState(a.playing, a.posSec, a.rate);
-                                }
-                                if (progressTimer) clearInterval(progressTimer);
-                                progressTimer = setInterval(function() {
-                                    if (player && isReady && typeof player.getCurrentTime === 'function') {
-                                        var pos = player.getCurrentTime() || 0;
-                                        var dur = player.getDuration() || 0;
-                                        if (window.SenkronYT) window.SenkronYT.onPlayerProgress(pos, dur);
-                                    }
-                                }, 500);
-                            },
-                            'onError': function(e) {
-                                if (window.SenkronYT) window.SenkronYT.onPlayerError(e && e.data ? e.data : -1);
-                            }
-                        }
-                    });
-                }
-
-                function onYouTubeIframeAPIReady() {
-                    attachPlayer();
-                }
-
-                function syncState(playing, posSec, rate) {
-                    if (!isReady || !player) {
-                        pendingAction = { playing: playing, posSec: posSec, rate: rate };
-                        return;
-                    }
-                    try {
-                        var current = (typeof player.getCurrentTime === 'function') ? player.getCurrentTime() : 0;
-                        if (Math.abs(current - posSec) > 1.8) {
-                            player.seekTo(posSec, true);
-                        }
-                        if (typeof player.setPlaybackRate === 'function' && rate > 0) {
-                            player.setPlaybackRate(rate);
-                        }
-                        if (playing) {
-                            player.playVideo();
-                        } else {
-                            player.pauseVideo();
-                        }
-                    } catch (err) {}
-                }
-
-                function forceSeek(posSec) {
-                    if (isReady && player) {
-                        try { player.seekTo(posSec, true); } catch (err) {}
-                    }
-                }
-            </script>
-        </body>
-        </html>
-    """.trimIndent()
-}
-
-private fun cleanWebViewUserAgent(rawUa: String?): String {
-    val fallback =
-        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-    if (rawUa.isNullOrBlank()) return fallback
-    // Strip the WebView '; wv' marker so YouTube embeds use the standard mobile browser flow
-    return rawUa.replace("; wv)", ")").replace("; wv;", ";").replace("Version/4.0 ", "")
+private fun findInnerWebView(view: View): WebView? {
+    if (view is WebView) return view
+    if (view is ViewGroup) {
+        for (i in 0 until view.childCount) {
+            findInnerWebView(view.getChildAt(i))?.let { return it }
+        }
+    }
+    return null
 }
 
 @SuppressLint("SetJavaScriptEnabled")
+private fun configureHardwareVideoRendering(playerView: YouTubePlayerView) {
+    // Ensure Chromium renders video frames via GPU hardware compositor instead of black surface
+    playerView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+    findInnerWebView(playerView)?.apply {
+        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            val rawUa = userAgentString
+            if (!rawUa.isNullOrBlank()) {
+                userAgentString = rawUa
+                    .replace("; wv)", ")")
+                    .replace("; wv;", ";")
+                    .replace("Version/4.0 ", "")
+            }
+        }
+    }
+}
+
 @Composable
 fun YouTubeSyncPlayer(
     room: Room,
@@ -232,24 +128,27 @@ fun YouTubeSyncPlayer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val appHost = remember(context) { context.packageName.ifBlank { "com.aistudio.senkronwatch.krmvqt" } }
-    val baseUrl = remember(appHost) { "https://$appHost/" }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val appHost = remember(context) {
+        context.packageName.ifBlank { "com.aistudio.senkronwatch.krmvqt" }
+    }
 
-    val videoId = room.youtubeId?.takeIf { MediaUrlParser.isSafeYouTubeId(it) }
+    val safeVideoId = room.youtubeId?.takeIf { MediaUrlParser.isSafeYouTubeId(it) }
         ?: MediaUrlParser.extractYouTubeId(room.mediaUrl)
+        ?: ""
 
-    var isReady by remember(videoId) { mutableStateOf(false) }
-    var ytErrorCode by remember(videoId) { mutableIntStateOf(0) }
-    var useNoCookie by remember(videoId) { mutableStateOf(false) }
-    var autoTriedFallback by remember(videoId) { mutableStateOf(false) }
-    var reloadKey by remember(videoId) { mutableIntStateOf(0) }
+    var playerRef by remember { mutableStateOf<YouTubePlayer?>(null) }
+    var loadedVideoId by remember { mutableStateOf<String?>(null) }
+    var isReady by remember { mutableStateOf(false) }
+    var errorMessage by remember(safeVideoId) { mutableStateOf<String?>(null) }
+    var reloadKey by remember { mutableIntStateOf(0) }
     var localPosMs by remember { mutableLongStateOf(0L) }
     var localDurMs by remember { mutableLongStateOf(0L) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var playerViewRef by remember { mutableStateOf<YouTubePlayerView?>(null) }
 
-    val safeVideoId = videoId ?: ""
-    val loadTag = "$safeVideoId|$useNoCookie|$reloadKey"
+    val latestRoom by rememberUpdatedState(room)
+    val latestVideoId by rememberUpdatedState(safeVideoId)
+    val latestOnProgress by rememberUpdatedState(onProgress)
 
     if (safeVideoId.isEmpty()) {
         Box(
@@ -268,23 +167,58 @@ fun YouTubeSyncPlayer(
         return
     }
 
-    // Apply synchronized state updates to YouTube IFrame API
-    LaunchedEffect(isReady, room.syncNonce, room.playing, room.positionMs, room.playbackRate, room.updatedAt, safeVideoId) {
-        val wv = webViewRef ?: return@LaunchedEffect
-        if (!isReady) return@LaunchedEffect
-        val posSec = room.estimatedPositionMs() / 1000.0
-        val playingFlag = if (room.playing) "true" else "false"
-        wv.evaluateJavascript("syncState($playingFlag, $posSec, ${room.playbackRate});", null)
+    // Load a new video seamlessly when room switches video without recreating the player view
+    LaunchedEffect(playerRef, isReady, safeVideoId) {
+        val player = playerRef ?: return@LaunchedEffect
+        if (!isReady || safeVideoId.isEmpty()) return@LaunchedEffect
+        if (loadedVideoId != safeVideoId) {
+            loadedVideoId = safeVideoId
+            errorMessage = null
+            val startSec = (latestRoom.estimatedPositionMs() / 1000f).coerceAtLeast(0f)
+            if (latestRoom.playing) {
+                player.loadVideo(safeVideoId, startSec)
+            } else {
+                player.cueVideo(safeVideoId, startSec)
+            }
+            player.setPlaybackRate(mapPlaybackRate(latestRoom.playbackRate))
+        }
     }
 
-    DisposableEffect(Unit) {
+    // Synchronize play / pause / seek / speed changes from Firestore
+    LaunchedEffect(
+        playerRef,
+        isReady,
+        room.syncNonce,
+        room.playing,
+        room.positionMs,
+        room.playbackRate,
+        room.updatedAt,
+        safeVideoId
+    ) {
+        val player = playerRef ?: return@LaunchedEffect
+        if (!isReady || loadedVideoId != safeVideoId) return@LaunchedEffect
+        val targetMs = room.estimatedPositionMs()
+        val driftMs = abs(localPosMs - targetMs)
+        if (driftMs > 1800L) {
+            player.seekTo((targetMs / 1000f).coerceAtLeast(0f))
+        }
+        player.setPlaybackRate(mapPlaybackRate(room.playbackRate))
+        if (room.playing) {
+            player.play()
+        } else {
+            player.pause()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, playerViewRef) {
+        val pv = playerViewRef
+        if (pv != null) {
+            lifecycleOwner.lifecycle.addObserver(pv)
+        }
         onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                removeJavascriptInterface("SenkronYT")
-                destroy()
+            if (pv != null) {
+                lifecycleOwner.lifecycle.removeObserver(pv)
             }
-            webViewRef = null
         }
     }
 
@@ -297,94 +231,115 @@ fun YouTubeSyncPlayer(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .background(Color.Black)
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        setBackgroundColor(AndroidColor.parseColor("#0B0E14"))
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            mediaPlaybackRequiresUserGesture = false
-                            allowFileAccess = false
-                            allowContentAccess = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            cacheMode = WebSettings.LOAD_DEFAULT
-                            userAgentString = cleanWebViewUserAgent(userAgentString)
-                        }
-                        webChromeClient = WebChromeClient()
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val host = request?.url?.host?.lowercase() ?: return true
-                                val allowed = host.endsWith("youtube.com") ||
-                                    host.endsWith("youtube-nocookie.com") ||
-                                    host.endsWith("googlevideo.com") ||
-                                    host.endsWith("ytimg.com") ||
-                                    host.endsWith("ggpht.com") ||
-                                    host.endsWith("gstatic.com") ||
-                                    host == appHost.lowercase()
-                                return !allowed
-                            }
-                        }
-                        addJavascriptInterface(
-                            SenkronYTBridge(
-                                mainHandler = mainHandler,
-                                onReady = {
-                                    isReady = true
-                                    ytErrorCode = 0
-                                },
-                                onProgress = { pos, dur ->
-                                    localPosMs = pos
-                                    if (dur > 0L) localDurMs = dur
-                                    onProgress(pos, dur)
-                                },
-                                onError = { code ->
-                                    if (!autoTriedFallback && (code == 152 || code == 153 || code == 150 || code == 101)) {
-                                        // Automatically retry once with privacy-enhanced embed host
-                                        autoTriedFallback = true
-                                        isReady = false
-                                        ytErrorCode = 0
-                                        useNoCookie = !useNoCookie
-                                    } else {
-                                        ytErrorCode = code
-                                    }
-                                }
-                            ),
-                            "SenkronYT"
-                        )
-                        loadDataWithBaseURL(
-                            baseUrl,
-                            buildYouTubeEmbedHtml(safeVideoId, appHost, useNoCookie),
-                            "text/html",
-                            "utf-8",
-                            null
-                        )
-                        tag = loadTag
-                        webViewRef = this
-                    }
-                },
-                update = { wv ->
-                    val currentTag = wv.tag as? String
-                    if (currentTag != loadTag) {
-                        wv.tag = loadTag
-                        isReady = false
-                        ytErrorCode = 0
-                        wv.loadDataWithBaseURL(
-                            baseUrl,
-                            buildYouTubeEmbedHtml(safeVideoId, appHost, useNoCookie),
-                            "text/html",
-                            "utf-8",
-                            null
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+            key(reloadKey) {
+                AndroidView(
+                    factory = { ctx ->
+                        YouTubePlayerView(ctx).apply {
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            enableAutomaticInitialization = false
+                            configureHardwareVideoRendering(this)
 
-            if (!isReady && ytErrorCode == 0) {
+                            val options = IFramePlayerOptions.Builder(ctx)
+                                .controls(0)
+                                .rel(0)
+                                .ivLoadPolicy(3)
+                                .ccLoadPolicy(0)
+                                .autoplay(0)
+                                .origin("https://$appHost")
+                                .build()
+
+                            initialize(
+                                object : AbstractYouTubePlayerListener() {
+                                    override fun onReady(youTubePlayer: YouTubePlayer) {
+                                        configureHardwareVideoRendering(this@apply)
+                                        playerRef = youTubePlayer
+                                        isReady = true
+                                        errorMessage = null
+                                        val vid = latestVideoId
+                                        if (vid.isNotEmpty()) {
+                                            loadedVideoId = vid
+                                            val startSec = (latestRoom.estimatedPositionMs() / 1000f)
+                                                .coerceAtLeast(0f)
+                                            if (latestRoom.playing) {
+                                                youTubePlayer.loadVideo(vid, startSec)
+                                            } else {
+                                                youTubePlayer.cueVideo(vid, startSec)
+                                            }
+                                            youTubePlayer.setPlaybackRate(
+                                                mapPlaybackRate(latestRoom.playbackRate)
+                                            )
+                                        }
+                                    }
+
+                                    override fun onCurrentSecond(
+                                        youTubePlayer: YouTubePlayer,
+                                        second: Float
+                                    ) {
+                                        val pos = (second * 1000f).toLong().coerceAtLeast(0L)
+                                        localPosMs = pos
+                                        latestOnProgress(pos, localDurMs)
+                                    }
+
+                                    override fun onVideoDuration(
+                                        youTubePlayer: YouTubePlayer,
+                                        duration: Float
+                                    ) {
+                                        val dur = (duration * 1000f).toLong().coerceAtLeast(0L)
+                                        if (dur > 0L) {
+                                            localDurMs = dur
+                                            latestOnProgress(localPosMs, dur)
+                                        }
+                                    }
+
+                                    override fun onError(
+                                        youTubePlayer: YouTubePlayer,
+                                        error: PlayerConstants.PlayerError
+                                    ) {
+                                        errorMessage = when (error) {
+                                            PlayerConstants.PlayerError.VIDEO_NOT_PLAYABLE_IN_EMBEDDED_PLAYER ->
+                                                "Bu video uygulama içinde gömülü oynatmaya izin vermiyor."
+                                            PlayerConstants.PlayerError.VIDEO_NOT_FOUND ->
+                                                "Bu video bulunamadı veya silinmiş."
+                                            PlayerConstants.PlayerError.INVALID_PARAMETER_IN_REQUEST ->
+                                                "Geçersiz video bağlantısı."
+                                            else ->
+                                                "YouTube oynatıcı yüklenemedi ($error)."
+                                        }
+                                    }
+                                },
+                                handleNetworkEvents = true,
+                                playerOptions = options
+                            )
+
+                            playerViewRef = this
+                        }
+                    },
+                    update = { pv ->
+                        // Keep hardware layer active after layout / orientation changes
+                        if (pv.layerType != View.LAYER_TYPE_HARDWARE) {
+                            configureHardwareVideoRendering(pv)
+                        }
+                    },
+                    onRelease = { pv ->
+                        lifecycleOwner.lifecycle.removeObserver(pv)
+                        pv.release()
+                        if (playerViewRef === pv) {
+                            playerViewRef = null
+                            playerRef = null
+                            loadedVideoId = null
+                            isReady = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (!isReady && errorMessage == null) {
                 CircularProgressIndicator(
                     color = CoralPrimary,
                     strokeWidth = 3.dp,
@@ -394,7 +349,7 @@ fun YouTubeSyncPlayer(
                 )
             }
 
-            if (ytErrorCode != 0) {
+            errorMessage?.let { msg ->
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -403,13 +358,8 @@ fun YouTubeSyncPlayer(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        val message = when (ytErrorCode) {
-                            101, 150, 152, 153 -> "Bu video uygulama içinde gömülü oynatmaya izin vermiyor (kod: $ytErrorCode)."
-                            100 -> "Bu video bulunamadı veya silinmiş."
-                            else -> "Oynatıcı yüklenirken bir hata oluştu ($ytErrorCode)."
-                        }
                         Text(
-                            text = message,
+                            text = msg,
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color.White,
                             textAlign = TextAlign.Center
@@ -421,9 +371,10 @@ fun YouTubeSyncPlayer(
                         ) {
                             Button(
                                 onClick = {
-                                    ytErrorCode = 0
+                                    errorMessage = null
                                     isReady = false
-                                    useNoCookie = !useNoCookie
+                                    playerRef = null
+                                    loadedVideoId = null
                                     reloadKey += 1
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = TealSync),
@@ -533,8 +484,8 @@ fun YouTubeSyncPlayer(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = {
-                            val targetSec = room.estimatedPositionMs() / 1000.0
-                            webViewRef?.evaluateJavascript("forceSeek($targetSec);", null)
+                            val targetSec = (room.estimatedPositionMs() / 1000f).coerceAtLeast(0f)
+                            playerRef?.seekTo(targetSec)
                         },
                         modifier = Modifier.testTag("yt_resync_button")
                     ) {

@@ -7,6 +7,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.hardware.display.DisplayManager
+import android.view.Display
+import android.view.Surface
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -81,6 +85,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -156,6 +161,33 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+private fun applyFullscreenOrientation(
+    activity: Activity?,
+    view: View,
+    fullscreen: Boolean
+) {
+    val act = activity ?: return
+    val controller = WindowCompat.getInsetsController(act.window, view)
+    if (fullscreen) {
+        val displayManager = act.getSystemService(DisplayManager::class.java)
+        val rotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        val alreadyLandscape = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+        // Snap straight to landscape if starting from portrait so rotation happens immediately on tap;
+        // LaunchedEffect switches to SENSOR_LANDSCAPE shortly after so tilting left/right flips cleanly.
+        act.requestedOrientation = if (alreadyLandscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+        act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+}
+
 @Composable
 fun RoomScreen(
     viewModel: RoomViewModel,
@@ -191,25 +223,34 @@ fun RoomScreen(
     val view = LocalView.current
     val activity = remember(context) { context.findActivity() }
 
-    // Automatically rotate to sensor landscape & hide system bars in fullscreen
+    fun setFullscreen(target: Boolean) {
+        if (isFullscreen == target) return
+        isFullscreen = target
+        if (!target) {
+            showFullscreenChat = false
+            showFullscreenEmojiPicker = false
+            autoFocusFullscreenChat = false
+            incomingBubble = null
+        }
+        applyFullscreenOrientation(activity, view, target)
+    }
+
+    // Keep system bars hidden and promote landscape lock to sensorLandscape so tilting flips left/right
     LaunchedEffect(isFullscreen) {
         if (!isFullscreen) {
             showFullscreenChat = false
             showFullscreenEmojiPicker = false
             autoFocusFullscreenChat = false
             incomingBubble = null
-        }
-        val act = activity ?: return@LaunchedEffect
-        val window = act.window
-        val controller = WindowCompat.getInsetsController(window, view)
-        if (isFullscreen) {
-            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
+            applyFullscreenOrientation(activity, view, false)
         } else {
-            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            controller.show(WindowInsetsCompat.Type.systemBars())
+            applyFullscreenOrientation(activity, view, true)
+            delay(350L)
+            activity?.let { act ->
+                if (latestIsFullscreen) {
+                    act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
+            }
         }
     }
 
@@ -227,7 +268,7 @@ fun RoomScreen(
         when {
             showFullscreenEmojiPicker -> showFullscreenEmojiPicker = false
             showFullscreenChat -> showFullscreenChat = false
-            isFullscreen -> isFullscreen = false
+            isFullscreen -> setFullscreen(false)
             else -> onBack()
         }
     }
@@ -341,28 +382,141 @@ fun RoomScreen(
                     val isHost = room.hostId == viewModel.currentUserId
                     val canControl = room.canControl(viewModel.currentUserId)
 
-                    if (isFullscreen) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(ObsidianBg)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(ObsidianBg)
+                    ) {
+                        // Single persistent player tree — never destroyed/recreated on fullscreen toggle
+                        BoxWithConstraints(
+                            modifier = if (isFullscreen) {
+                                Modifier.fillMaxSize()
+                            } else {
+                                Modifier
+                                    .fillMaxSize()
+                                    .windowInsetsPadding(WindowInsets.statusBars)
+                                    .windowInsetsPadding(WindowInsets.navigationBars)
+                            }
                         ) {
-                            RoomVideoViewport(
-                                room = room,
-                                canControl = canControl,
-                                isFullscreen = true,
-                                emojiBursts = activeEmojiBursts,
-                                onBurstFinished = { id ->
-                                    activeEmojiBursts = activeEmojiBursts.filterNot { it.id == id }
-                                },
-                                onToggleFullscreen = { isFullscreen = false },
-                                onTogglePlayPause = { viewModel.togglePlayPause(it) },
-                                onSeekTo = { viewModel.seekTo(it) },
-                                onProgress = { pos, dur -> viewModel.updateLocalProgress(pos, dur) },
-                                onAddVideoClick = { showAddVideoSheet = true },
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            val isWide = !isFullscreen && maxWidth >= 760.dp
 
+                            Row(modifier = Modifier.fillMaxSize()) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(if (isWide) 1.35f else 1f)
+                                        .fillMaxHeight()
+                                ) {
+                                    if (!isFullscreen) {
+                                        RoomTopHeader(
+                                            room = room,
+                                            onBack = onBack,
+                                            onCopyCode = { copyRoomCode(room.roomCode) },
+                                            onAddVideoClick = { showAddVideoSheet = true },
+                                            onSettingsClick = { showSettingsSheet = true }
+                                        )
+                                    }
+
+                                    key("room_video_viewport") {
+                                        RoomVideoViewport(
+                                            room = room,
+                                            canControl = canControl,
+                                            isFullscreen = isFullscreen,
+                                            emojiBursts = activeEmojiBursts,
+                                            onBurstFinished = { id ->
+                                                activeEmojiBursts = activeEmojiBursts.filterNot { it.id == id }
+                                            },
+                                            onToggleFullscreen = { setFullscreen(!isFullscreen) },
+                                            onTogglePlayPause = { viewModel.togglePlayPause(it) },
+                                            onSeekTo = { viewModel.seekTo(it) },
+                                            onProgress = { pos, dur -> viewModel.updateLocalProgress(pos, dur) },
+                                            onAddVideoClick = { showAddVideoSheet = true },
+                                            modifier = if (isFullscreen || isWide) {
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .weight(1f)
+                                            } else {
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(16f / 10f)
+                                            }
+                                        )
+                                    }
+
+                                    if (!isFullscreen) {
+                                        ReactionAndMediaStrip(
+                                            room = room,
+                                            onReaction = { viewModel.sendReaction(it) },
+                                            onCycleSpeed = {
+                                                if (canControl) {
+                                                    val next = when (room.playbackRate) {
+                                                        1.0 -> 1.25
+                                                        1.25 -> 1.5
+                                                        1.5 -> 2.0
+                                                        2.0 -> 0.75
+                                                        else -> 1.0
+                                                    }
+                                                    viewModel.changePlaybackRate(next)
+                                                }
+                                            },
+                                            canControl = canControl
+                                        )
+                                    }
+
+                                    if (!isFullscreen && !isWide) {
+                                        RoomSocialPanel(
+                                            room = room,
+                                            currentTab = currentTab,
+                                            onTabChange = { currentTab = it },
+                                            messagesState = messagesState,
+                                            queueState = queueState,
+                                            membersState = membersState,
+                                            currentUserId = viewModel.currentUserId,
+                                            canControl = canControl,
+                                            isHost = isHost,
+                                            onSendMessage = { viewModel.sendChatMessage(it) },
+                                            onAddVideoClick = { showAddVideoSheet = true },
+                                            onPlayQueueItem = { viewModel.playFromQueue(it) },
+                                            onRemoveQueueItem = { viewModel.removeFromQueue(it) },
+                                            onInviteFriendsClick = { showInviteFriendsSheet = true },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f)
+                                        )
+                                    }
+                                }
+
+                                if (isWide) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(1.dp)
+                                            .fillMaxHeight()
+                                            .background(BorderSubtle)
+                                    )
+
+                                    RoomSocialPanel(
+                                        room = room,
+                                        currentTab = currentTab,
+                                        onTabChange = { currentTab = it },
+                                        messagesState = messagesState,
+                                        queueState = queueState,
+                                        membersState = membersState,
+                                        currentUserId = viewModel.currentUserId,
+                                        canControl = canControl,
+                                        isHost = isHost,
+                                        onSendMessage = { viewModel.sendChatMessage(it) },
+                                        onAddVideoClick = { showAddVideoSheet = true },
+                                        onPlayQueueItem = { viewModel.playFromQueue(it) },
+                                        onRemoveQueueItem = { viewModel.removeFromQueue(it) },
+                                        onInviteFriendsClick = { showInviteFriendsSheet = true },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isFullscreen) {
                             // Fullscreen top-left minimal speech bubble for incoming chat messages
                             val bubbleMessage = incomingBubble?.first
                             AnimatedVisibility(
@@ -425,114 +579,114 @@ fun RoomScreen(
                                         .windowInsetsPadding(WindowInsets.safeDrawing)
                                         .padding(top = 12.dp, end = 14.dp)
                                 ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Surface(
-                                        color = if (showFullscreenEmojiPicker) CoralPrimary else Color(0xBB161B26),
-                                        shape = RoundedCornerShape(999.dp),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (showFullscreenEmojiPicker) CoralPrimary else BorderSubtle
-                                        ),
-                                        modifier = Modifier
-                                            .height(48.dp)
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .clickable {
-                                                showFullscreenEmojiPicker = !showFullscreenEmojiPicker
-                                                if (showFullscreenEmojiPicker) showFullscreenChat = false
-                                            }
-                                            .testTag("fullscreen_emoji_button")
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Surface(
+                                            color = if (showFullscreenEmojiPicker) CoralPrimary else Color(0xBB161B26),
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (showFullscreenEmojiPicker) CoralPrimary else BorderSubtle
+                                            ),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable {
+                                                    showFullscreenEmojiPicker = !showFullscreenEmojiPicker
+                                                    if (showFullscreenEmojiPicker) showFullscreenChat = false
+                                                }
+                                                .testTag("fullscreen_emoji_button")
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Mood,
-                                                contentDescription = "Emoji gönder",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "Emoji",
-                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                                color = Color.White
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 14.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Mood,
+                                                    contentDescription = "Emoji gönder",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Emoji",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+
+                                        Surface(
+                                            color = if (showFullscreenChat) TealSync else Color(0xBB161B26),
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (showFullscreenChat) TealSync else BorderSubtle
+                                            ),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable {
+                                                    showFullscreenChat = !showFullscreenChat
+                                                    if (showFullscreenChat) showFullscreenEmojiPicker = false
+                                                }
+                                                .testTag("fullscreen_chat_button")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 14.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Forum,
+                                                    contentDescription = "Sohbeti aç",
+                                                    tint = if (showFullscreenChat) ObsidianBg else Color.White,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Sohbet",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (showFullscreenChat) ObsidianBg else Color.White
+                                                )
+                                            }
                                         }
                                     }
 
-                                    Surface(
-                                        color = if (showFullscreenChat) TealSync else Color(0xBB161B26),
-                                        shape = RoundedCornerShape(999.dp),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (showFullscreenChat) TealSync else BorderSubtle
-                                        ),
-                                        modifier = Modifier
-                                            .height(48.dp)
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .clickable {
-                                                showFullscreenChat = !showFullscreenChat
-                                                if (showFullscreenChat) showFullscreenEmojiPicker = false
-                                            }
-                                            .testTag("fullscreen_chat_button")
+                                    AnimatedVisibility(
+                                        visible = showFullscreenEmojiPicker,
+                                        enter = fadeIn() + scaleIn(initialScale = 0.9f),
+                                        exit = fadeOut() + scaleOut(targetScale = 0.9f),
+                                        modifier = Modifier.padding(top = 8.dp)
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                        Surface(
+                                            color = Color(0xDD11151E),
+                                            shape = RoundedCornerShape(20.dp),
+                                            border = BorderStroke(1.dp, CoralPrimary.copy(alpha = 0.45f))
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Forum,
-                                                contentDescription = "Sohbeti aç",
-                                                tint = if (showFullscreenChat) ObsidianBg else Color.White,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "Sohbet",
-                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                                color = if (showFullscreenChat) ObsidianBg else Color.White
-                                            )
-                                        }
-                                    }
-                                }
-
-                                AnimatedVisibility(
-                                    visible = showFullscreenEmojiPicker,
-                                    enter = fadeIn() + scaleIn(initialScale = 0.9f),
-                                    exit = fadeOut() + scaleOut(targetScale = 0.9f),
-                                    modifier = Modifier.padding(top = 8.dp)
-                                ) {
-                                    Surface(
-                                        color = Color(0xDD11151E),
-                                        shape = RoundedCornerShape(20.dp),
-                                        border = BorderStroke(1.dp, CoralPrimary.copy(alpha = 0.45f))
-                                    ) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
-                                        ) {
-                                            FullscreenReactions.forEach { emoji ->
-                                                Box(
-                                                    modifier = Modifier
-                                                        .minimumInteractiveComponentSize()
-                                                        .size(48.dp)
-                                                        .clip(CircleShape)
-                                                        .clickable {
-                                                            viewModel.sendReaction(emoji)
-                                                            showFullscreenEmojiPicker = false
-                                                        }
-                                                        .testTag("fullscreen_reaction_$emoji"),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(text = emoji, fontSize = 22.sp)
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                            ) {
+                                                FullscreenReactions.forEach { emoji ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .size(48.dp)
+                                                            .clip(CircleShape)
+                                                            .clickable {
+                                                                viewModel.sendReaction(emoji)
+                                                                showFullscreenEmojiPicker = false
+                                                            }
+                                                            .testTag("fullscreen_reaction_$emoji"),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(text = emoji, fontSize = 22.sp)
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
                             }
 
                             // Slide-in translucent chat overlay in fullscreen
@@ -594,159 +748,6 @@ fun RoomScreen(
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
-                                }
-                            }
-                        }
-                    } else {
-                        BoxWithConstraints(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .windowInsetsPadding(WindowInsets.statusBars)
-                                .windowInsetsPadding(WindowInsets.navigationBars)
-                        ) {
-                            val isWide = maxWidth >= 760.dp
-
-                            if (isWide) {
-                                // Canonical side-by-side cinema + live chat layout for tablets/landscape
-                                Row(modifier = Modifier.fillMaxSize()) {
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1.35f)
-                                            .fillMaxHeight()
-                                    ) {
-                                        RoomTopHeader(
-                                            room = room,
-                                            onBack = onBack,
-                                            onCopyCode = { copyRoomCode(room.roomCode) },
-                                            onAddVideoClick = { showAddVideoSheet = true },
-                                            onSettingsClick = { showSettingsSheet = true }
-                                        )
-                                        RoomVideoViewport(
-                                            room = room,
-                                            canControl = canControl,
-                                            isFullscreen = false,
-                                            emojiBursts = activeEmojiBursts,
-                                            onBurstFinished = { id ->
-                                                activeEmojiBursts = activeEmojiBursts.filterNot { it.id == id }
-                                            },
-                                            onToggleFullscreen = { isFullscreen = true },
-                                            onTogglePlayPause = { viewModel.togglePlayPause(it) },
-                                            onSeekTo = { viewModel.seekTo(it) },
-                                            onProgress = { pos, dur -> viewModel.updateLocalProgress(pos, dur) },
-                                            onAddVideoClick = { showAddVideoSheet = true },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .weight(1f)
-                                        )
-                                        ReactionAndMediaStrip(
-                                            room = room,
-                                            onReaction = { viewModel.sendReaction(it) },
-                                            onCycleSpeed = {
-                                                if (canControl) {
-                                                    val next = when (room.playbackRate) {
-                                                        1.0 -> 1.25
-                                                        1.25 -> 1.5
-                                                        1.5 -> 2.0
-                                                        2.0 -> 0.75
-                                                        else -> 1.0
-                                                    }
-                                                    viewModel.changePlaybackRate(next)
-                                                }
-                                            },
-                                            canControl = canControl
-                                        )
-                                    }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .width(1.dp)
-                                            .fillMaxHeight()
-                                            .background(BorderSubtle)
-                                    )
-
-                                    RoomSocialPanel(
-                                        room = room,
-                                        currentTab = currentTab,
-                                        onTabChange = { currentTab = it },
-                                        messagesState = messagesState,
-                                        queueState = queueState,
-                                        membersState = membersState,
-                                        currentUserId = viewModel.currentUserId,
-                                        canControl = canControl,
-                                        isHost = isHost,
-                                        onSendMessage = { viewModel.sendChatMessage(it) },
-                                        onAddVideoClick = { showAddVideoSheet = true },
-                                        onPlayQueueItem = { viewModel.playFromQueue(it) },
-                                        onRemoveQueueItem = { viewModel.removeFromQueue(it) },
-                                        onInviteFriendsClick = { showInviteFriendsSheet = true },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                    )
-                                }
-                            } else {
-                                // Compact vertical theater layout: video pinned on top, chat & tabs below
-                                Column(modifier = Modifier.fillMaxSize()) {
-                                    RoomTopHeader(
-                                        room = room,
-                                        onBack = onBack,
-                                        onCopyCode = { copyRoomCode(room.roomCode) },
-                                        onAddVideoClick = { showAddVideoSheet = true },
-                                        onSettingsClick = { showSettingsSheet = true }
-                                    )
-                                    RoomVideoViewport(
-                                        room = room,
-                                        canControl = canControl,
-                                        isFullscreen = false,
-                                        emojiBursts = activeEmojiBursts,
-                                        onBurstFinished = { id ->
-                                            activeEmojiBursts = activeEmojiBursts.filterNot { it.id == id }
-                                        },
-                                        onToggleFullscreen = { isFullscreen = true },
-                                        onTogglePlayPause = { viewModel.togglePlayPause(it) },
-                                        onSeekTo = { viewModel.seekTo(it) },
-                                        onProgress = { pos, dur -> viewModel.updateLocalProgress(pos, dur) },
-                                        onAddVideoClick = { showAddVideoSheet = true },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(16f / 10f)
-                                    )
-                                    ReactionAndMediaStrip(
-                                        room = room,
-                                        onReaction = { viewModel.sendReaction(it) },
-                                        onCycleSpeed = {
-                                            if (canControl) {
-                                                val next = when (room.playbackRate) {
-                                                    1.0 -> 1.25
-                                                    1.25 -> 1.5
-                                                    1.5 -> 2.0
-                                                    2.0 -> 0.75
-                                                    else -> 1.0
-                                                }
-                                                viewModel.changePlaybackRate(next)
-                                            }
-                                        },
-                                        canControl = canControl
-                                    )
-                                    RoomSocialPanel(
-                                        room = room,
-                                        currentTab = currentTab,
-                                        onTabChange = { currentTab = it },
-                                        messagesState = messagesState,
-                                        queueState = queueState,
-                                        membersState = membersState,
-                                        currentUserId = viewModel.currentUserId,
-                                        canControl = canControl,
-                                        isHost = isHost,
-                                        onSendMessage = { viewModel.sendChatMessage(it) },
-                                        onAddVideoClick = { showAddVideoSheet = true },
-                                        onPlayQueueItem = { viewModel.playFromQueue(it) },
-                                        onRemoveQueueItem = { viewModel.removeFromQueue(it) },
-                                        onInviteFriendsClick = { showInviteFriendsSheet = true },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .weight(1f)
-                                    )
                                 }
                             }
                         }
