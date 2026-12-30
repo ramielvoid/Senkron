@@ -8,9 +8,12 @@ import android.view.ViewGroup
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.FrameLayout
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Forward10
@@ -33,12 +35,16 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,6 +52,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,10 +62,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -66,7 +75,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.MediaUrlParser
 import com.example.data.Room
-import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianOverlay
@@ -118,7 +126,6 @@ private fun forceChildrenMatchParent(view: View) {
 
 @SuppressLint("SetJavaScriptEnabled")
 private fun configureHardwareAndSizing(playerView: YouTubePlayerView, forceJsResize: Boolean) {
-    // Ensure all internal containers (including SixteenByNineFrameLayout & WebView) fill the exact parent bounds
     playerView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
     forceChildrenMatchParent(playerView)
     findInnerWebView(playerView)?.apply {
@@ -173,11 +180,16 @@ fun YouTubeSyncPlayer(
     var reloadKey by remember { mutableIntStateOf(0) }
     var localPosMs by remember { mutableLongStateOf(0L) }
     var localDurMs by remember { mutableLongStateOf(0L) }
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    var sliderPosition by remember { mutableFloatStateOf(0f) }
+    var isMuted by remember { mutableStateOf(false) }
+    var controlsVisible by remember { mutableStateOf(true) }
     var playerViewRef by remember { mutableStateOf<YouTubePlayerView?>(null) }
 
     val latestRoom by rememberUpdatedState(room)
     val latestVideoId by rememberUpdatedState(safeVideoId)
     val latestOnProgress by rememberUpdatedState(onProgress)
+    val latestIsDragging by rememberUpdatedState(isDraggingSlider)
 
     if (safeVideoId.isEmpty()) {
         Box(
@@ -207,6 +219,24 @@ fun YouTubeSyncPlayer(
         configureHardwareAndSizing(pv, forceJsResize = isReady)
     }
 
+    // Show controls briefly when entering fullscreen or pausing; auto-hide while playing in fullscreen
+    LaunchedEffect(isFullscreen) {
+        controlsVisible = true
+    }
+
+    LaunchedEffect(isFullscreen, controlsVisible, room.playing, isDraggingSlider) {
+        if (isFullscreen && controlsVisible && room.playing && !isDraggingSlider) {
+            delay(3200L)
+            controlsVisible = false
+        }
+    }
+
+    LaunchedEffect(playerRef, isReady, isMuted) {
+        val player = playerRef ?: return@LaunchedEffect
+        if (!isReady) return@LaunchedEffect
+        if (isMuted) player.mute() else player.unMute()
+    }
+
     // Load a new video seamlessly when room switches video without recreating the player view
     LaunchedEffect(playerRef, isReady, safeVideoId) {
         val player = playerRef ?: return@LaunchedEffect
@@ -214,6 +244,9 @@ fun YouTubeSyncPlayer(
         if (loadedVideoId != safeVideoId) {
             loadedVideoId = safeVideoId
             errorMessage = null
+            sliderPosition = 0f
+            localPosMs = 0L
+            localDurMs = 0L
             val startSec = (latestRoom.estimatedPositionMs() / 1000f).coerceAtLeast(0f)
             if (latestRoom.playing) {
                 player.loadVideo(safeVideoId, startSec)
@@ -262,97 +295,42 @@ fun YouTubeSyncPlayer(
         }
     }
 
-    val controlBarContent: @Composable () -> Unit = {
-        Row(
-            modifier = Modifier
+    val displayPosMs = if (isDraggingSlider && localDurMs > 0L) {
+        (sliderPosition * localDurMs).toLong()
+    } else {
+        localPosMs
+    }
+
+    val seekSlider: @Composable (Modifier) -> Unit = { sliderModifier ->
+        Slider(
+            value = sliderPosition,
+            onValueChange = { value ->
+                if (canControl) {
+                    isDraggingSlider = true
+                    sliderPosition = value
+                    controlsVisible = true
+                }
+            },
+            onValueChangeFinished = {
+                if (canControl && localDurMs > 0L) {
+                    val target = (sliderPosition * localDurMs).toLong()
+                    localPosMs = target
+                    onSeekTo(target)
+                }
+                isDraggingSlider = false
+            },
+            enabled = canControl && localDurMs > 0L,
+            colors = SliderDefaults.colors(
+                thumbColor = CoralPrimary,
+                activeTrackColor = CoralPrimary,
+                inactiveTrackColor = Color.White.copy(alpha = 0.28f),
+                disabledThumbColor = TealSync.copy(alpha = 0.7f),
+                disabledActiveTrackColor = TealSync.copy(alpha = 0.7f)
+            ),
+            modifier = sliderModifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = { onSeekTo((localPosMs - 10_000L).coerceAtLeast(0L)) },
-                    enabled = canControl,
-                    modifier = Modifier.testTag("yt_seek_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Replay10,
-                        contentDescription = stringResource(R.string.cd_seek_back),
-                        tint = if (canControl) Color.White else Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-
-                Surface(
-                    color = if (canControl) CoralPrimary else Color.White.copy(alpha = 0.16f),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = canControl) { onTogglePlayPause(localPosMs) }
-                        .testTag("yt_play_pause_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (room.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = stringResource(R.string.cd_play_pause),
-                            tint = Color.White,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = { onSeekTo(localPosMs + 10_000L) },
-                    enabled = canControl,
-                    modifier = Modifier.testTag("yt_seek_forward_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Forward10,
-                        contentDescription = stringResource(R.string.cd_seek_forward),
-                        tint = if (canControl) Color.White else Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "${MediaUrlParser.formatDuration(localPosMs)} / ${MediaUrlParser.formatDuration(localDurMs)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.85f)
-                )
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = {
-                        val targetSec = (room.estimatedPositionMs() / 1000f).coerceAtLeast(0f)
-                        playerRef?.seekTo(targetSec)
-                    },
-                    modifier = Modifier.testTag("yt_resync_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Sync,
-                        contentDescription = stringResource(R.string.action_resync),
-                        tint = TealSync,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = onToggleFullscreen,
-                    modifier = Modifier.testTag("yt_fullscreen_button")
-                ) {
-                    Icon(
-                        imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                        contentDescription = stringResource(R.string.cd_fullscreen),
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-        }
+                .testTag("yt_seek_slider")
+        )
     }
 
     val videoViewportContent: @Composable (Modifier) -> Unit = { boxModifier ->
@@ -384,6 +362,7 @@ fun YouTubeSyncPlayer(
                                         playerRef = youTubePlayer
                                         isReady = true
                                         errorMessage = null
+                                        if (isMuted) youTubePlayer.mute() else youTubePlayer.unMute()
                                         val vid = latestVideoId
                                         if (vid.isNotEmpty()) {
                                             loadedVideoId = vid
@@ -414,7 +393,13 @@ fun YouTubeSyncPlayer(
                                         second: Float
                                     ) {
                                         val pos = (second * 1000f).toLong().coerceAtLeast(0L)
-                                        localPosMs = pos
+                                        if (!latestIsDragging) {
+                                            localPosMs = pos
+                                            if (localDurMs > 0L) {
+                                                sliderPosition = (pos.toFloat() / localDurMs.toFloat())
+                                                    .coerceIn(0f, 1f)
+                                            }
+                                        }
                                         latestOnProgress(pos, localDurMs)
                                     }
 
@@ -425,6 +410,10 @@ fun YouTubeSyncPlayer(
                                         val dur = (duration * 1000f).toLong().coerceAtLeast(0L)
                                         if (dur > 0L) {
                                             localDurMs = dur
+                                            if (!latestIsDragging) {
+                                                sliderPosition = (localPosMs.toFloat() / dur.toFloat())
+                                                    .coerceIn(0f, 1f)
+                                            }
                                             latestOnProgress(localPosMs, dur)
                                         }
                                     }
@@ -466,6 +455,18 @@ fun YouTubeSyncPlayer(
                         }
                     },
                     modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Tap shield over the iframe in fullscreen so tapping anywhere toggles auto-hiding controls
+            if (isFullscreen && errorMessage == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { controlsVisible = !controlsVisible }
                 )
             }
 
@@ -558,27 +559,279 @@ fun YouTubeSyncPlayer(
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 52.dp)
+                    .padding(bottom = 100.dp)
                     .aspectRatio(16f / 9f)
             }
         )
 
-        Surface(
-            color = if (isFullscreen) Color(0x9911151E) else Color(0xFF11151E),
-            shape = if (isFullscreen) RoundedCornerShape(999.dp) else RoundedCornerShape(0.dp),
-            border = if (isFullscreen) BorderStroke(1.dp, BorderSubtle.copy(alpha = 0.7f)) else null,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .then(
-                    if (isFullscreen) {
-                        Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                    } else {
-                        Modifier
+        if (isFullscreen) {
+            // Auto-hiding unified fullscreen overlay matching DirectVideoPlayer
+            AnimatedVisibility(
+                visible = controlsVisible && errorMessage == null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { controlsVisible = false }
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0x880B0E14),
+                                    Color(0x220B0E14),
+                                    Color(0xCC0B0E14)
+                                )
+                            )
+                        )
+                ) {
+                    // Center playback controls
+                    Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                onSeekTo((localPosMs - 10_000L).coerceAtLeast(0L))
+                                controlsVisible = true
+                            },
+                            enabled = canControl,
+                            modifier = Modifier.testTag("yt_seek_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Replay10,
+                                contentDescription = stringResource(R.string.cd_seek_back),
+                                tint = if (canControl) Color.White else Color.White.copy(alpha = 0.4f),
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+
+                        Surface(
+                            color = if (canControl) CoralPrimary else Color.White.copy(alpha = 0.25f),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = canControl) {
+                                    onTogglePlayPause(localPosMs)
+                                    controlsVisible = true
+                                }
+                                .testTag("yt_play_pause_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (room.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = stringResource(R.string.cd_play_pause),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                onSeekTo(localPosMs + 10_000L)
+                                controlsVisible = true
+                            },
+                            enabled = canControl,
+                            modifier = Modifier.testTag("yt_seek_forward_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Forward10,
+                                contentDescription = stringResource(R.string.cd_seek_forward),
+                                tint = if (canControl) Color.White else Color.White.copy(alpha = 0.4f),
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
                     }
-                )
-                .fillMaxWidth()
-        ) {
-            controlBarContent()
+
+                    // Bottom seekbar & utilities
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        seekSlider(Modifier)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${MediaUrlParser.formatDuration(displayPosMs)} / ${MediaUrlParser.formatDuration(localDurMs)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = Color.White
+                            )
+
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            IconButton(
+                                onClick = {
+                                    val targetSec = (room.estimatedPositionMs() / 1000f).coerceAtLeast(0f)
+                                    playerRef?.seekTo(targetSec)
+                                },
+                                modifier = Modifier.testTag("yt_resync_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sync,
+                                    contentDescription = stringResource(R.string.action_resync),
+                                    tint = TealSync,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { isMuted = !isMuted },
+                                modifier = Modifier.testTag("yt_mute_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                    contentDescription = stringResource(R.string.cd_mute_toggle),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = onToggleFullscreen,
+                                modifier = Modifier.testTag("yt_fullscreen_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FullscreenExit,
+                                    contentDescription = stringResource(R.string.cd_fullscreen),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Normal mode control dock sitting cleanly below the 16:9 video with seekbar & controls
+            Surface(
+                color = Color(0xFF11151E),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    seekSlider(Modifier.padding(horizontal = 4.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { onSeekTo((localPosMs - 10_000L).coerceAtLeast(0L)) },
+                                enabled = canControl,
+                                modifier = Modifier.testTag("yt_seek_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Replay10,
+                                    contentDescription = stringResource(R.string.cd_seek_back),
+                                    tint = if (canControl) Color.White else Color.White.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            Surface(
+                                color = if (canControl) CoralPrimary else Color.White.copy(alpha = 0.16f),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = canControl) { onTogglePlayPause(localPosMs) }
+                                    .testTag("yt_play_pause_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (room.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = stringResource(R.string.cd_play_pause),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = { onSeekTo(localPosMs + 10_000L) },
+                                enabled = canControl,
+                                modifier = Modifier.testTag("yt_seek_forward_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Forward10,
+                                    contentDescription = stringResource(R.string.cd_seek_forward),
+                                    tint = if (canControl) Color.White else Color.White.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "${MediaUrlParser.formatDuration(displayPosMs)} / ${MediaUrlParser.formatDuration(localDurMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    val targetSec = (room.estimatedPositionMs() / 1000f).coerceAtLeast(0f)
+                                    playerRef?.seekTo(targetSec)
+                                },
+                                modifier = Modifier.testTag("yt_resync_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sync,
+                                    contentDescription = stringResource(R.string.action_resync),
+                                    tint = TealSync,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { isMuted = !isMuted },
+                                modifier = Modifier.testTag("yt_mute_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                    contentDescription = stringResource(R.string.cd_mute_toggle),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = onToggleFullscreen,
+                                modifier = Modifier.testTag("yt_fullscreen_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Fullscreen,
+                                    contentDescription = stringResource(R.string.cd_fullscreen),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
