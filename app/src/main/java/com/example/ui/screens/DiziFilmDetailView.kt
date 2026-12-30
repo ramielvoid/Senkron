@@ -179,10 +179,9 @@ private fun ContentDetailBody(
                 .background(ObsidianBg)
         ) {
             if (!backdropUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = rememberWatchBuddyImageRequest(backdropUrl),
+                HdPosterImage(
+                    url = backdropUrl,
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .matchParentSize()
                         .alpha(0.24f)
@@ -214,10 +213,9 @@ private fun ContentDetailBody(
                         .aspectRatio(0.67f)
                 ) {
                     if (!posterUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = rememberWatchBuddyImageRequest(posterUrl),
+                        HdPosterImage(
+                            url = posterUrl,
                             contentDescription = detail.title,
-                            contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {

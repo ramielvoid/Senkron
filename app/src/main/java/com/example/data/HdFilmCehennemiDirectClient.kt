@@ -430,33 +430,7 @@ class HdFilmCehennemiDirectClient(
             description = "Doğrudan hdfilmcehennemi.nl",
             favicon = "$BASE_URL/favicon.ico",
             mainUrl = BASE_URL,
-            mainPage = listOf(
-                WatchBuddyCategory(
-                    encodedUrl = "$BASE_URL/",
-                    encodedName = "Yeni Eklenenler",
-                    displayName = "Yeni Eklenenler"
-                ),
-                WatchBuddyCategory(
-                    encodedUrl = "$BASE_URL/filmler/",
-                    encodedName = "Filmler",
-                    displayName = "Filmler"
-                ),
-                WatchBuddyCategory(
-                    encodedUrl = "$BASE_URL/diziler/",
-                    encodedName = "Diziler",
-                    displayName = "Diziler"
-                ),
-                WatchBuddyCategory(
-                    encodedUrl = "$BASE_URL/tur/aksiyon/",
-                    encodedName = "Aksiyon",
-                    displayName = "Aksiyon"
-                ),
-                WatchBuddyCategory(
-                    encodedUrl = "$BASE_URL/tur/komedi/",
-                    encodedName = "Komedi",
-                    displayName = "Komedi"
-                )
-            )
+            mainPage = emptyList()
         )
 
         fun buildPagedUrl(rawUrl: String, page: Int): String {
@@ -555,11 +529,68 @@ class HdFilmCehennemiDirectClient(
         fun upgradePosterUrl(rawUrl: String?): String? {
             val clean = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val decoded = DirectSiteFallback.decodeHtmlEntities(clean)
-            return decoded
+            var out = decoded
                 // Upgrade low-res TMDB sizes to sharp w500
                 .replace(Regex("""/t/p/w(?:92|154|185|200|300|342)/"""), "/t/p/w500/")
-                // Remove common small resize query params (e.g. ?w=120&h=180)
-                .replace(Regex("""([?&])(?:w|width)=(?:[1-9]\d|1\d\d|2[0-4]\d)(?=&|$)"""), "$1w=500")
+                // Upgrade Cloudflare Image Resizing thumbnails
+                .replace(Regex("""/cdn-cgi/image/([^/]+)/""")) { m ->
+                    val opts = m.groupValues[1]
+                        .replace(Regex("""(?:width|w)=(?:[1-9]\d|1\d\d|2\d\d|3[0-4]\d)(?=,|$)"""), "width=500")
+                        .replace(Regex("""(?:^|,)(?:height|h)=(?:[1-9]\d|1\d\d|2\d\d|3[0-4]\d)(?=,|$)"""), "")
+                        .replace(Regex("""quality=(?:[1-5]\d|6\d)(?=,|$)"""), "quality=90")
+                        .trim(',')
+                    "/cdn-cgi/image/$opts/"
+                }
+                // Upgrade small resize query params (e.g. ?w=120&h=180&q=40)
+                .replace(Regex("""([?&])(?:w|width)=(?:[1-9]\d|1\d\d|2\d\d|3[0-4]\d)(?=&|$)"""), "$1w=500")
+                .replace(Regex("""([?&])(?:q|quality)=(?:[1-5]\d|6\d)(?=&|$)"""), "$1q=90")
+            // Drop small explicit height constraints when width was upgraded so aspect ratio stays natural
+            if (out.contains("w=500") || out.contains("width=500")) {
+                out = out.replace(Regex("""&(?:h|height)=(?:[1-9]\d|1\d\d|2\d\d|3[0-4]\d)(?=&|$)"""), "")
+                    .replace(Regex("""\?(?:h|height)=(?:[1-9]\d|1\d\d|2\d\d|3[0-4]\d)&"""), "?")
+            }
+            return out
+        }
+
+        /**
+         * Returns deduplicated poster URL candidates ordered highest-resolution first,
+         * always ending with the exact original URL so images never break on 404.
+         */
+        fun buildPosterCandidates(rawUrl: String?): List<String> {
+            val original = rawUrl?.trim()?.takeIf { it.isNotEmpty() }?.let(DirectSiteFallback::decodeHtmlEntities)
+                ?: return emptyList()
+            val upgraded = upgradePosterUrl(original) ?: original
+            val candidates = linkedSetOf<String>()
+
+            // 1. If upgradePosterUrl actually improved a resize transform (TMDB/Cloudflare/query), prefer it first
+            if (upgraded != original) {
+                candidates.add(upgraded)
+            }
+
+            // 2. Try common Turkish movie site / CDN full-size poster equivalents BEFORE any thumbnail URL
+            val pathReplacements = listOf(
+                Regex("""/poster/thumb/""", RegexOption.IGNORE_CASE) to listOf("/poster/cover/", "/poster/"),
+                Regex("""/thumb(?:s)?/""", RegexOption.IGNORE_CASE) to listOf("/cover/", "/large/", "/"),
+                Regex("""/(?:small|mini|tiny|sm|xs)/""", RegexOption.IGNORE_CASE) to listOf("/cover/", "/large/", "/")
+            )
+            for ((pattern, replacements) in pathReplacements) {
+                if (pattern.containsMatchIn(upgraded)) {
+                    for (rep in replacements) {
+                        val alt = upgraded.replace(pattern, rep)
+                        if (alt != upgraded && alt != original) candidates.add(alt)
+                    }
+                }
+            }
+            // 3. Strip thumbnail dimension/label suffixes before extension (e.g. -150x225.webp, -thumb.jpg, _small.jpg)
+            val suffixPattern = Regex("""(?:[-_](?:\d{2,3}x\d{2,3}|thumb|small|mini|sm|xs))(\.(?:jpe?g|png|webp|avif))(\?.*)?$""", RegexOption.IGNORE_CASE)
+            if (suffixPattern.containsMatchIn(upgraded)) {
+                val alt = upgraded.replace(suffixPattern, "$1$2")
+                if (alt != upgraded && alt != original) candidates.add(alt)
+            }
+
+            // 4. Always keep the exact original URL strictly LAST so images never break on 404
+            candidates.add(original)
+            return candidates.toList()
         }
 
         fun renumberVideoLinks(links: List<WatchBuddyVideoLink>): List<WatchBuddyVideoLink> {
@@ -625,14 +656,29 @@ class HdFilmCehennemiDirectClient(
                                 val title = DirectSiteFallback.stripTags(
                                     entry.optString("title", "").ifBlank { entry.optString("name", "") }
                                 ).ifBlank { continue }
-                                val rawPoster = listOf(
+                                val rawSrcset = entry.optString("srcset", "").trim().takeIf { it.isNotEmpty() && it != "null" }
+                                    ?.let(::pickLargestFromSrcset)
+                                val rawPosterCandidate = rawSrcset ?: listOf(
+                                    "poster_hd", "poster_full", "original_poster",
                                     "poster_large", "big_poster", "poster_url", "cover",
-                                    "backdrop", "poster", "image", "thumb"
+                                    "backdrop", "poster", "image", "img", "thumb"
                                 ).firstNotNullOfOrNull { key ->
                                     entry.optString(key, "").trim().takeIf { it.isNotEmpty() && it != "null" }
                                 }
+                                // Handle HTML <img ...> embedded inside a JSON poster field
+                                val rawPoster = rawPosterCandidate?.let { value ->
+                                    if (value.contains("<img", ignoreCase = true)) {
+                                        Regex("""(?:data-srcset|srcset)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                                            .find(value)?.groupValues?.get(1)?.let(::pickLargestFromSrcset)
+                                            ?: Regex("""(?:data-lazy-src|data-src|data-original|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                                                .find(value)?.groupValues?.get(1)?.trim()
+                                    } else {
+                                        value
+                                    }
+                                }
                                 val poster = rawPoster
-                                    ?.let { DirectSiteFallback.resolveUrl(it, origin) }
+                                    ?.takeUnless { it.startsWith("data:image", ignoreCase = true) }
+                                    ?.let { DirectSiteFallback.resolveUrl(DirectSiteFallback.decodeHtmlEntities(it), origin) }
                                     ?.let(::upgradePosterUrl)
                                 items.putIfAbsent(
                                     fullUrl,

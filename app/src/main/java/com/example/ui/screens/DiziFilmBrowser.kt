@@ -77,7 +77,10 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -85,6 +88,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.DeletedPluginRecord
+import com.example.data.HdFilmCehennemiDirectClient
 import com.example.data.WatchBuddyCategory
 import com.example.data.WatchBuddyClient
 import com.example.data.WatchBuddyCookieJar
@@ -255,16 +259,18 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
                         Text("Doğrula", color = CoralPrimary, fontWeight = FontWeight.Bold)
                     }
                 }
-                IconButton(
-                    onClick = { controller.refreshDirectHome() },
-                    enabled = !controller.isGlobalSearching,
-                    modifier = Modifier.testTag("watchbuddy_refresh_plugins_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Yenile",
-                        tint = TextSecondary
-                    )
+                if (activeQuery != null) {
+                    IconButton(
+                        onClick = { controller.refreshDirectHome() },
+                        enabled = !controller.isGlobalSearching,
+                        modifier = Modifier.testTag("watchbuddy_refresh_plugins_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Yenile",
+                            tint = TextSecondary
+                        )
+                    }
                 }
             }
         }
@@ -272,16 +278,41 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
         if (activeQuery != null) {
             GlobalSearchResultsSection(controller = controller)
         } else {
-            LazyColumn(
-                contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxSize()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 28.dp, vertical = 24.dp),
+                contentAlignment = Alignment.Center
             ) {
-                items(plugin.mainPage, key = { it.encodedUrl }) { category ->
-                    CategoryCarouselSection(
-                        controller = controller,
-                        plugin = plugin,
-                        category = category
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        color = ObsidianElevated,
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = CoralPrimary,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Film veya dizi ara",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "Yukarıdan arama yaptığında yalnızca o sonuçlar, içerik seçtiğinde ise yalnızca o içeriğin kaynakları çekilir.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                 }
             }
@@ -1054,10 +1085,9 @@ internal fun MediaPosterCard(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (!item.poster.isNullOrBlank()) {
-                AsyncImage(
-                    model = rememberWatchBuddyImageRequest(item.poster),
+                HdPosterImage(
+                    url = item.poster,
                     contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -1111,6 +1141,30 @@ internal fun MediaPosterCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun HdPosterImage(
+    url: String?,
+    contentDescription: String?,
+    modifier: Modifier = Modifier
+) {
+    val candidates = remember(url) { HdFilmCehennemiDirectClient.buildPosterCandidates(url) }
+    var candidateIdx by remember(url) { mutableIntStateOf(0) }
+    val activeUrl = candidates.getOrNull(candidateIdx) ?: url
+    if (!activeUrl.isNullOrBlank()) {
+        AsyncImage(
+            model = rememberWatchBuddyImageRequest(activeUrl),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            onError = {
+                if (candidateIdx < candidates.lastIndex) {
+                    candidateIdx++
+                }
+            },
+            modifier = modifier
+        )
     }
 }
 

@@ -775,6 +775,78 @@ class WatchBuddyTest {
         assertEquals("https://cdn.example/hls/master.m3u8", links.first().url)
         assertEquals("HLS Akış 1", links.first().name)
     }
+
+    @Test
+    fun diziFilmControllerDoesNotLoadCategoriesInBackground() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sharedPrefs = context.getSharedPreferences("test_no_bg_prefs", Context.MODE_PRIVATE)
+        sharedPrefs.edit().clear().commit()
+        val prefs = WatchBuddyPrefs(sharedPrefs)
+        var httpCalls = 0
+        val fakeHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                httpCalls++
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("".toResponseBody(null))
+                    .build()
+            }
+            .build()
+        val client = WatchBuddyClient(
+            baseUrl = "https://stream.watchbuddy.tv",
+            httpClient = fakeHttp,
+            directFallback = com.example.data.DirectSiteFallback(context = null, httpClient = fakeHttp)
+        )
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val controller = com.example.ui.screens.DiziFilmController(client, prefs, scope)
+
+        controller.ensureLoaded()
+        controller.ensureCategoryRowLoaded(
+            controller.directPlugin.name,
+            com.example.data.WatchBuddyCategory("https://www.hdfilmcehennemi.nl/", "Yeni", "Yeni")
+        )
+        controller.refreshDirectHome()
+
+        assertTrue(controller.directPlugin.mainPage.isEmpty())
+        assertEquals(0, httpCalls)
+    }
+
+    @Test
+    fun posterCandidatesUpgradeThumbAndCloudflareUrlsWithOriginalFallback() {
+        val thumbCandidates = com.example.data.HdFilmCehennemiDirectClient.buildPosterCandidates(
+            "https://www.hdfilmcehennemi.nl/uploads/poster/thumb/spider-man-2.webp"
+        )
+        assertEquals("https://www.hdfilmcehennemi.nl/uploads/poster/cover/spider-man-2.webp", thumbCandidates.first())
+        assertEquals("https://www.hdfilmcehennemi.nl/uploads/poster/thumb/spider-man-2.webp", thumbCandidates.last())
+
+        val cfCandidates = com.example.data.HdFilmCehennemiDirectClient.buildPosterCandidates(
+            "https://www.hdfilmcehennemi.nl/cdn-cgi/image/width=92,height=138,quality=50/uploads/poster/spidey.jpg"
+        )
+        assertEquals(
+            "https://www.hdfilmcehennemi.nl/cdn-cgi/image/width=500,quality=90/uploads/poster/spidey.jpg",
+            cfCandidates.first()
+        )
+        assertEquals(
+            "https://www.hdfilmcehennemi.nl/cdn-cgi/image/width=92,height=138,quality=50/uploads/poster/spidey.jpg",
+            cfCandidates.last()
+        )
+
+        val suffixCandidates = com.example.data.HdFilmCehennemiDirectClient.buildPosterCandidates(
+            "https://www.hdfilmcehennemi.nl/uploads/spider-man-150x225.jpg"
+        )
+        assertTrue(suffixCandidates.contains("https://www.hdfilmcehennemi.nl/uploads/spider-man.jpg"))
+        assertEquals("https://www.hdfilmcehennemi.nl/uploads/spider-man-150x225.jpg", suffixCandidates.last())
+
+        val jsonHtmlPoster = com.example.data.HdFilmCehennemiDirectClient.parseSearchJson(
+            """{"results":[{"title":"Örümcek Adam 2","slug":"orumcek-adam-2","poster":"<img src='/uploads/poster/thumb/spidey.jpg' srcset='/uploads/poster/cover/spidey.jpg 2x' />"}]}""",
+            "https://www.hdfilmcehennemi.nl"
+        )
+        assertEquals(1, jsonHtmlPoster.size)
+        assertEquals("https://www.hdfilmcehennemi.nl/uploads/poster/cover/spidey.jpg", jsonHtmlPoster.first().poster)
+    }
 }
 
 

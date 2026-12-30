@@ -181,7 +181,6 @@ class DiziFilmController(
     fun refreshDirectHome() {
         pluginsError = null
         pluginsNeedsVerification = false
-        categoryRows.clear()
         val activeQ = activeGlobalQuery
         if (activeQ != null) {
             runGlobalSearch(activeQ)
@@ -212,15 +211,11 @@ class DiziFilmController(
             DiziFilmRoute.Home -> {
                 if (activeGlobalQuery != null) {
                     runGlobalSearch(activeGlobalQuery!!)
-                } else {
-                    categoryRows.clear()
                 }
             }
             is DiziFilmRoute.PluginCatalog -> {
                 if (activePluginSearchQuery != null) {
                     runPluginSearch(route.plugin.name, activePluginSearchQuery!!)
-                } else {
-                    categoryRows.clear()
                 }
             }
             is DiziFilmRoute.ContentDetail -> {
@@ -230,7 +225,7 @@ class DiziFilmController(
                     retryFetchLinks(route.plugin.name)
                 }
             }
-            else -> categoryRows.clear()
+            else -> Unit
         }
     }
 
@@ -357,6 +352,7 @@ class DiziFilmController(
     }
 
     fun ensureCategoryRowLoaded(pluginName: String, category: WatchBuddyCategory) {
+        if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) return
         val key = categoryKey(pluginName, category)
         val existing = categoryRows[key]
         if (existing != null && existing !is CategoryRowState.Idle) return
@@ -386,21 +382,6 @@ class DiziFilmController(
                         )
                     }
                 )
-                if (res.isSuccess && HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
-                    val discovered = HdFilmCehennemiDirectClient.discoveredCategories
-                    if (discovered.size >= 2 && discovered != directPlugin.mainPage) {
-                        val readyState = categoryRows[key]
-                        if (readyState is CategoryRowState.Ready && category.encodedUrl.trimEnd('/') == directPlugin.mainUrl?.trimEnd('/')) {
-                            val firstKey = categoryKey(pluginName, discovered.first())
-                            categoryRows.putIfAbsent(firstKey, readyState)
-                        }
-                        val updated = directPlugin.copy(mainPage = discovered)
-                        directPlugin = updated
-                        activePluginDetail = updated
-                        activePlugins = listOf(updated)
-                        remotePlugins = listOf(updated)
-                    }
-                }
                 delay(360L)
             }
         }
