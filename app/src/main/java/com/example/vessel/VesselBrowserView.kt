@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
@@ -268,7 +269,33 @@ private fun VesselSubTabButton(
 private fun VesselCatalogTab(controller: VesselController) {
     if (controller.isLoadingHome && controller.homeShelves.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = CoralPrimary)
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(color = CoralPrimary)
+                Text("Vessel kataloğu yükleniyor...", color = TextSecondary)
+            }
+        }
+        return
+    }
+
+    if (controller.homeShelves.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ErrorRed, modifier = Modifier.size(36.dp))
+                Text(
+                    text = controller.homeError ?: controller.engineManager.engineInitError ?: "Katalog boş. Etkin bir Vessel eklentisi bulunamadı.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ErrorRed,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                OutlinedButton(onClick = { controller.loadHomeFeed() }) {
+                    Text("Tekrar Dene", color = TealSync, fontWeight = FontWeight.Bold)
+                }
+            }
         }
         return
     }
@@ -393,12 +420,43 @@ private fun VesselSearchTab(controller: VesselController) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     CircularProgressIndicator(color = TealSync)
-                    Text("Vessel eklentileri taranıyor...", color = TextSecondary)
+                    Text("Aranıyor: \"${controller.lastSearchQuery}\"", color = TextSecondary)
+                    Text("Vessel eklentileri taranıyor...", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                 }
             }
-        } else if (controller.searchResults.isEmpty() && controller.searchInput.isNotEmpty()) {
+        } else if (controller.searchError != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ErrorRed, modifier = Modifier.size(36.dp))
+                    Text(
+                        text = controller.searchError ?: "Arama hatası",
+                        color = ErrorRed,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                    Surface(color = TealSyncContainer, shape = RoundedCornerShape(12.dp)) {
+                        TextButton(onClick = { controller.runSearch(controller.lastSearchQuery) }) {
+                            Text("Tekrar Dene", color = TealSync, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        } else if (controller.searchResults.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(controller.searchError ?: "Sonuç bulunamadı", color = TextSecondary)
+                Text(
+                    text = if (controller.searchHasRun) {
+                        "Sonuç bulunamadı: \"${controller.lastSearchQuery}\""
+                    } else {
+                        "Film, dizi veya anime aramak için yazın."
+                    },
+                    color = TextSecondary,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
             }
         } else {
             LazyVerticalGrid(
