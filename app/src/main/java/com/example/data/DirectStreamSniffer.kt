@@ -40,9 +40,20 @@ object DirectStreamSniffer {
         return lower.contains(".m3u8") ||
             lower.contains(".m3u") ||
             lower.contains("master.txt") ||
+            lower.contains("playlist.txt") ||
             lower.contains("/hls/") ||
             lower.contains("/manifests/") ||
             lower.contains("playlist.m3u8")
+    }
+
+    fun isMp4Url(rawUrl: String): Boolean {
+        val lower = rawUrl.trim().lowercase(Locale.ROOT)
+        val path = lower.substringBefore("?").substringBefore("#")
+        return path.endsWith(".mp4") ||
+            path.endsWith(".m4v") ||
+            path.endsWith(".mov") ||
+            lower.contains(".mp4?") ||
+            lower.contains(".m4v?")
     }
 
     fun looksLikePlayableStream(rawUrl: String): Boolean {
@@ -52,11 +63,15 @@ object DirectStreamSniffer {
         val path = lower.substringBefore("?").substringBefore("#")
         return path.endsWith(".m3u8") ||
             path.endsWith(".mp4") ||
+            path.endsWith(".m4v") ||
+            path.endsWith(".mov") ||
             path.endsWith(".m3u") ||
             lower.contains(".m3u8?") ||
             lower.contains(".mp4?") ||
+            lower.contains(".m4v?") ||
             (lower.contains("/hls/") && (lower.contains("master") || lower.contains("playlist") || lower.contains("index") || lower.contains("chunklist"))) ||
             lower.contains("master.txt") ||
+            lower.contains("playlist.txt") ||
             lower.contains("/manifests/")
     }
 
@@ -65,15 +80,48 @@ object DirectStreamSniffer {
         context: Context,
         targetUrl: String,
         referer: String? = null,
-        timeoutMs: Long = 11_000L
+        timeoutMs: Long = 10_000L
     ): List<WatchBuddyVideoLink> = mutex.withLock {
         withContext(Dispatchers.Main) {
             val captured = linkedMapOf<String, WatchBuddyVideoLink>()
-            val firstHlsHit = CompletableDeferred<Unit>()
-            val pageFinished = CompletableDeferred<Unit>()
+            val firstStreamHit = CompletableDeferred<Unit>()
             val cm = runCatching { CookieManager.getInstance() }.getOrNull()
             cm?.setAcceptCookie(true)
             var wv: WebView? = null
+            var ua = WatchBuddyClient.ANDROID_CHROME_UA
+
+            fun recordCandidate(reqUrl: String, reqHeaders: Map<String, String>) {
+                val clean = reqUrl.trim()
+                if (!looksLikePlayableStream(clean) || captured.containsKey(clean)) return
+                val reqReferer = reqHeaders.entries
+                    .firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+                    ?.takeIf { it.isNotBlank() }
+                    ?: referer
+                    ?: targetUrl
+                val reqOrigin = reqHeaders.entries
+                    .firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value
+                    ?.takeIf { it.isNotBlank() }
+                    ?: DirectSiteFallback.extractOrigin(reqReferer)
+                val cookie = runCatching { cm?.getCookie(clean) }.getOrNull().orEmpty()
+
+                val extras = linkedMapOf<String, String>()
+                if (!reqOrigin.isNullOrBlank()) extras["Origin"] = reqOrigin
+                if (cookie.isNotBlank()) extras["Cookie"] = cookie
+
+                val isHls = isHlsUrl(clean)
+                val label = if (isHls) "HLS Akış ${captured.size + 1}" else "MP4 Akış ${captured.size + 1}"
+                captured[clean] = WatchBuddyVideoLink(
+                    name = label,
+                    url = clean,
+                    referer = reqReferer,
+                    userAgent = ua,
+                    extraHeaders = extras
+                )
+                if (!firstStreamHit.isCompleted) {
+                    firstStreamHit.complete(Unit)
+                }
+            }
+
             try {
                 wv = WebView(context.applicationContext).apply {
                     settings.apply {
@@ -86,72 +134,18 @@ object DirectStreamSniffer {
                         mediaPlaybackRequiresUserGesture = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     }
-                    val ua = settings.userAgentString?.takeIf { it.isNotBlank() }
+                    ua = settings.userAgentString?.takeIf { it.isNotBlank() }
                         ?: WatchBuddyClient.ANDROID_CHROME_UA
                     cm?.setAcceptThirdPartyCookies(this, true)
                     webChromeClient = WebChromeClient()
                     webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            if (!pageFinished.isCompleted) pageFinished.complete(Unit)
-                            // Gently trigger lazy player start buttons (rapidrame/closeload/plyr/video.js)
-                            view?.evaluateJavascript(
-                                """
-                                (function(){
-                                    try {
-                                        var selectors = [
-                                            '.vjs-big-play-button', '.plyr__control--overlaid', '.jw-icon-display',
-                                            '.play-btn', '.btn-play', '.play-button', '[data-play]',
-                                            '.video-play', '#play', 'button[aria-label*="play" i]'
-                                        ];
-                                        for (var i = 0; i < selectors.length; i++) {
-                                            var el = document.querySelector(selectors[i]);
-                                            if (el) { el.click(); break; }
-                                        }
-                                        var v = document.querySelector('video');
-                                        if (v && typeof v.play === 'function') { v.muted = true; v.play().catch(function(){}); }
-                                    } catch(e) {}
-                                })();
-                                """.trimIndent(),
-                                null
-                            )
-                        }
-
                         override fun shouldInterceptRequest(
                             view: WebView?,
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
                             val reqUrl = request?.url?.toString().orEmpty()
-                            if (looksLikePlayableStream(reqUrl) && !captured.containsKey(reqUrl)) {
-                                val headers = request?.requestHeaders.orEmpty()
-                                val reqReferer = headers.entries
-                                    .firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: referer
-                                    ?: targetUrl
-                                val reqOrigin = headers.entries
-                                    .firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: DirectSiteFallback.extractOrigin(reqReferer)
-                                val cookie = runCatching {
-                                    cm?.getCookie(reqUrl)
-                                }.getOrNull().orEmpty()
-
-                                val extras = linkedMapOf<String, String>()
-                                if (!reqOrigin.isNullOrBlank()) extras["Origin"] = reqOrigin
-                                if (cookie.isNotBlank()) extras["Cookie"] = cookie
-
-                                val isHls = isHlsUrl(reqUrl)
-                                val label = if (isHls) "HLS Akış ${captured.size + 1}" else "MP4 Akış ${captured.size + 1}"
-                                captured[reqUrl] = WatchBuddyVideoLink(
-                                    name = label,
-                                    url = reqUrl,
-                                    referer = reqReferer,
-                                    userAgent = ua,
-                                    extraHeaders = extras
-                                )
-                                if (isHls && !firstHlsHit.isCompleted) {
-                                    firstHlsHit.complete(Unit)
-                                }
+                            if (reqUrl.isNotEmpty()) {
+                                recordCandidate(reqUrl, request?.requestHeaders.orEmpty())
                             }
                             return super.shouldInterceptRequest(view, request)
                         }
@@ -163,7 +157,7 @@ object DirectStreamSniffer {
 
                         override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
                             handler?.cancel()
-                            if (!firstHlsHit.isCompleted) firstHlsHit.complete(Unit)
+                            if (!firstStreamHit.isCompleted) firstStreamHit.complete(Unit)
                         }
                     }
 
@@ -173,10 +167,46 @@ object DirectStreamSniffer {
                     loadUrl(targetUrl, initialHeaders)
                 }
 
-                withTimeoutOrNull(timeoutMs) { firstHlsHit.await() }
-                if (firstHlsHit.isCompleted) {
-                    // Brief grace period to catch secondary quality/dub playlists if requested together
-                    kotlinx.coroutines.delay(750L)
+                // Poll DOM <video>/<source> elements passively alongside network interception
+                val startedAt = System.currentTimeMillis()
+                while (!firstStreamHit.isCompleted && System.currentTimeMillis() - startedAt < timeoutMs) {
+                    val eval = CompletableDeferred<String>()
+                    wv.evaluateJavascript(
+                        """
+                        (function(){
+                            var urls = [];
+                            try {
+                                var vids = document.querySelectorAll('video, video source');
+                                for (var i = 0; i < vids.length; i++) {
+                                    var s = vids[i].currentSrc || vids[i].src || vids[i].getAttribute('src') || '';
+                                    if (s && s.indexOf('http') === 0) urls.push(s);
+                                }
+                                var metas = document.querySelectorAll('meta[property="og:video"], meta[property="og:video:secure_url"]');
+                                for (var j = 0; j < metas.length; j++) {
+                                    var c = metas[j].getAttribute('content') || '';
+                                    if (c && c.indexOf('http') === 0) urls.push(c);
+                                }
+                            } catch(e) {}
+                            return urls.join('\n');
+                        })();
+                        """.trimIndent()
+                    ) { res -> eval.complete(res.orEmpty()) }
+                    val rawUrls = withTimeoutOrNull(1_500L) { eval.await() }.orEmpty()
+                        .trim()
+                        .removeSurrounding("\"")
+                        .replace("\\n", "\n")
+                        .replace("\\/", "/")
+                    rawUrls.lineSequence().map { it.trim() }.filter { it.startsWith("http") }.forEach { u ->
+                        recordCandidate(u, mapOf("Referer" to targetUrl))
+                    }
+                    if (!firstStreamHit.isCompleted) {
+                        kotlinx.coroutines.delay(900L)
+                    }
+                }
+
+                if (firstStreamHit.isCompleted) {
+                    // Brief grace period to capture alternate quality/dub or companion MP4/HLS streams
+                    kotlinx.coroutines.delay(1_000L)
                 }
                 runCatching { cm?.flush() }
             } catch (_: Throwable) {
@@ -184,7 +214,13 @@ object DirectStreamSniffer {
             } finally {
                 runCatching { wv?.destroy() }
             }
-            captured.values.sortedBy { if (isHlsUrl(it.url)) 0 else 1 }
+            captured.values.sortedBy {
+                when {
+                    isHlsUrl(it.url) -> 0
+                    isMp4Url(it.url) -> 1
+                    else -> 2
+                }
+            }
         }
     }
 }

@@ -1358,7 +1358,8 @@ private fun WatchBuddyVerificationDialog(
                                     handler?.cancel()
                                 }
                             }
-                            loadUrl("${baseUrl.trimEnd('/')}/")
+                            val target = if (baseUrl.contains("?") || baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
+                            loadUrl(target)
                         }
                     },
                     onRelease = { view ->

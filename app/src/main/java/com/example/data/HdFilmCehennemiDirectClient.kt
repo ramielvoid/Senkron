@@ -323,10 +323,10 @@ class HdFilmCehennemiDirectClient(
                     if (collected.size >= 6) break
                 }
 
-                // 3. Passive WebView stream sniffer for JS-initialized HLS players (e.g. rapidrame/closeload/rplayer)
+                // 3. Passive WebView stream sniffer for JS-initialized HLS/MP4 players
                 val ctx = effectiveFetcher.androidContext
-                val hasHls = collected.values.any { DirectStreamSniffer.isHlsUrl(it.url) }
-                if (!hasHls && ctx != null) {
+                val hasPlayable = collected.values.any { DirectStreamSniffer.looksLikePlayableStream(it.url) }
+                if (!hasPlayable && ctx != null) {
                     val sniffTargets = if (iframeUrls.isNotEmpty()) {
                         iframeUrls.take(3) + pageUrl
                     } else {
@@ -334,9 +334,9 @@ class HdFilmCehennemiDirectClient(
                     }
                     for (sniffUrl in sniffTargets) {
                         val ref = if (sniffUrl == pageUrl) "$liveBaseUrl/" else pageUrl
-                        val sniffed = DirectStreamSniffer.sniffStreamUrls(ctx, sniffUrl, referer = ref, timeoutMs = 10_500L)
+                        val sniffed = DirectStreamSniffer.sniffStreamUrls(ctx, sniffUrl, referer = ref, timeoutMs = 10_000L)
                         sniffed.forEach { link -> collected.putIfAbsent(link.url, link) }
-                        if (collected.values.any { DirectStreamSniffer.isHlsUrl(it.url) }) break
+                        if (collected.values.any { DirectStreamSniffer.looksLikePlayableStream(it.url) }) break
                     }
                 }
 
@@ -850,14 +850,21 @@ class HdFilmCehennemiDirectClient(
             )
             val addCandidate: (String) -> Unit = { raw ->
                 val clean = DirectSiteFallback.decodeHtmlEntities(raw.trim())
-                val resolved = DirectSiteFallback.resolveUrl(clean, origin)
-                if (resolved != null) {
-                    val lower = resolved.lowercase(Locale.ROOT)
-                    if (
-                        (lower.startsWith("http://") || lower.startsWith("https://")) &&
-                        SKIP_IFRAME_HINTS.none { lower.contains(it) }
-                    ) {
-                        found.add(resolved)
+                // Ignore bare numeric IDs or tokens (e.g. data-video="12345") that aren't real URLs/paths
+                val looksLikeUrlOrPath = clean.startsWith("http://", ignoreCase = true) ||
+                    clean.startsWith("https://", ignoreCase = true) ||
+                    clean.startsWith("//") ||
+                    clean.startsWith("/")
+                if (looksLikeUrlOrPath) {
+                    val resolved = DirectSiteFallback.resolveUrl(clean, origin)
+                    if (resolved != null) {
+                        val lower = resolved.lowercase(Locale.ROOT)
+                        if (
+                            (lower.startsWith("http://") || lower.startsWith("https://")) &&
+                            SKIP_IFRAME_HINTS.none { lower.contains(it) }
+                        ) {
+                            found.add(resolved)
+                        }
                     }
                 }
             }

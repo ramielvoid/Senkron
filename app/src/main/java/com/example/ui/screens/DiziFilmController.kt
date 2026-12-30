@@ -554,7 +554,9 @@ class DiziFilmController(
             res.onSuccess { links ->
                 videoLinks = links
                 if (links.isEmpty()) {
-                    linksError = "Bu içerik için oynatılabilir kaynak bulunamadı."
+                    linksError = "Bu sayfada doğrudan oynatılabilir HLS/MP4 akışı bulunamadı. Oynatıcı doğrulama veya kullanıcı etkileşimi arkasında olabilir."
+                    linksNeedsVerification = true
+                    linksVerifyUrl = targetUrl
                 }
             }.onFailure { err ->
                 linksError = err.message ?: "Video kaynakları alınamadı."

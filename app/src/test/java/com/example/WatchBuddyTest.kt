@@ -847,6 +847,32 @@ class WatchBuddyTest {
         assertEquals(1, jsonHtmlPoster.size)
         assertEquals("https://www.hdfilmcehennemi.nl/uploads/poster/cover/spidey.jpg", jsonHtmlPoster.first().poster)
     }
+
+    @Test
+    fun playerIframeExtractorIgnoresBareNumericIdsAndSnifferMatchesMp4AndHls() {
+        val html = """
+            <html><body>
+              <button data-video="123456">Alternatif 1</button>
+              <iframe data-src="https://player.example.com/embed/99"></iframe>
+              <iframe src="/embed/local-player/"></iframe>
+            </body></html>
+        """.trimIndent()
+        val iframes = com.example.data.HdFilmCehennemiDirectClient.extractPlayerIframes(
+            html = html,
+            pageUrl = "https://www.hdfilmcehennemi.nl/orumcek-adam-2-izle/"
+        )
+        assertEquals(
+            listOf(
+                "https://player.example.com/embed/99",
+                "https://www.hdfilmcehennemi.nl/embed/local-player/"
+            ),
+            iframes
+        )
+        assertTrue(com.example.data.DirectStreamSniffer.looksLikePlayableStream("https://cdn.example.com/movie.mp4?token=1"))
+        assertTrue(com.example.data.DirectStreamSniffer.looksLikePlayableStream("https://cdn.example.com/movie.m4v"))
+        assertTrue(com.example.data.DirectStreamSniffer.looksLikePlayableStream("https://cdn.example.com/hls/playlist.txt"))
+        assertFalse(com.example.data.DirectStreamSniffer.looksLikePlayableStream("https://cdn.example.com/assets/bg.webm"))
+    }
 }
 
 
