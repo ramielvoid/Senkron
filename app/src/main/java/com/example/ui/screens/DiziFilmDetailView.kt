@@ -130,7 +130,7 @@ fun ContentDetailView(
                     message = controller.contentError ?: "Detay yüklenemedi.",
                     onRetry = { controller.openContentRetry(plugin, item) },
                     onVerify = if (controller.contentNeedsVerification) {
-                        { controller.openVerificationDialog() }
+                        { controller.openVerificationDialog(controller.contentVerifyUrl) }
                     } else null
                 )
             }
@@ -465,7 +465,7 @@ private fun SourcePickerAndActions(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (controller.linksNeedsVerification) {
-                            TextButton(onClick = { controller.openVerificationDialog() }) {
+                            TextButton(onClick = { controller.openVerificationDialog(controller.linksVerifyUrl) }) {
                                 Text("Erişimi Doğrula", color = TealSync, fontWeight = FontWeight.Bold)
                             }
                         }

@@ -120,7 +120,7 @@ fun DiziFilmTabContent(
 
     if (controller.showVerificationDialog) {
         WatchBuddyVerificationDialog(
-            baseUrl = WatchBuddyStreamResolver.BASE_URL,
+            baseUrl = controller.verificationUrl,
             onDismiss = { controller.dismissVerificationDialog() },
             onVerified = { controller.onVerificationCompleted() }
         )
@@ -872,7 +872,7 @@ private fun PluginCatalogView(
                             message = controller.pluginSearchError ?: "Arama hatası",
                             onRetry = { controller.runPluginSearch(plugin.name) },
                             onVerify = if (controller.pluginSearchNeedsVerification) {
-                                { controller.openVerificationDialog() }
+                                { controller.openVerificationDialog(controller.pluginSearchVerifyUrl) }
                             } else null
                         )
                     }
@@ -990,7 +990,7 @@ private fun CategoryCarouselSection(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = rowState.message,
@@ -998,6 +998,11 @@ private fun CategoryCarouselSection(
                         color = TextSecondary,
                         modifier = Modifier.weight(1f)
                     )
+                    if (rowState.verifyUrl != null) {
+                        TextButton(onClick = { controller.openVerificationDialog(rowState.verifyUrl) }) {
+                            Text("Doğrula", color = CoralPrimary, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     TextButton(onClick = { controller.retryCategoryRow(plugin.name, category) }) {
                         Text("Yenile", color = TealSync)
                     }

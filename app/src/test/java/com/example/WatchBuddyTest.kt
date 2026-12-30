@@ -10,6 +10,7 @@ import com.example.data.WatchBuddyPrefs
 import com.example.data.WatchBuddyStreamResolver
 import com.example.data.WatchBuddySubtitle
 import com.example.data.WatchBuddyVideoLink
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -152,7 +153,7 @@ class WatchBuddyTest {
                     .protocol(okhttp3.Protocol.HTTP_1_1)
                     .code(200)
                     .message("OK")
-                    .body(okhttp3.ResponseBody.create(null, bodyJson))
+                    .body(bodyJson.toResponseBody(null))
                     .build()
             }
             .build()
@@ -180,7 +181,7 @@ class WatchBuddyTest {
                     .code(403)
                     .header("cf-mitigated", "challenge")
                     .message("Forbidden")
-                    .body(okhttp3.ResponseBody.create(null, "<html><title>Just a moment...</title></html>"))
+                    .body("<html><title>Just a moment...</title></html>".toResponseBody(null))
                     .build()
             }
             .build()
@@ -237,5 +238,92 @@ class WatchBuddyTest {
         assertEquals("https://alt.example.com", parsed.mainUrl)
         assertEquals("Son Filmler", parsed.mainPage.first().displayName)
     }
+
+    @Test
+    fun directFallbackParsesFilmMirasimCardsAndVideoStreams() {
+        val sampleHtml = """
+            <html><body>
+              <div class="card">
+                <a href="/tr/film/canakkale-muharebeleri">
+                  <img src="/WebTV_Contents/Publish/1/640x360/thumb1.jpg" alt="Çanakkale Muharebeleri" />
+                  <h5>Çanakkale Muharebeleri</h5>
+                  <span>OYNAT</span>
+                </a>
+              </div>
+              <video>
+                <source src="/WebTV_Contents/Publish/1/master.m3u8" type="application/x-mpegURL" />
+              </video>
+            </body></html>
+        """.trimIndent()
+
+        val items = com.example.data.DirectSiteFallback.parseCatalogItems(
+            html = sampleHtml,
+            baseUrl = "https://filmmirasim.ktb.gov.tr/tr/donem/1895-1918",
+            pluginName = "FilmMirasim"
+        )
+        assertEquals(1, items.size)
+        assertEquals("Çanakkale Muharebeleri", items.first().title)
+        assertEquals("https://filmmirasim.ktb.gov.tr/tr/film/canakkale-muharebeleri", items.first().url)
+        assertEquals("https://filmmirasim.ktb.gov.tr/WebTV_Contents/Publish/1/640x360/thumb1.jpg", items.first().poster)
+
+        val links = com.example.data.DirectSiteFallback.parseVideoLinks(
+            html = sampleHtml,
+            pageUrl = "https://filmmirasim.ktb.gov.tr/tr/film/canakkale-muharebeleri"
+        )
+        assertEquals(1, links.size)
+        assertEquals("https://filmmirasim.ktb.gov.tr/WebTV_Contents/Publish/1/master.m3u8", links.first().url)
+    }
+
+    @Test
+    fun clientAutomaticallyRecoversFromProviderError403ViaDirectFallback() {
+        val fakeClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val body = when {
+                    req.url.host == "stream.watchbuddy.tv" ->
+                        """{"result":[],"provider_error":{"status_code":403,"detail":"Upstream blocked"}}"""
+                    req.url.host == "filmmirasim.ktb.gov.tr" ->
+                        """
+                        <html><body>
+                          <a href="/tr/film/anitkabir-yapimi">
+                            <img src="/WebTV_Contents/thumb2.jpg" alt="Anıtkabir'in Yapımı" />
+                            <h4>Anıtkabir'in Yapımı</h4>
+                          </a>
+                        </body></html>
+                        """.trimIndent()
+                    else -> ""
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody(null))
+                    .build()
+            }
+            .build()
+
+        val fallback = com.example.data.DirectSiteFallback(context = null, httpClient = fakeClient)
+        val client = WatchBuddyClient(
+            baseUrl = "https://stream.watchbuddy.tv",
+            httpClient = fakeClient,
+            directFallback = fallback
+        )
+
+        val res = kotlinx.coroutines.runBlocking {
+            client.getMainPage(
+                pluginName = "FilmMirasim",
+                encodedUrl = "https%3A%2F%2Ffilmmirasim.ktb.gov.tr%2Ftr%2Fdonem%2F1950-1960",
+                encodedCategory = "1950-1960",
+                page = 1
+            )
+        }
+        assertTrue(res.isSuccess)
+        val items = res.getOrThrow()
+        assertEquals(1, items.size)
+        assertEquals("Anıtkabir'in Yapımı", items.first().title)
+        assertEquals("https://filmmirasim.ktb.gov.tr/tr/film/anitkabir-yapimi", items.first().url)
+    }
 }
+
 

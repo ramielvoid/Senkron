@@ -22,10 +22,19 @@ class WatchBuddyRateLimitException(
     val requiresVerification: Boolean = false
 ) : IOException(message)
 
+class WatchBuddyProviderBlockedException(
+    val statusCode: Int,
+    val pluginName: String,
+    val targetUrl: String?,
+    message: String,
+    val requiresVerification: Boolean = false
+) : IOException(message)
+
 class WatchBuddyClient(
     private val baseUrl: String = WatchBuddyStreamResolver.BASE_URL,
     private val httpClient: OkHttpClient = defaultHttpClient(),
-    val webBridge: WatchBuddyWebBridge? = null
+    val webBridge: WatchBuddyWebBridge? = null,
+    private val directFallback: DirectSiteFallback? = null
 ) {
     private val cleanBase = baseUrl.trim().trimEnd('/')
 
@@ -34,6 +43,7 @@ class WatchBuddyClient(
     @Volatile
     private var pluginsCache: CacheEntry<List<WatchBuddyPlugin>>? = null
     private val pluginDetailCache = ConcurrentHashMap<String, CacheEntry<WatchBuddyPlugin>>()
+    private val pluginMainUrlCache = ConcurrentHashMap<String, String>()
     private val mainPageCache = ConcurrentHashMap<String, CacheEntry<List<WatchBuddyMediaItem>>>()
     private val itemDetailCache = ConcurrentHashMap<String, CacheEntry<WatchBuddyContentDetail>>()
 
@@ -95,6 +105,12 @@ class WatchBuddyClient(
             val sorted = plugins
                 .distinctBy { WatchBuddyPrefs.normalizeKey(it.name) }
                 .sortedBy { it.name.lowercase(Locale.ROOT) }
+            sorted.forEach { p ->
+                val urlHint = p.mainUrl ?: p.mainPage.firstOrNull()?.encodedUrl?.let(::decodeUrlComponent)
+                if (!urlHint.isNullOrBlank()) {
+                    pluginMainUrlCache[WatchBuddyPrefs.normalizeKey(p.name)] = urlHint
+                }
+            }
             pluginsCache = CacheEntry(sorted, now + PLUGINS_TTL_MS)
             sorted
         }
@@ -113,6 +129,10 @@ class WatchBuddyClient(
             val obj = root.optJSONObject("result") ?: root.optJSONObject("plugin") ?: root
             val parsed = parsePlugin(obj)
                 ?: throw IOException("Eklenti bilgileri okunamadı: $pluginName")
+            val urlHint = parsed.mainUrl ?: parsed.mainPage.firstOrNull()?.encodedUrl?.let(::decodeUrlComponent)
+            if (!urlHint.isNullOrBlank()) {
+                pluginMainUrlCache[WatchBuddyPrefs.normalizeKey(parsed.name)] = urlHint
+            }
             pluginDetailCache[pluginName] = CacheEntry(parsed, now + DETAIL_TTL_MS)
             parsed
         }
@@ -130,19 +150,79 @@ class WatchBuddyClient(
             return Result.success(it.value)
         }
         return runCatchingApi {
-            val builder = "$cleanBase/api/v1/get_main_page".toHttpUrl().newBuilder()
-                .addQueryParameter("plugin", pluginName)
-                .addQueryParameter("page", page.toString())
-            addSmartQueryParam(builder, "encoded_url", encodedUrl)
-            addSmartQueryParam(builder, "encoded_category", encodedCategory)
+            val decodedCategoryUrl = decodeUrlComponent(encodedUrl)
+            val root = fetchMainPageJson(pluginName, encodedUrl, encodedCategory, page, forceRaw = false)
+            val providerErr = extractProviderError(root)
+            val finalRoot = if (providerErr != null && providerErr.status in setOf(400, 403, 404)) {
+                // Retry once using decoded raw parameters in case WatchBuddy double-decoded
+                val decodedCatName = decodeUrlComponent(encodedCategory)
+                val retryRoot = runCatching {
+                    fetchMainPageJson(pluginName, decodedCategoryUrl, decodedCatName, page, forceRaw = true)
+                }.getOrNull()
+                if (retryRoot != null && extractProviderError(retryRoot) == null && extractResultArray(retryRoot).length() > 0) {
+                    retryRoot
+                } else {
+                    root
+                }
+            } else {
+                root
+            }
 
-            val root = getJson(builder.build())
-            throwIfProviderError(root, pluginName)
-            val array = extractResultArray(root)
+            val finalErr = extractProviderError(finalRoot)
+            if (finalErr != null && (finalErr.status == 403 || finalErr.status == 429 || finalErr.status == 503)) {
+                val fb = directFallback
+                if (fb != null) {
+                    val pagedUrl = DirectSiteFallback.buildPagedUrl(decodedCategoryUrl, page)
+                    val fetch = fb.fetchHtml(pagedUrl)
+                    val parsedItems = if (!fetch.isChallenge && fetch.html.isNotBlank()) {
+                        DirectSiteFallback.parseCatalogItems(fetch.html, fetch.finalUrl.ifBlank { pagedUrl }, pluginName)
+                    } else {
+                        emptyList()
+                    }
+                    if (parsedItems.isNotEmpty()) {
+                        mainPageCache[cacheKey] = CacheEntry(parsedItems, now + MAIN_PAGE_TTL_MS)
+                        return@runCatchingApi parsedItems
+                    }
+                    throw WatchBuddyProviderBlockedException(
+                        statusCode = finalErr.status,
+                        pluginName = pluginName,
+                        targetUrl = pagedUrl,
+                        message = if (fetch.isChallenge) {
+                            "$pluginName doğrulama istiyor (403)."
+                        } else {
+                            "$pluginName kaynağı erişim engeli verdi (${finalErr.status})."
+                        },
+                        requiresVerification = fetch.isChallenge
+                    )
+                }
+            }
+
+            throwIfProviderError(finalRoot, pluginName, decodedCategoryUrl)
+            val array = extractResultArray(finalRoot)
             val items = parseMediaItems(array, pluginName)
             mainPageCache[cacheKey] = CacheEntry(items, now + MAIN_PAGE_TTL_MS)
             items
         }
+    }
+
+    private suspend fun fetchMainPageJson(
+        pluginName: String,
+        encodedUrl: String,
+        encodedCategory: String,
+        page: Int,
+        forceRaw: Boolean
+    ): JSONObject {
+        val builder = "$cleanBase/api/v1/get_main_page".toHttpUrl().newBuilder()
+            .addQueryParameter("plugin", pluginName)
+            .addQueryParameter("page", page.toString())
+        if (forceRaw) {
+            builder.addQueryParameter("encoded_url", encodedUrl.trim())
+            builder.addQueryParameter("encoded_category", encodedCategory.trim())
+        } else {
+            addSmartQueryParam(builder, "encoded_url", encodedUrl)
+            addSmartQueryParam(builder, "encoded_category", encodedCategory)
+        }
+        return getJson(builder.build())
     }
 
     suspend fun searchInPlugin(
@@ -157,7 +237,35 @@ class WatchBuddyClient(
                 .addQueryParameter("page", page.toString())
                 .build()
             val root = getJson(url)
-            throwIfProviderError(root, pluginName)
+            val providerErr = extractProviderError(root)
+            if (providerErr != null && (providerErr.status == 403 || providerErr.status == 429 || providerErr.status == 503)) {
+                val fb = directFallback
+                val mainUrl = pluginMainUrlCache[WatchBuddyPrefs.normalizeKey(pluginName)]
+                val searchUrl = DirectSiteFallback.buildSearchUrl(mainUrl, null, query)
+                if (fb != null && !searchUrl.isNullOrBlank()) {
+                    val fetch = fb.fetchHtml(searchUrl)
+                    val items = if (!fetch.isChallenge && fetch.html.isNotBlank()) {
+                        DirectSiteFallback.parseCatalogItems(fetch.html, fetch.finalUrl.ifBlank { searchUrl }, pluginName)
+                    } else {
+                        emptyList()
+                    }
+                    if (items.isNotEmpty()) {
+                        return@runCatchingApi items
+                    }
+                    throw WatchBuddyProviderBlockedException(
+                        statusCode = providerErr.status,
+                        pluginName = pluginName,
+                        targetUrl = mainUrl ?: searchUrl,
+                        message = if (fetch.isChallenge) {
+                            "$pluginName araması doğrulama istiyor (403)."
+                        } else {
+                            "$pluginName kaynağı erişim engeli verdi (${providerErr.status})."
+                        },
+                        requiresVerification = fetch.isChallenge
+                    )
+                }
+            }
+            throwIfProviderError(root, pluginName, pluginMainUrlCache[WatchBuddyPrefs.normalizeKey(pluginName)])
             val array = extractResultArray(root)
             parseMediaItems(array, pluginName)
         }
@@ -178,7 +286,31 @@ class WatchBuddyClient(
             addSmartQueryParam(builder, "encoded_url", itemUrl)
 
             val root = getJson(builder.build())
-            throwIfProviderError(root, pluginName)
+            val providerErr = extractProviderError(root)
+            if (providerErr != null && (providerErr.status == 403 || providerErr.status == 429 || providerErr.status == 503)) {
+                val fb = directFallback
+                val decodedItemUrl = decodeUrlComponent(itemUrl)
+                if (fb != null) {
+                    val fetch = fb.fetchHtml(decodedItemUrl)
+                    if (!fetch.isChallenge && fetch.html.length > 200) {
+                        val detail = DirectSiteFallback.parseDetail(fetch.html, fetch.finalUrl.ifBlank { decodedItemUrl })
+                        itemDetailCache[cacheKey] = CacheEntry(detail, now + DETAIL_TTL_MS)
+                        return@runCatchingApi detail
+                    }
+                    throw WatchBuddyProviderBlockedException(
+                        statusCode = providerErr.status,
+                        pluginName = pluginName,
+                        targetUrl = decodedItemUrl,
+                        message = if (fetch.isChallenge) {
+                            "$pluginName içeriği doğrulama istiyor (403)."
+                        } else {
+                            "$pluginName kaynağı erişim engeli verdi (${providerErr.status})."
+                        },
+                        requiresVerification = fetch.isChallenge
+                    )
+                }
+            }
+            throwIfProviderError(root, pluginName, itemUrl)
             val obj = root.optJSONObject("result") ?: root.optJSONObject("data") ?: root
             val detail = parseContentDetail(obj, itemUrl)
             itemDetailCache[cacheKey] = CacheEntry(detail, now + DETAIL_TTL_MS)
@@ -196,7 +328,34 @@ class WatchBuddyClient(
             addSmartQueryParam(builder, "encoded_url", targetUrl)
 
             val root = getJson(builder.build())
-            throwIfProviderError(root, pluginName)
+            val providerErr = extractProviderError(root)
+            if (providerErr != null && (providerErr.status == 403 || providerErr.status == 429 || providerErr.status == 503)) {
+                val fb = directFallback
+                val decodedTarget = decodeUrlComponent(targetUrl)
+                if (fb != null) {
+                    val fetch = fb.fetchHtml(decodedTarget)
+                    val links = if (!fetch.isChallenge && fetch.html.isNotBlank()) {
+                        DirectSiteFallback.parseVideoLinks(fetch.html, fetch.finalUrl.ifBlank { decodedTarget })
+                    } else {
+                        emptyList()
+                    }
+                    if (links.isNotEmpty()) {
+                        return@runCatchingApi links
+                    }
+                    throw WatchBuddyProviderBlockedException(
+                        statusCode = providerErr.status,
+                        pluginName = pluginName,
+                        targetUrl = decodedTarget,
+                        message = if (fetch.isChallenge) {
+                            "$pluginName video bağlantısı doğrulama istiyor (403)."
+                        } else {
+                            "$pluginName kaynağı erişim engeli verdi (${providerErr.status})."
+                        },
+                        requiresVerification = fetch.isChallenge
+                    )
+                }
+            }
+            throwIfProviderError(root, pluginName, targetUrl)
             val array = extractResultArray(root)
             parseVideoLinks(array)
         }
@@ -355,16 +514,30 @@ class WatchBuddyClient(
             ?: throw IOException("API yanıtı okunamadı.")
     }
 
-    private fun throwIfProviderError(root: JSONObject, pluginName: String) {
-        val errObj = root.optJSONObject("provider_error") ?: return
+    private data class ProviderErrorInfo(val status: Int, val detail: String)
+
+    private fun extractProviderError(root: JSONObject): ProviderErrorInfo? {
+        val errObj = root.optJSONObject("provider_error") ?: return null
         val status = errObj.optInt("status_code", 0)
         val detail = errObj.optString("detail", "").ifBlank {
             errObj.optString("message", "")
-        }.ifBlank { "Sağlayıcı geçici olarak yanıt vermiyor ($pluginName)." }
-        if (status == 403 || status == 429) {
-            throw IOException("$pluginName kaynağı erişim engeli verdi ($status).")
         }
-        if (status >= 400 || errObj.has("detail")) {
+        return ProviderErrorInfo(status, detail)
+    }
+
+    private fun throwIfProviderError(root: JSONObject, pluginName: String, targetUrl: String? = null) {
+        val err = extractProviderError(root) ?: return
+        val detail = err.detail.ifBlank { "Sağlayıcı geçici olarak yanıt vermiyor ($pluginName)." }
+        if (err.status == 403 || err.status == 429 || err.status == 503) {
+            throw WatchBuddyProviderBlockedException(
+                statusCode = err.status,
+                pluginName = pluginName,
+                targetUrl = targetUrl,
+                message = "$pluginName kaynağı erişim engeli verdi (${err.status}).",
+                requiresVerification = directFallback != null && !targetUrl.isNullOrBlank()
+            )
+        }
+        if (err.status >= 400 || err.detail.isNotBlank()) {
             throw IOException(detail)
         }
     }
@@ -649,8 +822,13 @@ object WatchBuddyProvider {
         contextClient?.let { return it }
         synchronized(this) {
             contextClient?.let { return it }
-            val bridge = WatchBuddyWebBridge(context.applicationContext)
-            return WatchBuddyClient(webBridge = bridge).also { contextClient = it }
+            val appCtx = context.applicationContext
+            val bridge = WatchBuddyWebBridge(appCtx)
+            val fallback = DirectSiteFallback(appCtx)
+            return WatchBuddyClient(
+                webBridge = bridge,
+                directFallback = fallback
+            ).also { contextClient = it }
         }
     }
 }

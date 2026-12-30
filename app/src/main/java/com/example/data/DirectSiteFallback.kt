@@ -1,0 +1,462 @@
+package com.example.data
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.net.Uri
+import android.net.http.SslError
+import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONTokener
+import java.net.URLEncoder
+import java.util.Locale
+
+data class DirectFetchResult(
+    val statusCode: Int,
+    val html: String,
+    val isChallenge: Boolean = false,
+    val finalUrl: String = ""
+)
+
+/**
+ * Last-resort on-device fallback invoked ONLY when stream.watchbuddy.tv returns
+ * `provider_error` (403/429/503) because the remote WatchBuddy server IP was blocked
+ * by the target site (e.g. Turkish geo-block on filmmirasim.ktb.gov.tr or WAF/Cloudflare).
+ *
+ * Step 1: Fetches directly from the user's real residential/mobile IP via OkHttp.
+ * Step 2: If OkHttp still hits a JS check, renders silently in an offscreen WebView.
+ * Step 3: Parses catalog cards, details, and real m3u8/mp4 video links directly.
+ */
+class DirectSiteFallback(
+    context: Context? = null,
+    private val httpClient: OkHttpClient = WatchBuddyClient.defaultHttpClient()
+) {
+    private val appContext = context?.applicationContext
+    private val webMutex = Mutex()
+
+    suspend fun fetchHtml(url: String, referer: String? = null): DirectFetchResult =
+        withContext(Dispatchers.IO) {
+            val cleanUrl = sanitizeHttpUrl(url) ?: return@withContext DirectFetchResult(0, "")
+            val origin = extractOrigin(cleanUrl)
+            val request = Request.Builder()
+                .url(cleanUrl)
+                .header("User-Agent", WatchBuddyClient.ANDROID_CHROME_UA)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7")
+                .apply {
+                    if (!referer.isNullOrBlank()) {
+                        header("Referer", referer)
+                    } else if (origin != null) {
+                        header("Referer", "$origin/")
+                    }
+                }
+                .get()
+                .build()
+
+            val okOutcome = runCatching {
+                httpClient.newCall(request).execute().use { resp ->
+                    val code = resp.code
+                    val cfMit = resp.header("cf-mitigated")
+                    val body = resp.body?.string().orEmpty()
+                    val final = resp.request.url.toString()
+                    val chl = cfMit.equals("challenge", ignoreCase = true) ||
+                        WatchBuddyWebBridge.isCloudflareChallengeBody(body)
+                    DirectFetchResult(code, body, chl, final)
+                }
+            }.getOrElse {
+                DirectFetchResult(0, "", false, cleanUrl)
+            }
+
+            if (okOutcome.statusCode in 200..299 && !okOutcome.isChallenge && okOutcome.html.length > 200) {
+                return@withContext okOutcome
+            }
+
+            // Try silent offscreen WebView when OkHttp hits 403 / JS challenge
+            if ((okOutcome.statusCode == 403 || okOutcome.isChallenge || okOutcome.statusCode == 503) && appContext != null) {
+                val wvOutcome = fetchHtmlViaOffscreenWebView(cleanUrl)
+                if (wvOutcome.html.length > 200 && !wvOutcome.isChallenge) {
+                    return@withContext wvOutcome
+                }
+                return@withContext wvOutcome.copy(
+                    statusCode = if (wvOutcome.statusCode > 0) wvOutcome.statusCode else okOutcome.statusCode,
+                    isChallenge = wvOutcome.isChallenge || okOutcome.isChallenge
+                )
+            }
+
+            okOutcome
+        }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun fetchHtmlViaOffscreenWebView(targetUrl: String): DirectFetchResult =
+        webMutex.withLock {
+            withContext(Dispatchers.Main) {
+                val ctx = appContext ?: return@withContext DirectFetchResult(0, "")
+                val allowedHost = runCatching { Uri.parse(targetUrl).host?.lowercase() }.getOrNull().orEmpty()
+                val cm = runCatching { CookieManager.getInstance() }.getOrNull()
+                cm?.setAcceptCookie(true)
+                val loaded = CompletableDeferred<Unit>()
+                var wv: WebView? = null
+                try {
+                    wv = WebView(ctx).apply {
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            databaseEnabled = false
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            blockNetworkImage = true
+                            mediaPlaybackRequiresUserGesture = true
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        }
+                        cm?.setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = WebChromeClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                if (!loaded.isCompleted) loaded.complete(Unit)
+                            }
+
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val host = request?.url?.host?.lowercase().orEmpty()
+                                return allowedHost.isNotEmpty() &&
+                                    host != allowedHost &&
+                                    !host.endsWith(".cloudflare.com") &&
+                                    !host.endsWith(".challenges.cloudflare.com")
+                            }
+
+                            override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                                handler?.cancel()
+                                if (!loaded.isCompleted) loaded.complete(Unit)
+                            }
+                        }
+                        loadUrl(targetUrl)
+                    }
+
+                    withTimeoutOrNull(8_000L) { loaded.await() }
+
+                    val start = System.currentTimeMillis()
+                    var lastHtml = ""
+                    var stillChallenge = false
+                    var finalUrl = targetUrl
+                    while (System.currentTimeMillis() - start < 10_000L) {
+                        val rawTitle = evalJs(wv, "document.title || ''")
+                        val title = unquoteJs(rawTitle).lowercase(Locale.ROOT)
+                        val rawHtml = evalJs(wv, "document.documentElement ? document.documentElement.outerHTML : ''")
+                        val html = unquoteJs(rawHtml)
+                        finalUrl = unquoteJs(evalJs(wv, "location.href || ''")).ifBlank { targetUrl }
+                        val isChl = title.contains("just a moment") ||
+                            title.contains("attention required") ||
+                            title.contains("bir dakika") ||
+                            WatchBuddyWebBridge.isCloudflareChallengeBody(html)
+
+                        lastHtml = html
+                        stillChallenge = isChl
+                        if (!isChl && html.length > 400) {
+                            runCatching { cm?.flush() }
+                            return@withContext DirectFetchResult(200, html, false, finalUrl)
+                        }
+                        delay(500L)
+                    }
+                    runCatching { cm?.flush() }
+                    DirectFetchResult(if (stillChallenge) 403 else 200, lastHtml, stillChallenge, finalUrl)
+                } catch (_: Throwable) {
+                    DirectFetchResult(0, "", false, targetUrl)
+                } finally {
+                    runCatching { wv?.destroy() }
+                }
+            }
+        }
+
+    private suspend fun evalJs(wv: WebView, script: String): String {
+        val d = CompletableDeferred<String>()
+        wv.evaluateJavascript(script) { res -> d.complete(res.orEmpty()) }
+        return withTimeoutOrNull(3_500L) { d.await() }.orEmpty()
+    }
+
+    private fun unquoteJs(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed == "null" || trimmed == "undefined") return ""
+        return runCatching {
+            if (trimmed.startsWith("\"")) JSONTokener(trimmed).nextValue()?.toString().orEmpty()
+            else trimmed
+        }.getOrDefault("")
+    }
+
+    companion object {
+        private val SKIP_PATH_HINTS = listOf(
+            "/login", "/signin", "/register", "/uye", "/giris", "/kayit",
+            "/iletisim", "/contact", "/hakkimizda", "/about", "/gizlilik", "/privacy",
+            "/kvkk", "/cerez", "/cookie", "/terms", "/dmca", "/rss", "/feed",
+            "/facebook", "/twitter", "/instagram", "/youtube", "/telegram"
+        )
+
+        private val TITLE_SKIP_EXACT = setOf(
+            "anasayfa", "ana sayfa", "home", "giriş", "giris", "iletişim", "iletisim",
+            "hakkımızda", "hakkimizda", "oynat", "izle", "devam", "tümü", "tumu",
+            "next", "prev", "önceki", "onceki", "sonraki"
+        )
+
+        fun buildSearchUrl(pluginMainUrl: String?, categoryBaseUrl: String?, query: String): String? {
+            val base = (pluginMainUrl ?: categoryBaseUrl)?.let(::extractOrigin) ?: return null
+            val q = URLEncoder.encode(query.trim(), "UTF-8")
+            val host = runCatching { Uri.parse(base).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+            return when {
+                host.contains("filmmirasim.ktb.gov.tr") -> "$base/tr/search?q=$q"
+                host.contains("hdfilmcehennemi") -> "$base/arama/$q/"
+                else -> "$base/?s=$q"
+            }
+        }
+
+        fun buildPagedUrl(rawUrl: String, page: Int): String {
+            val clean = sanitizeHttpUrl(rawUrl) ?: return rawUrl
+            if (page <= 1) return clean
+            val host = runCatching { Uri.parse(clean).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+            return when {
+                host.contains("filmmirasim.ktb.gov.tr") -> {
+                    val sep = if (clean.contains("?")) "&" else "?"
+                    "$clean${sep}page=$page"
+                }
+                clean.endsWith("/") -> "${clean}page/$page/"
+                else -> "$clean/page/$page/"
+            }
+        }
+
+        fun parseCatalogItems(html: String, baseUrl: String, pluginName: String): List<WatchBuddyMediaItem> {
+            if (html.isBlank()) return emptyList()
+            val origin = extractOrigin(baseUrl) ?: return emptyList()
+            val host = runCatching { Uri.parse(origin).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+
+            // First try dedicated clean parser for filmmirasim.ktb.gov.tr
+            if (host.contains("filmmirasim.ktb.gov.tr")) {
+                val fmItems = parseFilmMirasimCards(html, origin, pluginName)
+                if (fmItems.isNotEmpty()) return fmItems
+            }
+
+            // Generic card parser: <a href="...">...<img ... src/data-src="...">...</a>
+            val items = linkedMapOf<String, WatchBuddyMediaItem>()
+            val anchorRegex = Regex("<a\\b[^>]*href=[\"']([^\"'#][^\"']*)[\"'][^>]*>(.*?)</a>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            val imgRegex = Regex("<img\\b[^>]*>", RegexOption.IGNORE_CASE)
+            val attrSrcRegex = Regex("(?:data-lazy-src|data-src|data-original|src)=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+            val attrAltRegex = Regex("(?:alt|title)=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+            val headingRegex = Regex("<(?:h[1-6]|span|div)\\b[^>]*class=[\"'][^\"']*(?:title|name|caption|baslik)[^\"']*[\"'][^>]*>(.*?)</(?:h[1-6]|span|div)>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+
+            for (m in anchorRegex.findAll(html)) {
+                val rawHref = decodeHtmlEntities(m.groupValues[1].trim())
+                val inner = m.groupValues[2]
+                val imgTag = imgRegex.find(inner)?.value ?: continue
+
+                val fullUrl = resolveUrl(rawHref, origin) ?: continue
+                val linkHost = runCatching { Uri.parse(fullUrl).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+                if (linkHost != host) continue
+                val lowerUrl = fullUrl.lowercase(Locale.ROOT)
+                if (SKIP_PATH_HINTS.any { lowerUrl.contains(it) }) continue
+                if (fullUrl.trimEnd('/') == origin.trimEnd('/')) continue
+
+                val rawPoster = attrSrcRegex.find(imgTag)?.groupValues?.get(1)?.trim()
+                val poster = rawPoster?.takeUnless { it.startsWith("data:image", ignoreCase = true) }
+                    ?.let { resolveUrl(decodeHtmlEntities(it), origin) }
+
+                val title = headingRegex.find(inner)?.groupValues?.get(1)?.let(::stripTags)?.takeIf { it.length >= 2 }
+                    ?: attrAltRegex.find(imgTag)?.groupValues?.get(1)?.let(::decodeHtmlEntities)?.trim()?.takeIf { it.length >= 2 }
+                    ?: stripTags(inner).takeIf { it.length in 2..120 }
+                    ?: continue
+
+                val cleanTitle = title.replace(Regex("\\s+"), " ").trim()
+                if (cleanTitle.lowercase(Locale.ROOT) in TITLE_SKIP_EXACT) continue
+                if (cleanTitle.length > 140) continue
+
+                if (!items.containsKey(fullUrl)) {
+                    items[fullUrl] = WatchBuddyMediaItem(
+                        title = cleanTitle,
+                        url = fullUrl,
+                        poster = poster,
+                        pluginName = pluginName
+                    )
+                }
+                if (items.size >= 40) break
+            }
+            return items.values.toList()
+        }
+
+        private fun parseFilmMirasimCards(html: String, origin: String, pluginName: String): List<WatchBuddyMediaItem> {
+            val items = linkedMapOf<String, WatchBuddyMediaItem>()
+            val anchorRegex = Regex("<a\\b[^>]*href=[\"']([^\"']*/(?:tr|en)/film/[^\"']*)[\"'][^>]*>(.*?)</a>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            val imgSrcRegex = Regex("(?:data-src|src)=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+            val bgRegex = Regex("url\\([\"']?([^\"')]+)[\"']?\\)", RegexOption.IGNORE_CASE)
+            val altRegex = Regex("alt=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+            val titleTagRegex = Regex("<h[2-6][^>]*>(.*?)</h[2-6]>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+
+            for (m in anchorRegex.findAll(html)) {
+                val rawHref = decodeHtmlEntities(m.groupValues[1].trim())
+                val inner = m.groupValues[2]
+                val fullUrl = resolveUrl(rawHref, origin) ?: continue
+
+                val rawPoster = imgSrcRegex.find(inner)?.groupValues?.get(1)
+                    ?: bgRegex.find(inner)?.groupValues?.get(1)
+                val poster = rawPoster?.takeUnless { it.startsWith("data:image", ignoreCase = true) }
+                    ?.let { resolveUrl(decodeHtmlEntities(it.trim()), origin) }
+
+                val rawTitle = titleTagRegex.find(inner)?.groupValues?.get(1)?.let(::stripTags)?.takeIf { it.length >= 2 }
+                    ?: altRegex.find(inner)?.groupValues?.get(1)?.let(::decodeHtmlEntities)?.trim()?.takeIf { it.length >= 2 }
+                    ?: stripTags(inner).replace(Regex("(?i)\\bOYNAT\\b"), "").trim().takeIf { it.length >= 2 }
+                    ?: fullUrl.trimEnd('/').substringAfterLast('/').replace("-", " ")
+
+                val cleanTitle = rawTitle.replace(Regex("\\s+"), " ").trim()
+                if (cleanTitle.lowercase(Locale.ROOT) in TITLE_SKIP_EXACT) continue
+
+                val existing = items[fullUrl]
+                if (existing == null || (existing.poster.isNullOrBlank() && !poster.isNullOrBlank())) {
+                    items[fullUrl] = WatchBuddyMediaItem(
+                        title = cleanTitle,
+                        url = fullUrl,
+                        poster = poster ?: existing?.poster,
+                        pluginName = pluginName
+                    )
+                }
+            }
+            return items.values.toList()
+        }
+
+        fun parseDetail(html: String, pageUrl: String): WatchBuddyContentDetail {
+            val origin = extractOrigin(pageUrl).orEmpty()
+            val title = findMeta(html, "og:title")
+                ?: Regex("<h1[^>]*>(.*?)</h1>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    .find(html)?.groupValues?.get(1)?.let(::stripTags)
+                ?: Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    .find(html)?.groupValues?.get(1)?.let(::stripTags)?.substringBefore("|")?.substringBefore("-")
+                ?: "İçerik"
+            val poster = findMeta(html, "og:image")?.let { resolveUrl(it, origin) }
+            val description = findMeta(html, "og:description")
+                ?: findMeta(html, "description")
+            val year = Regex("\\b(189\\d|19\\d\\d|20\\d\\d)\\b").find(title + " " + description.orEmpty())?.groupValues?.get(1)
+
+            val episodes = mutableListOf<WatchBuddyEpisode>()
+            val epRegex = Regex("<a\\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>([^<]*(?:\\d+\\.?\\s*Sezon|\\d+\\.?\\s*B[öo]l[üu]m|S\\d+E\\d+)[^<]*)</a>", RegexOption.IGNORE_CASE)
+            val seenEpUrls = hashSetOf<String>()
+            var idx = 1
+            for (em in epRegex.findAll(html)) {
+                val epUrl = resolveUrl(decodeHtmlEntities(em.groupValues[1].trim()), origin) ?: continue
+                if (!seenEpUrls.add(epUrl)) continue
+                val epLabel = decodeHtmlEntities(em.groupValues[2]).replace(Regex("\\s+"), " ").trim()
+                val sNum = Regex("(\\d+)\\.?\\s*Sezon|S(\\d+)E", RegexOption.IGNORE_CASE).find(epLabel)
+                    ?.let { (it.groupValues[1].ifEmpty { it.groupValues[2] }).toIntOrNull() } ?: 1
+                val eNum = Regex("(\\d+)\\.?\\s*B[öo]l[üu]m|S\\d+E(\\d+)", RegexOption.IGNORE_CASE).find(epLabel)
+                    ?.let { (it.groupValues[1].ifEmpty { it.groupValues[2] }).toIntOrNull() } ?: idx
+                episodes.add(WatchBuddyEpisode(season = sNum, episode = eNum, title = epLabel, url = epUrl))
+                idx++
+            }
+
+            return WatchBuddyContentDetail(
+                title = title.trim(),
+                url = pageUrl,
+                poster = poster,
+                cover = poster,
+                description = description?.trim()?.takeIf { it.isNotBlank() },
+                year = year,
+                rating = null,
+                duration = null,
+                tags = emptyList(),
+                actors = null,
+                episodes = episodes.sortedWith(compareBy({ it.season }, { it.episode }))
+            )
+        }
+
+        fun parseVideoLinks(html: String, pageUrl: String): List<WatchBuddyVideoLink> {
+            val origin = extractOrigin(pageUrl).orEmpty()
+            val found = linkedMapOf<String, WatchBuddyVideoLink>()
+            val ua = WatchBuddyClient.ANDROID_CHROME_UA
+
+            // Direct m3u8 / mp4 URLs inside <source>, <video>, or JS player configs
+            val normalizedHtml = html.replace("\\/", "/")
+            val streamRegex = Regex(
+                """(?:https?:)?//[^"'\s<>()]+?\.(?:m3u8|mp4|webm)(?:\?[^"'\s<>()]*)?|/[^"'\s<>()]+?\.(?:m3u8|mp4|webm)(?:\?[^"'\s<>()]*)?""",
+                RegexOption.IGNORE_CASE
+            )
+            for (m in streamRegex.findAll(normalizedHtml)) {
+                val raw = decodeHtmlEntities(m.value.trim())
+                val resolved = resolveUrl(raw, origin) ?: continue
+                if (resolved.contains(".mp4", ignoreCase = true) && resolved.contains("preview", ignoreCase = true)) continue
+                if (!found.containsKey(resolved)) {
+                    val label = when {
+                        resolved.contains(".m3u8", ignoreCase = true) -> "HLS Akış ${found.size + 1}"
+                        resolved.contains(".mp4", ignoreCase = true) -> "MP4 Akış ${found.size + 1}"
+                        else -> "Doğrudan Akış ${found.size + 1}"
+                    }
+                    found[resolved] = WatchBuddyVideoLink(
+                        name = label,
+                        url = resolved,
+                        referer = pageUrl,
+                        userAgent = ua
+                    )
+                }
+                if (found.size >= 8) break
+            }
+            return found.values.toList()
+        }
+
+        private fun findMeta(html: String, propertyName: String): String? {
+            val escaped = Regex.escape(propertyName)
+            val r1 = Regex("<meta\\b[^>]*(?:property|name)=[\"']$escaped[\"'][^>]*content=[\"']([^\"']+)[\"'][^>]*>", RegexOption.IGNORE_CASE)
+            val r2 = Regex("<meta\\b[^>]*content=[\"']([^\"']+)[\"'][^>]*(?:property|name)=[\"']$escaped[\"'][^>]*>", RegexOption.IGNORE_CASE)
+            return (r1.find(html) ?: r2.find(html))?.groupValues?.get(1)?.let(::decodeHtmlEntities)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+        private fun stripTags(raw: String): String =
+            decodeHtmlEntities(raw.replace(Regex("<[^>]+>"), " ")).replace(Regex("\\s+"), " ").trim()
+
+        private fun decodeHtmlEntities(raw: String): String = raw
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ")
+            .replace("&#x27;", "'")
+            .replace("&#x2F;", "/")
+            .replace("&#8211;", "–")
+            .replace("&#8212;", "—")
+
+        fun sanitizeHttpUrl(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
+            val scheme = parsed.scheme?.lowercase(Locale.ROOT)
+            return if ((scheme == "http" || scheme == "https") && !parsed.host.isNullOrBlank()) trimmed else null
+        }
+
+        fun resolveUrl(raw: String, origin: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("javascript:", true) || trimmed.startsWith("mailto:", true)) {
+                return null
+            }
+            return when {
+                trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
+                trimmed.startsWith("//") -> "https:$trimmed"
+                trimmed.startsWith("/") -> "${origin.trimEnd('/')}$trimmed"
+                origin.isNotBlank() -> "${origin.trimEnd('/')}/${trimmed.trimStart('/')}"
+                else -> null
+            }
+        }
+
+        fun extractOrigin(url: String): String? {
+            val u = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return null
+            val scheme = u.scheme?.lowercase(Locale.ROOT) ?: return null
+            val host = u.host ?: return null
+            if (scheme != "http" && scheme != "https") return null
+            return "$scheme://$host"
+        }
+    }
+}

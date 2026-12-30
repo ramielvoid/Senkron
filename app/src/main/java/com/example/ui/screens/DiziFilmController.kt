@@ -14,6 +14,7 @@ import com.example.data.WatchBuddyEpisode
 import com.example.data.WatchBuddyMediaItem
 import com.example.data.WatchBuddyPlugin
 import com.example.data.WatchBuddyPrefs
+import com.example.data.WatchBuddyProviderBlockedException
 import com.example.data.WatchBuddyRateLimitException
 import com.example.data.WatchBuddyStreamResolver
 import com.example.data.WatchBuddyVideoLink
@@ -21,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -38,7 +40,7 @@ sealed interface CategoryRowState {
     data object Idle : CategoryRowState
     data object Loading : CategoryRowState
     data class Ready(val items: List<WatchBuddyMediaItem>) : CategoryRowState
-    data class Error(val message: String) : CategoryRowState
+    data class Error(val message: String, val verifyUrl: String? = null) : CategoryRowState
 }
 
 @Stable
@@ -66,6 +68,8 @@ class DiziFilmController(
     var pluginsNeedsVerification by mutableStateOf(false)
         private set
     var showVerificationDialog by mutableStateOf(false)
+        private set
+    var verificationUrl by mutableStateOf(WatchBuddyStreamResolver.BASE_URL)
         private set
     var lastDeletedPlugin by mutableStateOf<WatchBuddyPlugin?>(null)
         private set
@@ -104,6 +108,8 @@ class DiziFilmController(
         private set
     var pluginSearchNeedsVerification by mutableStateOf(false)
         private set
+    var pluginSearchVerifyUrl by mutableStateOf<String?>(null)
+        private set
     val categoryRows = mutableStateMapOf<String, CategoryRowState>()
 
     // Category Grid pagination
@@ -127,6 +133,8 @@ class DiziFilmController(
         private set
     var contentNeedsVerification by mutableStateOf(false)
         private set
+    var contentVerifyUrl by mutableStateOf<String?>(null)
+        private set
     var selectedSeason by mutableIntStateOf(1)
 
     var selectedEpisode by mutableStateOf<WatchBuddyEpisode?>(null)
@@ -140,11 +148,14 @@ class DiziFilmController(
         private set
     var linksNeedsVerification by mutableStateOf(false)
         private set
+    var linksVerifyUrl by mutableStateOf<String?>(null)
+        private set
 
     private var globalSearchJob: Job? = null
     private var pluginSearchJob: Job? = null
     private var detailJob: Job? = null
     private var linksJob: Job? = null
+    private val categorySemaphore = Semaphore(2)
 
     val availableLanguages: List<String>
         get() {
@@ -191,7 +202,9 @@ class DiziFilmController(
         }
     }
 
-    fun openVerificationDialog() {
+    fun openVerificationDialog(targetUrl: String? = null) {
+        verificationUrl = targetUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
+            ?: WatchBuddyStreamResolver.BASE_URL
         showVerificationDialog = true
     }
 
@@ -204,8 +217,11 @@ class DiziFilmController(
         client.webBridge?.markVerificationComplete()
         pluginsNeedsVerification = false
         pluginSearchNeedsVerification = false
+        pluginSearchVerifyUrl = null
         contentNeedsVerification = false
+        contentVerifyUrl = null
         linksNeedsVerification = false
+        linksVerifyUrl = null
         when (val route = currentRoute) {
             DiziFilmRoute.Home -> {
                 if (activePlugins.isEmpty() || pluginsError != null) {
@@ -423,16 +439,32 @@ class DiziFilmController(
         if (existing != null && existing !is CategoryRowState.Idle) return
         categoryRows[key] = CategoryRowState.Loading
         scope.launch {
-            val res = client.getMainPage(
-                pluginName = pluginName,
-                encodedUrl = category.encodedUrl,
-                encodedCategory = category.encodedName,
-                page = 1
-            )
-            categoryRows[key] = res.fold(
-                onSuccess = { CategoryRowState.Ready(it) },
-                onFailure = { CategoryRowState.Error(it.message ?: "Yüklenemedi") }
-            )
+            categorySemaphore.withPermit {
+                val res = client.getMainPage(
+                    pluginName = pluginName,
+                    encodedUrl = category.encodedUrl,
+                    encodedCategory = category.encodedName,
+                    page = 1
+                )
+                categoryRows[key] = res.fold(
+                    onSuccess = { CategoryRowState.Ready(it) },
+                    onFailure = { err ->
+                        val blocked = err as? WatchBuddyProviderBlockedException
+                        val verifyUrl = if (blocked != null && blocked.requiresVerification) {
+                            blocked.targetUrl
+                        } else if ((err as? WatchBuddyRateLimitException)?.requiresVerification == true) {
+                            WatchBuddyStreamResolver.BASE_URL
+                        } else {
+                            null
+                        }
+                        CategoryRowState.Error(
+                            message = err.message ?: "Yüklenemedi",
+                            verifyUrl = verifyUrl
+                        )
+                    }
+                )
+                delay(140L)
+            }
         }
     }
 
@@ -455,14 +487,25 @@ class DiziFilmController(
 
         pluginSearchJob = scope.launch {
             pluginSearchNeedsVerification = false
+            pluginSearchVerifyUrl = null
             val res = client.searchInPlugin(pluginName, query, page = 1)
             isPluginSearching = false
             res.onSuccess { items ->
                 pluginSearchResults = rankResults(items, query)
             }.onFailure { err ->
                 pluginSearchError = err.message ?: "Arama başarısız."
-                pluginSearchNeedsVerification =
-                    (err as? WatchBuddyRateLimitException)?.requiresVerification == true
+                val blocked = err as? WatchBuddyProviderBlockedException
+                val rate = err as? WatchBuddyRateLimitException
+                when {
+                    blocked?.requiresVerification == true -> {
+                        pluginSearchNeedsVerification = true
+                        pluginSearchVerifyUrl = blocked.targetUrl
+                    }
+                    rate?.requiresVerification == true -> {
+                        pluginSearchNeedsVerification = true
+                        pluginSearchVerifyUrl = WatchBuddyStreamResolver.BASE_URL
+                    }
+                }
             }
         }
     }
@@ -527,11 +570,13 @@ class DiziFilmController(
         contentDetail = null
         contentError = null
         contentNeedsVerification = false
+        contentVerifyUrl = null
         selectedEpisode = null
         videoLinks = emptyList()
         selectedLinkIndex = 0
         linksError = null
         linksNeedsVerification = false
+        linksVerifyUrl = null
         isLoadingContent = true
 
         detailJob = scope.launch {
@@ -547,8 +592,18 @@ class DiziFilmController(
                 }
             }.onFailure { err ->
                 contentError = err.message ?: "İçerik detayı alınamadı."
-                contentNeedsVerification =
-                    (err as? WatchBuddyRateLimitException)?.requiresVerification == true
+                val blocked = err as? WatchBuddyProviderBlockedException
+                val rate = err as? WatchBuddyRateLimitException
+                when {
+                    blocked?.requiresVerification == true -> {
+                        contentNeedsVerification = true
+                        contentVerifyUrl = blocked.targetUrl
+                    }
+                    rate?.requiresVerification == true -> {
+                        contentNeedsVerification = true
+                        contentVerifyUrl = WatchBuddyStreamResolver.BASE_URL
+                    }
+                }
             }
         }
     }
@@ -571,6 +626,7 @@ class DiziFilmController(
         selectedLinkIndex = 0
         linksError = null
         linksNeedsVerification = false
+        linksVerifyUrl = null
         isLoadingLinks = true
 
         linksJob = scope.launch {
@@ -583,8 +639,18 @@ class DiziFilmController(
                 }
             }.onFailure { err ->
                 linksError = err.message ?: "Video kaynakları alınamadı."
-                linksNeedsVerification =
-                    (err as? WatchBuddyRateLimitException)?.requiresVerification == true
+                val blocked = err as? WatchBuddyProviderBlockedException
+                val rate = err as? WatchBuddyRateLimitException
+                when {
+                    blocked?.requiresVerification == true -> {
+                        linksNeedsVerification = true
+                        linksVerifyUrl = blocked.targetUrl
+                    }
+                    rate?.requiresVerification == true -> {
+                        linksNeedsVerification = true
+                        linksVerifyUrl = WatchBuddyStreamResolver.BASE_URL
+                    }
+                }
             }
         }
     }
