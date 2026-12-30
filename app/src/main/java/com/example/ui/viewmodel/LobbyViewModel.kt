@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import android.content.SharedPreferences
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.Friendship
@@ -33,7 +34,8 @@ class LobbyViewModel(
     private val repository: SenkronRepository,
     val currentUserId: String,
     private val initialDisplayName: String,
-    private val initialPhotoUrl: String?
+    private val initialPhotoUrl: String?,
+    private val testBotPrefs: SharedPreferences? = null
 ) : ViewModel() {
 
     private val _events = MutableSharedFlow<LobbyEvent>(extraBufferCapacity = 4)
@@ -104,7 +106,13 @@ class LobbyViewModel(
 
     init {
         viewModelScope.launch {
-            repository.ensureUserProfile(initialDisplayName, initialPhotoUrl)
+            val profileResult = repository.ensureUserProfile(initialDisplayName, initialPhotoUrl)
+            val botRemoved = testBotPrefs?.getBoolean("bot_removed_$currentUserId", false) == true
+            if (!botRemoved) {
+                val resolvedName = profileResult.getOrNull()?.displayName ?: initialDisplayName
+                val resolvedPhoto = profileResult.getOrNull()?.photoUrl ?: initialPhotoUrl
+                repository.ensureTestBotFriend(resolvedName, resolvedPhoto)
+            }
         }
     }
 
@@ -239,6 +247,10 @@ class LobbyViewModel(
 
     fun removeFriendship(friendship: Friendship) {
         if (_isBusy.value) return
+        val otherUid = friendship.otherUid(currentUserId)
+        if (SenkronRepository.isTestBotUid(currentUserId, otherUid)) {
+            testBotPrefs?.edit()?.putBoolean("bot_removed_$currentUserId", true)?.apply()
+        }
         viewModelScope.launch {
             _isBusy.value = true
             val result = repository.removeFriendship(friendship.id)

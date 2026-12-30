@@ -526,3 +526,113 @@ test("Room invites: sender creates, recipient lists and dismisses, outsider deni
   await assertSucceeds(bobDb.collection("room_invites").doc("inv_1").update({ status: "DISMISSED" }));
   await assertSucceeds(bobDb.collection("room_invites").doc("inv_1").delete());
 });
+
+test("Personal test bot friend: owner-only creation, auto-join, mute block, kick, and cross-user denial", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const botUid = `testbot_${ALICE_UID}`;
+  const pairId = `${ALICE_UID}_${botUid}`;
+  const now = pastDate(5000);
+
+  // Alice can create accepted friendship with her own testbot
+  await assertSucceeds(
+    aliceDb.collection("friendships").doc(pairId).set({
+      memberUids: [ALICE_UID, botUid],
+      requesterId: botUid,
+      requesterName: "Test Bot",
+      recipientId: ALICE_UID,
+      recipientName: "Alice",
+      status: "ACCEPTED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob cannot hijack Alice's testbot friendship
+  await assertFails(
+    bobDb.collection("friendships").doc(`bob_${botUid}`).set({
+      memberUids: [BOB_UID, botUid],
+      requesterId: botUid,
+      requesterName: "Test Bot",
+      recipientId: BOB_UID,
+      recipientName: "Bob",
+      status: "ACCEPTED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice creates a room and invites her testbot (auto-joins)
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_bot_1").set(validPrivateRoomPayload({ roomCode: "BOT123" }))
+  );
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_bot_1").update({
+      memberUids: [ALICE_UID, botUid],
+      memberCount: 2,
+      updatedAt: pastDate(4000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_bot_1").collection("members").doc(botUid).set({
+      roomId: "room_bot_1",
+      userId: botUid,
+      displayName: "Test Bot",
+      role: "MEMBER",
+      visibility: "PRIVATE",
+      memberUids: [ALICE_UID, botUid],
+      joinedAt: pastDate(4000),
+      lastSeenAt: pastDate(4000),
+    })
+  );
+
+  // Test bot sends a greeting chat message
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_bot_1").collection("messages").doc("bot_msg_1").set({
+      roomId: "room_bot_1",
+      senderId: botUid,
+      senderName: "Test Bot",
+      text: "Selam! Moderasyonu test etmeye hazırım.",
+      kind: "CHAT",
+      videoTimeMs: 0,
+      visibility: "PRIVATE",
+      memberUids: [ALICE_UID, botUid],
+      createdAt: pastDate(3500),
+    })
+  );
+
+  // Alice mutes Test Bot -> bot's CHAT message is denied by rules
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_bot_1").update({
+      mutedUserIds: [botUid],
+      updatedAt: pastDate(3000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("rooms").doc("room_bot_1").collection("messages").doc("bot_msg_muted").set({
+      roomId: "room_bot_1",
+      senderId: botUid,
+      senderName: "Test Bot",
+      text: "Bu gitmemeli",
+      kind: "CHAT",
+      videoTimeMs: 0,
+      visibility: "PRIVATE",
+      memberUids: [ALICE_UID, botUid],
+      createdAt: pastDate(2500),
+    })
+  );
+
+  // Alice kicks Test Bot and removes Test Bot friendship
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_bot_1").update({
+      memberUids: [ALICE_UID],
+      memberCount: 1,
+      mutedUserIds: [],
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_bot_1").collection("members").doc(botUid).delete()
+  );
+  await assertSucceeds(aliceDb.collection("friendships").doc(pairId).delete());
+});

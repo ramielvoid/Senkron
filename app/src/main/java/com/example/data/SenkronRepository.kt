@@ -21,6 +21,14 @@ class SenkronRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
 ) {
+    // Temporary Test Bot helpers (remove when user confirms moderation testing is finished)
+    companion object {
+        const val TEST_BOT_NAME = "Test Bot"
+        fun testBotUidFor(ownerUid: String): String = "testbot_$ownerUid"
+        fun isTestBotUid(ownerUid: String, targetUid: String): Boolean =
+            ownerUid.isNotBlank() && targetUid == testBotUidFor(ownerUid)
+    }
+
     private val secureRandom = SecureRandom()
     private val roomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -1195,6 +1203,174 @@ class SenkronRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- TEMPORARY TEST BOT FOR MODERATION TESTING ---
+
+    suspend fun ensureTestBotFriend(
+        myDisplayName: String,
+        myPhotoUrl: String?
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val botUid = testBotUidFor(uid)
+        val pairId = friendshipDocId(uid, botUid)
+        val path = "friendships/$pairId"
+        return try {
+            val pairRef = db.collection("friendships").document(pairId)
+            val snap = pairRef.get().await()
+            if (snap.exists()) return Result.success(Unit)
+
+            val cleanMyName = myDisplayName.trim().ifBlank { "İzleyici" }.take(60)
+            val cleanMyPhoto = myPhotoUrl?.trim()?.takeIf { it.isNotBlank() }?.take(1000)
+            val members = if (uid < botUid) listOf(uid, botUid) else listOf(botUid, uid)
+
+            val payload = mapOf(
+                "memberUids" to members,
+                "requesterId" to botUid,
+                "requesterName" to TEST_BOT_NAME,
+                "recipientId" to uid,
+                "recipientName" to cleanMyName,
+                "recipientPhotoUrl" to cleanMyPhoto,
+                "status" to FriendshipStatus.ACCEPTED.name,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+
+            pairRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acceptRoomInviteAsTestBot(room: Room): Result<Unit> {
+        val path = "rooms/${room.id}"
+        return try {
+            val uid = requireUserId()
+            val botUid = testBotUidFor(uid)
+            val roomRef = db.collection("rooms").document(room.id)
+            var visibility = room.visibility
+            var updatedMembers = room.memberUids
+            var wasAlreadyMember = false
+
+            db.runTransaction { tx ->
+                val snap = tx.get(roomRef)
+                if (!snap.exists()) throw IllegalStateException("Bu oda artık mevcut değil.")
+                visibility = snap.getString("visibility") ?: RoomVisibility.PRIVATE.name
+                val currentMembers = (snap.get("memberUids") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    ?: emptyList()
+                if (botUid in currentMembers) {
+                    wasAlreadyMember = true
+                    updatedMembers = currentMembers
+                } else {
+                    if (currentMembers.size >= 50) {
+                        throw IllegalStateException("Oda maksimum 50 izleyici kapasitesine ulaştı.")
+                    }
+                    val newMembers = currentMembers + botUid
+                    updatedMembers = newMembers
+                    tx.update(
+                        roomRef,
+                        mapOf(
+                            "memberUids" to newMembers,
+                            "memberCount" to newMembers.size.toLong(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }.await()
+
+            val memberRef = roomRef.collection("members").document(botUid)
+            val memberSnap = runCatching { memberRef.get().await() }.getOrNull()
+            if (memberSnap == null || !memberSnap.exists()) {
+                memberRef.set(
+                    mapOf(
+                        "roomId" to room.id,
+                        "userId" to botUid,
+                        "displayName" to TEST_BOT_NAME,
+                        "role" to MemberRole.MEMBER.name,
+                        "visibility" to visibility,
+                        "memberUids" to updatedMembers,
+                        "joinedAt" to FieldValue.serverTimestamp(),
+                        "lastSeenAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            if (!wasAlreadyMember) {
+                runCatching {
+                    roomRef.collection("messages").document().set(
+                        mapOf(
+                            "roomId" to room.id,
+                            "senderId" to botUid,
+                            "senderName" to TEST_BOT_NAME,
+                            "text" to "$TEST_BOT_NAME daveti kabul etti ve odaya katıldı.",
+                            "kind" to MessageKind.SYSTEM.name,
+                            "videoTimeMs" to 0L,
+                            "visibility" to visibility,
+                            "memberUids" to updatedMembers,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+                runCatching {
+                    roomRef.collection("messages").document().set(
+                        mapOf(
+                            "roomId" to room.id,
+                            "senderId" to botUid,
+                            "senderName" to TEST_BOT_NAME,
+                            "text" to "Selam! Moderasyonu test etmeye hazırım. Beni moderatör yapabilir, susturabilir, mesajımı silebilir veya odadan çıkarabilirsin.",
+                            "kind" to MessageKind.CHAT.name,
+                            "videoTimeMs" to 0L,
+                            "visibility" to visibility,
+                            "memberUids" to updatedMembers,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendTestBotMessage(room: Room, text: String): Result<Unit> {
+        val path = "rooms/${room.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val botUid = testBotUidFor(uid)
+            val cleanText = text.trim().take(1000)
+            require(cleanText.isNotEmpty()) { "Mesaj boş olamaz." }
+            val memberList = room.memberUids.ifEmpty { listOf(uid, botUid) }.take(50)
+            db.collection("rooms").document(room.id)
+                .collection("messages").document()
+                .set(
+                    mapOf(
+                        "roomId" to room.id,
+                        "senderId" to botUid,
+                        "senderName" to TEST_BOT_NAME,
+                        "text" to cleanText,
+                        "kind" to MessageKind.CHAT.name,
+                        "videoTimeMs" to 0L,
+                        "visibility" to room.visibility,
+                        "memberUids" to memberList,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
     }

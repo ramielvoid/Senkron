@@ -65,6 +65,10 @@ service cloud.firestore {
              (uid in roomData.mutedUserIds);
     }
 
+    function isMyTestBot(targetUid) {
+      return isSignedIn() && targetUid == ('testbot_' + request.auth.uid);
+    }
+
     // --- ENTITY VALIDATION HELPERS ---
     function isValidUserProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
@@ -247,8 +251,12 @@ service cloud.firestore {
 
       allow create: if isSignedIn() &&
                        isValidId(friendshipId) &&
-                       incoming().requesterId == request.auth.uid &&
-                       incoming().status == 'PENDING' &&
+                       (
+                         (incoming().requesterId == request.auth.uid && incoming().status == 'PENDING') ||
+                         (isMyTestBot(incoming().requesterId) &&
+                          incoming().recipientId == request.auth.uid &&
+                          incoming().status == 'ACCEPTED')
+                       ) &&
                        incoming().keys().hasAll([
                          'memberUids', 'requesterId', 'requesterName',
                          'recipientId', 'recipientName', 'status', 'createdAt', 'updatedAt'
@@ -354,14 +362,24 @@ service cloud.firestore {
              ]);
     }
 
-    function canSelfJoinRoom(room, next, uid) {
-      return !(uid in room.memberUids) &&
+    function isAddingSingleMember(room, next, newUid) {
+      return !(newUid in room.memberUids) &&
              room.memberUids.size() < 50 &&
              next.diff(room).affectedKeys().hasOnly(['memberUids', 'memberCount', 'updatedAt']) &&
-             uid in next.memberUids &&
+             newUid in next.memberUids &&
              next.memberUids.hasAll(room.memberUids) &&
              next.memberUids.size() == room.memberUids.size() + 1 &&
              next.memberCount == next.memberUids.size();
+    }
+
+    function canSelfJoinRoom(room, next, uid) {
+      return isAddingSingleMember(room, next, uid);
+    }
+
+    function canInviteMyTestBot(room, next, uid) {
+      return canModerateRoom(room, uid) &&
+             uid in room.memberUids &&
+             isAddingSingleMember(room, next, 'testbot_' + uid);
     }
 
     function canSelfLeaveRoom(room, next, uid) {
@@ -467,6 +485,7 @@ service cloud.firestore {
                          canHostUpdateSettings(resource.data, request.resource.data, request.auth.uid) ||
                          canModeratorControlPlayback(resource.data, request.resource.data, request.auth.uid) ||
                          canSelfJoinRoom(resource.data, request.resource.data, request.auth.uid) ||
+                         canInviteMyTestBot(resource.data, request.resource.data, request.auth.uid) ||
                          canSelfLeaveRoom(resource.data, request.resource.data, request.auth.uid) ||
                          canHostModerateRoom(resource.data, request.resource.data, request.auth.uid) ||
                          canModModerateRoom(resource.data, request.resource.data, request.auth.uid)
@@ -489,14 +508,15 @@ service cloud.firestore {
                          isValidId(roomId) &&
                          isValidId(messageId) &&
                          incoming().roomId == roomId &&
-                         incoming().senderId == request.auth.uid &&
+                         (incoming().senderId == request.auth.uid || isMyTestBot(incoming().senderId)) &&
                          incoming().keys().hasAll(['roomId', 'senderId', 'senderName', 'text', 'kind', 'visibility', 'memberUids', 'createdAt']) &&
                          incoming().keys().hasOnly(['roomId', 'senderId', 'senderName', 'senderPhotoUrl', 'text', 'kind', 'videoTimeMs', 'visibility', 'memberUids', 'createdAt']) &&
                          isValidMessage(incoming()) &&
                          request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
+                         incoming().senderId in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
                          incoming().visibility == get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility &&
                          (incoming().kind == 'SYSTEM' ||
-                          !isUserMutedInRoom(get(/databases/$(database)/documents/rooms/$(roomId)).data, request.auth.uid));
+                          !isUserMutedInRoom(get(/databases/$(database)/documents/rooms/$(roomId)).data, incoming().senderId));
 
         allow update: if false;
 
@@ -554,18 +574,19 @@ service cloud.firestore {
         allow create: if isSignedIn() &&
                          isValidId(roomId) &&
                          isValidId(userId) &&
-                         request.auth.uid == userId &&
+                         (request.auth.uid == userId || isMyTestBot(userId)) &&
                          incoming().roomId == roomId &&
-                         incoming().userId == request.auth.uid &&
+                         incoming().userId == userId &&
                          incoming().keys().hasAll(['roomId', 'userId', 'displayName', 'role', 'visibility', 'memberUids', 'joinedAt', 'lastSeenAt']) &&
                          incoming().keys().hasOnly(['roomId', 'userId', 'displayName', 'photoUrl', 'role', 'visibility', 'memberUids', 'joinedAt', 'lastSeenAt']) &&
                          isValidRoomMember(incoming()) &&
                          request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
+                         userId in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
                          incoming().visibility == get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility &&
-                         ((incoming().role == 'HOST' && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid) ||
+                         ((incoming().role == 'HOST' && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == userId) ||
                           (incoming().role == 'MODERATOR' &&
-                           request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.get('moderatorIds', [])) ||
-                          (incoming().role == 'MEMBER' && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId != request.auth.uid));
+                           userId in get(/databases/$(database)/documents/rooms/$(roomId)).data.get('moderatorIds', [])) ||
+                          (incoming().role == 'MEMBER' && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId != userId));
 
         allow update: if isSignedIn() &&
                          isValidId(roomId) &&

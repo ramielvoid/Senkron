@@ -139,11 +139,13 @@ private fun AuthenticatedSenkronApp(
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
                 val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                val botPrefs = app.getSharedPreferences("senkron_test_bot", android.content.Context.MODE_PRIVATE)
                 LobbyViewModel(
                     repository = SenkronRepository(db),
                     currentUserId = uid,
                     initialDisplayName = displayName,
-                    initialPhotoUrl = photoUrl
+                    initialPhotoUrl = photoUrl,
+                    testBotPrefs = botPrefs
                 )
             }
         }

@@ -60,6 +60,7 @@ import com.example.R
 import com.example.data.Friendship
 import com.example.data.FriendshipStatus
 import com.example.data.RoomInvite
+import com.example.data.SenkronRepository
 import com.example.data.UiState
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.BorderSubtle
@@ -71,6 +72,7 @@ import com.example.ui.theme.ObsidianCard
 import com.example.ui.theme.ObsidianElevated
 import com.example.ui.theme.TealSync
 import com.example.ui.theme.TealSyncContainer
+import com.example.ui.theme.VioletRoom
 
 @Composable
 fun FriendsTab(
@@ -498,6 +500,7 @@ fun FriendsTab(
                     items(acceptedFriends, key = { "fr_${it.id}" }) { friendship ->
                         val name = friendship.otherName(currentUserId)
                         val photo = friendship.otherPhotoUrl(currentUserId)
+                        val isBot = SenkronRepository.isTestBotUid(currentUserId, friendship.otherUid(currentUserId))
                         Surface(
                             color = ObsidianCard,
                             shape = RoundedCornerShape(16.dp),
@@ -521,13 +524,13 @@ fun FriendsTab(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Surface(
-                                        color = TealSyncContainer,
+                                        color = if (isBot) VioletRoom.copy(alpha = 0.2f) else TealSyncContainer,
                                         shape = RoundedCornerShape(999.dp)
                                     ) {
                                         Text(
-                                            text = "Arkadaş",
+                                            text = if (isBot) "Test Botu" else "Arkadaş",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = TealSync,
+                                            color = if (isBot) VioletRoom else TealSync,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                         )
                                     }

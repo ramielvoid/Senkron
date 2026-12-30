@@ -16,6 +16,7 @@ import com.example.data.UiState
 import com.example.data.friendlyFirestoreMessage
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -349,6 +350,16 @@ class RoomViewModel(
             )
             result.onFailure { err ->
                 _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }.onSuccess {
+                val botUid = SenkronRepository.testBotUidFor(currentUserId)
+                val botPing = cleaned.equals("bot", ignoreCase = true) ||
+                    cleaned.startsWith("bot ", ignoreCase = true) ||
+                    cleaned.startsWith("@bot", ignoreCase = true)
+                val latestRoom = currentRoom() ?: room
+                if (botPing && botUid in latestRoom.memberUids && !latestRoom.isUserMuted(botUid)) {
+                    delay(500L)
+                    repository.sendTestBotMessage(latestRoom, "Buradayım! Mesajım sohbete ulaştı.")
+                }
             }
         }
     }
@@ -504,6 +515,23 @@ class RoomViewModel(
         val room = currentRoom() ?: return
         val friendUid = friendship.otherUid(currentUserId)
         val friendName = friendship.otherName(currentUserId)
+        if (SenkronRepository.isTestBotUid(currentUserId, friendUid)) {
+            if (friendUid in room.memberUids) {
+                _events.tryEmit(RoomEvent.ShowMessage("$friendName zaten odada."))
+                return
+            }
+            viewModelScope.launch {
+                _events.tryEmit(RoomEvent.ShowMessage("$friendName davet edildi, daveti otomatik kabul ediyor..."))
+                delay(800L)
+                val result = repository.acceptRoomInviteAsTestBot(room)
+                result.onSuccess {
+                    _events.tryEmit(RoomEvent.ShowMessage("$friendName daveti kabul etti ve odaya katıldı!"))
+                }.onFailure { err ->
+                    _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+                }
+            }
+            return
+        }
         viewModelScope.launch {
             val result = repository.sendRoomInvite(
                 room = room,
