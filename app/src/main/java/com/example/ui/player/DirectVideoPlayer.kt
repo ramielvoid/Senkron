@@ -39,8 +39,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -79,6 +77,7 @@ import androidx.media3.ui.PlayerView
 import com.example.R
 import com.example.data.MediaUrlParser
 import com.example.data.Room
+import com.example.ui.components.SenkronSeekBar
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianOverlay
@@ -270,7 +269,7 @@ fun DirectVideoPlayer(
     }
 
     // Auto-hide controls while playing
-    LaunchedEffect(controlsVisible, room.playing) {
+    LaunchedEffect(controlsVisible, room.playing, isDraggingSlider) {
         if (controlsVisible && room.playing && !isDraggingSlider) {
             delay(3600L)
             controlsVisible = false
@@ -485,32 +484,26 @@ fun DirectVideoPlayer(
                         .fillMaxWidth()
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Slider(
+                    SenkronSeekBar(
                         value = sliderPosition,
+                        enabled = canControl && localDurMs > 0L,
+                        isDragging = isDraggingSlider,
                         onValueChange = { value ->
                             if (canControl) {
                                 isDraggingSlider = true
                                 sliderPosition = value
+                                controlsVisible = true
                             }
                         },
                         onValueChangeFinished = {
                             if (canControl && localDurMs > 0L) {
                                 val target = (sliderPosition * localDurMs).toLong()
+                                localPosMs = target
                                 onSeekTo(target)
                             }
                             isDraggingSlider = false
                         },
-                        enabled = canControl && localDurMs > 0L,
-                        colors = SliderDefaults.colors(
-                            thumbColor = CoralPrimary,
-                            activeTrackColor = CoralPrimary,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.28f),
-                            disabledThumbColor = TealSync.copy(alpha = 0.7f),
-                            disabledActiveTrackColor = TealSync.copy(alpha = 0.7f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("player_seek_slider")
+                        modifier = Modifier.testTag("player_seek_slider")
                     )
 
                     Row(

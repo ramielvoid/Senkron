@@ -46,8 +46,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,6 +76,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.MediaUrlParser
 import com.example.data.Room
+import com.example.ui.components.SenkronSeekBar
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianOverlay
@@ -395,8 +394,10 @@ fun YouTubeSyncPlayer(
     }
 
     val seekSlider: @Composable (Modifier) -> Unit = { sliderModifier ->
-        Slider(
+        SenkronSeekBar(
             value = sliderPosition,
+            enabled = canControl && localDurMs > 0L,
+            isDragging = isDraggingSlider,
             onValueChange = { value ->
                 if (canControl) {
                     isDraggingSlider = true
@@ -412,17 +413,7 @@ fun YouTubeSyncPlayer(
                 }
                 isDraggingSlider = false
             },
-            enabled = canControl && localDurMs > 0L,
-            colors = SliderDefaults.colors(
-                thumbColor = CoralPrimary,
-                activeTrackColor = CoralPrimary,
-                inactiveTrackColor = Color.White.copy(alpha = 0.28f),
-                disabledThumbColor = TealSync.copy(alpha = 0.7f),
-                disabledActiveTrackColor = TealSync.copy(alpha = 0.7f)
-            ),
-            modifier = sliderModifier
-                .fillMaxWidth()
-                .testTag("yt_seek_slider")
+            modifier = sliderModifier.testTag("yt_seek_slider")
         )
     }
 

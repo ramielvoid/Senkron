@@ -150,14 +150,23 @@ import kotlinx.coroutines.launch
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
@@ -241,7 +250,7 @@ fun RoomScreen(
     var showFullscreenChat by remember { mutableStateOf(false) }
     var showFullscreenEmojiPicker by remember { mutableStateOf(false) }
     var autoFocusFullscreenChat by remember { mutableStateOf(false) }
-    var incomingBubble by remember { mutableStateOf<Pair<ChatMessage, Long>?>(null) }
+    var transientFullscreenMessages by remember { mutableStateOf<List<Pair<ChatMessage, Long>>>(emptyList()) }
     var showAddVideoSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showInviteFriendsSheet by remember { mutableStateOf(false) }
@@ -261,7 +270,7 @@ fun RoomScreen(
             showFullscreenChat = false
             showFullscreenEmojiPicker = false
             autoFocusFullscreenChat = false
-            incomingBubble = null
+            transientFullscreenMessages = emptyList()
         }
         applyFullscreenOrientation(activity, view, target)
     }
@@ -272,7 +281,7 @@ fun RoomScreen(
             showFullscreenChat = false
             showFullscreenEmojiPicker = false
             autoFocusFullscreenChat = false
-            incomingBubble = null
+            transientFullscreenMessages = emptyList()
             applyFullscreenOrientation(activity, view, false)
         } else {
             applyFullscreenOrientation(activity, view, true)
@@ -304,10 +313,14 @@ fun RoomScreen(
         }
     }
 
-    LaunchedEffect(incomingBubble?.second) {
-        if (incomingBubble != null) {
-            delay(5500L)
-            incomingBubble = null
+    LaunchedEffect(transientFullscreenMessages) {
+        if (transientFullscreenMessages.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            val nextExpiryMs = transientFullscreenMessages.minOf { it.second + 5000L }
+            val waitMs = (nextExpiryMs - now).coerceAtLeast(50L)
+            delay(waitMs)
+            val cutoff = System.currentTimeMillis() - 5000L
+            transientFullscreenMessages = transientFullscreenMessages.filter { it.second > cutoff }
         }
     }
 
@@ -327,7 +340,10 @@ fun RoomScreen(
                 is RoomEvent.NewChatMessage -> {
                     scope.launch { waterDropPlayer.play() }
                     if (latestIsFullscreen && !latestShowFullscreenChat) {
-                        incomingBubble = event.message to event.eventId
+                        val now = System.currentTimeMillis()
+                        transientFullscreenMessages = (transientFullscreenMessages
+                            .filter { it.first.id != event.message.id } + (event.message to now))
+                            .takeLast(5)
                     }
                 }
             }
@@ -556,64 +572,6 @@ fun RoomScreen(
                         }
 
                         if (isFullscreen) {
-                            // Fullscreen top-left translucent live message toast when chat overlay is collapsed
-                            val bubbleMessage = incomingBubble?.first
-                            AnimatedVisibility(
-                                visible = bubbleMessage != null && !showFullscreenChat,
-                                enter = fadeIn() + scaleIn(initialScale = 0.92f),
-                                exit = fadeOut() + scaleOut(targetScale = 0.92f),
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                                    .padding(top = 12.dp, start = 14.dp, end = 14.dp)
-                            ) {
-                                if (bubbleMessage != null) {
-                                    val senderTint = senderAccentColor(bubbleMessage.senderId)
-                                    Surface(
-                                        color = Color(0x9E0D1017),
-                                        shape = RoundedCornerShape(18.dp),
-                                        shadowElevation = 4.dp,
-                                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f)),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .widthIn(min = 72.dp, max = 300.dp)
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .clickable {
-                                                incomingBubble = null
-                                                showFullscreenEmojiPicker = false
-                                                showFullscreenChat = true
-                                                autoFocusFullscreenChat = true
-                                            }
-                                            .testTag("fullscreen_message_bubble")
-                                    ) {
-                                        Box(
-                                            contentAlignment = Alignment.CenterStart,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                        ) {
-                                            Text(
-                                                text = buildAnnotatedString {
-                                                    withStyle(
-                                                        SpanStyle(
-                                                            color = senderTint,
-                                                            fontWeight = FontWeight.Bold
-                                                        )
-                                                    ) {
-                                                        append(bubbleMessage.senderName)
-                                                        append("  ")
-                                                    }
-                                                    withStyle(SpanStyle(color = Color.White)) {
-                                                        append(bubbleMessage.text)
-                                                    }
-                                                },
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
                             // Top-right temporary Test pill (kept until user confirms notification test)
                             if (!showFullscreenChat) {
                                 Surface(
@@ -649,15 +607,64 @@ fun RoomScreen(
                                 }
                             }
 
-                            // Bottom-left compact translucent Sohbet & Emoji pills when fullscreen chat is collapsed
+                            // Bottom-left stacked 5s live messages + Sohbet & Emoji pills when fullscreen chat is collapsed
                             if (!showFullscreenChat) {
                                 Column(
                                     horizontalAlignment = Alignment.Start,
                                     modifier = Modifier
                                         .align(Alignment.BottomStart)
                                         .windowInsetsPadding(WindowInsets.safeDrawing)
-                                        .padding(start = 14.dp, bottom = 78.dp)
+                                        .padding(start = 14.dp, end = 14.dp, bottom = 78.dp)
+                                        .widthIn(max = 350.dp)
                                 ) {
+                                    AnimatedVisibility(
+                                        visible = transientFullscreenMessages.isNotEmpty(),
+                                        enter = fadeIn() + slideInVertically { it / 4 },
+                                        exit = fadeOut() + slideOutVertically { it / 4 },
+                                        modifier = Modifier.padding(bottom = 8.dp)
+                                    ) {
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                                            modifier = Modifier.testTag("fullscreen_message_bubble")
+                                        ) {
+                                            transientFullscreenMessages.forEach { (msg, _) ->
+                                                val nameTint = senderAccentColor(msg.senderId)
+                                                Surface(
+                                                    color = Color(0x8F0D1017),
+                                                    shape = RoundedCornerShape(18.dp),
+                                                    modifier = Modifier
+                                                        .widthIn(max = 330.dp)
+                                                        .clip(RoundedCornerShape(18.dp))
+                                                        .clickable {
+                                                            transientFullscreenMessages = emptyList()
+                                                            showFullscreenEmojiPicker = false
+                                                            showFullscreenChat = true
+                                                            autoFocusFullscreenChat = true
+                                                        }
+                                                ) {
+                                                    Text(
+                                                        text = buildAnnotatedString {
+                                                            withStyle(
+                                                                SpanStyle(
+                                                                    color = nameTint,
+                                                                    fontWeight = FontWeight.Bold
+                                                                )
+                                                            ) {
+                                                                append(msg.senderName)
+                                                                append("  ")
+                                                            }
+                                                            withStyle(SpanStyle(color = Color.White)) {
+                                                                append(msg.text)
+                                                            }
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     AnimatedVisibility(
                                         visible = showFullscreenEmojiPicker,
                                         enter = fadeIn() + scaleIn(initialScale = 0.9f),
@@ -706,6 +713,7 @@ fun RoomScreen(
                                                 .height(48.dp)
                                                 .clip(RoundedCornerShape(999.dp))
                                                 .clickable {
+                                                    transientFullscreenMessages = emptyList()
                                                     showFullscreenEmojiPicker = false
                                                     showFullscreenChat = true
                                                     autoFocusFullscreenChat = false
@@ -1077,7 +1085,7 @@ private fun ReactionAndMediaStrip(
         modifier = Modifier
             .fillMaxWidth()
             .background(ObsidianBg)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (room.mediaUrl.isNotBlank()) {
@@ -1103,51 +1111,27 @@ private fun ReactionAndMediaStrip(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                LiveSyncPill(
-                    isPlaying = room.playing,
-                    label = if (room.playing) "Senkron" else "Durdu"
-                )
-                if (room.mediaUrl.isNotBlank()) {
-                    Surface(
-                        color = ObsidianElevated,
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(enabled = canControl, onClick = onCycleSpeed)
-                    ) {
-                        Text(
-                            text = "${room.playbackRate}x",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (canControl) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(0.dp)
-            ) {
-                QuickReactions.take(5).forEach { emoji ->
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable { onReaction(emoji) }
-                            .testTag("reaction_button_$emoji"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(text = emoji, fontSize = 19.sp)
-                    }
+            LiveSyncPill(
+                isPlaying = room.playing,
+                label = if (room.playing) "Senkron" else "Durdu"
+            )
+            if (room.mediaUrl.isNotBlank()) {
+                Surface(
+                    color = ObsidianElevated,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(enabled = canControl, onClick = onCycleSpeed)
+                ) {
+                    Text(
+                        text = "${room.playbackRate}x",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (canControl) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
             }
         }
@@ -1431,11 +1415,33 @@ private fun FullscreenOverlayChat(
                         value = draft,
                         onValueChange = { if (it.length <= 1000) draft = it },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                if (draft.isNotBlank()) {
+                                    onSendMessage(draft)
+                                    draft = ""
+                                }
+                            }
+                        ),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
                         cursorBrush = SolidColor(CoralPrimary),
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focusRequester)
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type == KeyEventType.KeyDown &&
+                                    (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+                                ) {
+                                    if (draft.isNotBlank()) {
+                                        onSendMessage(draft)
+                                        draft = ""
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                             .testTag("fullscreen_chat_message_input")
                     )
                 }
@@ -1664,12 +1670,35 @@ private fun ChatPanel(
                         value = draft,
                         onValueChange = { if (it.length <= 1000) draft = it },
                         maxLines = 3,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                if (draft.isNotBlank()) {
+                                    onSendMessage(draft)
+                                    draft = ""
+                                }
+                            }
+                        ),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             color = MaterialTheme.colorScheme.onSurface
                         ),
                         cursorBrush = SolidColor(CoralPrimary),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type == KeyEventType.KeyDown &&
+                                    !keyEvent.isShiftPressed &&
+                                    (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+                                ) {
+                                    if (draft.isNotBlank()) {
+                                        onSendMessage(draft)
+                                        draft = ""
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                             .testTag("chat_message_input")
                     )
                 }

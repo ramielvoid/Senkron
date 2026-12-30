@@ -38,6 +38,24 @@ import com.example.ui.theme.TealOnContainer
 import com.example.ui.theme.TealSync
 import com.example.ui.theme.TealSyncContainer
 import com.example.ui.theme.VioletContainer
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import com.example.ui.theme.VioletRoom
 
 @Composable
@@ -152,6 +170,115 @@ fun SourceTypeBadge(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = fgColor,
                 maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+fun SenkronSeekBar(
+    value: Float,
+    enabled: Boolean,
+    isDragging: Boolean,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val clamped = value.coerceIn(0f, 1f)
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    val thumbEdgePaddingPx = with(LocalDensity.current) { 8.dp.toPx() }
+    val thumbRadiusDp by animateDpAsState(
+        targetValue = if (isDragging) 8.5.dp else 6.5.dp,
+        label = "seekThumbRadius"
+    )
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .onSizeChanged { size ->
+                widthPx = size.width.toFloat().coerceAtLeast(1f)
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!latestEnabled) return@awaitEachGesture
+                    down.consume()
+
+                    fun xToFraction(x: Float): Float {
+                        val usable = (widthPx - thumbEdgePaddingPx * 2f).coerceAtLeast(1f)
+                        return ((x - thumbEdgePaddingPx) / usable).coerceIn(0f, 1f)
+                    }
+
+                    latestOnValueChange(xToFraction(down.position.x))
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            latestOnFinished()
+                            break
+                        }
+                        if (change.positionChanged()) {
+                            change.consume()
+                            latestOnValueChange(xToFraction(change.position.x))
+                        }
+                    }
+                }
+            }
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(24.dp)
+        ) {
+            val trackHeight = 3.5.dp.toPx()
+            val usableWidth = (size.width - thumbEdgePaddingPx * 2f).coerceAtLeast(1f)
+            val centerY = size.height / 2f
+            val trackTop = centerY - trackHeight / 2f
+            val activeWidth = usableWidth * clamped
+            val thumbCenterX = thumbEdgePaddingPx + activeWidth
+            val activeColor = if (enabled) CoralPrimary else TealSync.copy(alpha = 0.72f)
+            val inactiveColor = Color.White.copy(alpha = 0.28f)
+            val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+
+            // Inactive background track
+            drawRoundRect(
+                color = inactiveColor,
+                topLeft = Offset(thumbEdgePaddingPx, trackTop),
+                size = Size(usableWidth, trackHeight),
+                cornerRadius = radius
+            )
+
+            // Active progress track
+            if (activeWidth > 0f) {
+                drawRoundRect(
+                    color = activeColor,
+                    topLeft = Offset(thumbEdgePaddingPx, trackTop),
+                    size = Size(activeWidth, trackHeight),
+                    cornerRadius = radius
+                )
+            }
+
+            // Soft drag halo
+            if (isDragging) {
+                drawCircle(
+                    color = activeColor.copy(alpha = 0.26f),
+                    radius = 14.dp.toPx(),
+                    center = Offset(thumbCenterX, centerY)
+                )
+            }
+
+            // Crisp circular thumb
+            drawCircle(
+                color = activeColor,
+                radius = thumbRadiusDp.toPx(),
+                center = Offset(thumbCenterX, centerY)
             )
         }
     }
