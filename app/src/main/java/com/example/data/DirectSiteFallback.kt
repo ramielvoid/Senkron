@@ -99,6 +99,47 @@ class DirectSiteFallback(
             okOutcome
         }
 
+    suspend fun fetchText(
+        url: String,
+        referer: String? = null,
+        accept: String = "application/json, text/plain, */*",
+        extraHeaders: Map<String, String> = emptyMap()
+    ): DirectFetchResult = withContext(Dispatchers.IO) {
+        val cleanUrl = sanitizeHttpUrl(url) ?: return@withContext DirectFetchResult(0, "")
+        val origin = extractOrigin(cleanUrl)
+        val request = Request.Builder()
+            .url(cleanUrl)
+            .header("User-Agent", WatchBuddyClient.ANDROID_CHROME_UA)
+            .header("Accept", accept)
+            .header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7")
+            .apply {
+                if (!referer.isNullOrBlank()) {
+                    header("Referer", referer)
+                } else if (origin != null) {
+                    header("Referer", "$origin/")
+                }
+                extraHeaders.forEach { (k, v) ->
+                    if (k.isNotBlank() && v.isNotBlank()) header(k, v)
+                }
+            }
+            .get()
+            .build()
+
+        runCatching {
+            httpClient.newCall(request).execute().use { resp ->
+                val code = resp.code
+                val cfMit = resp.header("cf-mitigated")
+                val body = resp.body?.string().orEmpty()
+                val final = resp.request.url.toString()
+                val chl = cfMit.equals("challenge", ignoreCase = true) ||
+                    WatchBuddyWebBridge.isCloudflareChallengeBody(body)
+                DirectFetchResult(code, body, chl, final)
+            }
+        }.getOrElse {
+            DirectFetchResult(0, "", false, cleanUrl)
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun fetchHtmlViaOffscreenWebView(targetUrl: String): DirectFetchResult =
         webMutex.withLock {
@@ -433,10 +474,10 @@ class DirectSiteFallback(
             return (r1.find(html) ?: r2.find(html))?.groupValues?.get(1)?.let(::decodeHtmlEntities)?.trim()?.takeIf { it.isNotEmpty() }
         }
 
-        private fun stripTags(raw: String): String =
+        internal fun stripTags(raw: String): String =
             decodeHtmlEntities(raw.replace(Regex("<[^>]+>"), " ")).replace(Regex("\\s+"), " ").trim()
 
-        private fun decodeHtmlEntities(raw: String): String = raw
+        internal fun decodeHtmlEntities(raw: String): String = raw
             .replace("&amp;", "&")
             .replace("&quot;", "\"")
             .replace("&#39;", "'")

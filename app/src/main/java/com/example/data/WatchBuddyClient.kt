@@ -36,7 +36,8 @@ class WatchBuddyClient(
     private val baseUrl: String = WatchBuddyStreamResolver.BASE_URL,
     private val httpClient: OkHttpClient = defaultHttpClient(),
     val webBridge: WatchBuddyWebBridge? = null,
-    private val directFallback: DirectSiteFallback? = null
+    private val directFallback: DirectSiteFallback? = null,
+    private val hdDirectClient: HdFilmCehennemiDirectClient = HdFilmCehennemiDirectClient(directFallback)
 ) {
     private val cleanBase = baseUrl.trim().trimEnd('/')
 
@@ -129,12 +130,19 @@ class WatchBuddyClient(
                     pluginMainUrlCache[WatchBuddyPrefs.normalizeKey(p.name)] = urlHint
                 }
             }
-            pluginsCache = CacheEntry(sorted, now + PLUGINS_TTL_MS)
-            sorted
+            val directFirst = HdFilmCehennemiDirectClient.createPlugin()
+            val combined = listOf(directFirst) + sorted.filterNot {
+                HdFilmCehennemiDirectClient.isDirectPlugin(it.name)
+            }
+            pluginsCache = CacheEntry(combined, now + PLUGINS_TTL_MS)
+            combined
         }
     }
 
     suspend fun getPlugin(pluginName: String): Result<WatchBuddyPlugin> {
+        if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
+            return Result.success(HdFilmCehennemiDirectClient.createPlugin())
+        }
         val now = System.currentTimeMillis()
         pluginDetailCache[pluginName]?.takeIf { it.expiresAtMs > now }?.let {
             return Result.success(it.value)
@@ -162,6 +170,9 @@ class WatchBuddyClient(
         encodedCategory: String,
         page: Int = 1
     ): Result<List<WatchBuddyMediaItem>> {
+        if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
+            return hdDirectClient.getMainPage(encodedUrl, page)
+        }
         val cacheKey = "$pluginName|$encodedUrl|$encodedCategory|$page"
         val now = System.currentTimeMillis()
         mainPageCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let {
@@ -255,6 +266,9 @@ class WatchBuddyClient(
         query: String,
         page: Int = 1
     ): Result<List<WatchBuddyMediaItem>> {
+        if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
+            return hdDirectClient.search(query)
+        }
         return runCatchingApi {
             val firstRoot = fetchSearchJson(pluginName, query, page)
             var root = firstRoot
@@ -330,6 +344,9 @@ class WatchBuddyClient(
         pluginName: String,
         itemUrl: String
     ): Result<WatchBuddyContentDetail> {
+        if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
+            return hdDirectClient.loadItem(itemUrl)
+        }
         val cacheKey = "$pluginName|$itemUrl"
         val now = System.currentTimeMillis()
         itemDetailCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let {
@@ -377,6 +394,9 @@ class WatchBuddyClient(
         pluginName: String,
         targetUrl: String
     ): Result<List<WatchBuddyVideoLink>> {
+        if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
+            return hdDirectClient.loadLinks(targetUrl)
+        }
         return runCatchingApi {
             val builder = "$cleanBase/api/v1/load_links".toHttpUrl().newBuilder()
                 .addQueryParameter("plugin", pluginName)

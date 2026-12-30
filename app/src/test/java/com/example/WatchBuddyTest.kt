@@ -162,7 +162,7 @@ class WatchBuddyTest {
         val result = kotlinx.coroutines.runBlocking { client.getAllPlugins(forceRefresh = true) }
         assertTrue(result.isSuccess)
         val names = result.getOrThrow().map { it.name }
-        assertEquals(listOf("DiziPal", "HDFilmCehennemi"), names)
+        assertEquals(listOf(com.example.data.HdFilmCehennemiDirectClient.PLUGIN_NAME, "DiziPal", "HDFilmCehennemi"), names)
         assertTrue(capturedRequests.isNotEmpty())
         capturedRequests.forEach { req ->
             assertEquals(null, req.header("Accept-Encoding"))
@@ -427,6 +427,79 @@ class WatchBuddyTest {
         assertTrue(res.isSuccess)
         assertEquals(2, calls)
         assertEquals("Vahşi Gece 2", res.getOrThrow().first().title)
+    }
+
+    @Test
+    fun hdFilmCehennemiDirectClientBypassesWatchBuddyAndParsesIframeStream() {
+        val requestedHosts = mutableListOf<String>()
+        val fakeHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                requestedHosts.add(req.url.host)
+                val body = when {
+                    req.url.encodedPath.startsWith("/search") ->
+                        """{"results":[{"title":"Örümcek Adam","slug":"orumcek-adam-izle","poster":"/uploads/spider.jpg"}]}"""
+                    req.url.host == "player.example.com" ->
+                        """<html><script>var file = "https:\/\/cdn.example.com\/hls\/master.m3u8";</script></html>"""
+                    req.url.encodedPath.contains("orumcek-adam-izle") ->
+                        """
+                        <html><head>
+                          <meta property="og:title" content="Örümcek Adam izle | HDFilmCehennemi" />
+                          <meta property="og:image" content="/uploads/spider.jpg" />
+                          <meta property="og:description" content="Süper kahraman filmi." />
+                        </head><body>
+                          <iframe data-src="https://player.example.com/embed/99"></iframe>
+                        </body></html>
+                        """.trimIndent()
+                    else ->
+                        """
+                        <html><body>
+                          <a class="poster" href="/orumcek-adam-izle/">
+                            <img data-src="/uploads/spider.jpg" alt="Örümcek Adam" />
+                            <strong class="poster-title">Örümcek Adam</strong>
+                          </a>
+                        </body></html>
+                        """.trimIndent()
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody(null))
+                    .build()
+            }
+            .build()
+
+        val fallback = com.example.data.DirectSiteFallback(context = null, httpClient = fakeHttp)
+        val client = WatchBuddyClient(
+            baseUrl = "https://stream.watchbuddy.tv",
+            httpClient = fakeHttp,
+            directFallback = fallback
+        )
+
+        val directName = com.example.data.HdFilmCehennemiDirectClient.PLUGIN_NAME
+        val searchRes = kotlinx.coroutines.runBlocking { client.searchInPlugin(directName, "örümcek adam") }
+        assertTrue(searchRes.isSuccess)
+        assertEquals("Örümcek Adam", searchRes.getOrThrow().first().title)
+        assertEquals("https://www.hdfilmcehennemi.nl/orumcek-adam-izle/", searchRes.getOrThrow().first().url)
+
+        val detailRes = kotlinx.coroutines.runBlocking {
+            client.loadItem(directName, "https://www.hdfilmcehennemi.nl/orumcek-adam-izle/")
+        }
+        assertTrue(detailRes.isSuccess)
+        assertEquals("Örümcek Adam", detailRes.getOrThrow().title)
+
+        val linksRes = kotlinx.coroutines.runBlocking {
+            client.loadLinks(directName, "https://www.hdfilmcehennemi.nl/orumcek-adam-izle/")
+        }
+        assertTrue(linksRes.isSuccess)
+        assertEquals(1, linksRes.getOrThrow().size)
+        assertEquals("https://cdn.example.com/hls/master.m3u8", linksRes.getOrThrow().first().url)
+        assertEquals("https://player.example.com/embed/99", linksRes.getOrThrow().first().referer)
+
+        // Confirm WatchBuddy API was never called
+        assertFalse(requestedHosts.contains("stream.watchbuddy.tv"))
     }
 }
 

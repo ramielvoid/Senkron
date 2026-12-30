@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.data.DeletedPluginRecord
+import com.example.data.HdFilmCehennemiDirectClient
 import com.example.data.WatchBuddyCategory
 import com.example.data.WatchBuddyClient
 import com.example.data.WatchBuddyContentDetail
@@ -56,8 +57,10 @@ class DiziFilmController(
     val canNavigateBack: Boolean get() = backStack.size > 1
 
     // Plugins & Deletion state
-    private var remotePlugins by mutableStateOf<List<WatchBuddyPlugin>>(emptyList())
-    var activePlugins by mutableStateOf<List<WatchBuddyPlugin>>(emptyList())
+    private var remotePlugins by mutableStateOf<List<WatchBuddyPlugin>>(listOf(HdFilmCehennemiDirectClient.createPlugin()))
+    var activePlugins by mutableStateOf<List<WatchBuddyPlugin>>(
+        prefs.filterActivePlugins(listOf(HdFilmCehennemiDirectClient.createPlugin()))
+    )
         private set
     var deletedPlugins by mutableStateOf<List<DeletedPluginRecord>>(prefs.getDeletedPlugins())
         private set
@@ -186,7 +189,9 @@ class DiziFilmController(
             .map { it.key to it.value }
 
     fun ensureLoaded() {
-        if (remotePlugins.isEmpty() && !isLoadingPlugins) {
+        val onlyDirect = remotePlugins.size <= 1 &&
+            remotePlugins.all { HdFilmCehennemiDirectClient.isDirectPlugin(it.name) }
+        if (onlyDirect && !isLoadingPlugins) {
             loadPlugins(forceRefresh = false)
         }
     }
@@ -249,6 +254,10 @@ class DiziFilmController(
                 pluginsNeedsVerification = false
                 syncPluginLists()
             }.onFailure { err ->
+                if (remotePlugins.isEmpty()) {
+                    remotePlugins = listOf(HdFilmCehennemiDirectClient.createPlugin())
+                }
+                syncPluginLists()
                 pluginsError = err.message ?: "Eklentiler yüklenemedi."
                 pluginsNeedsVerification = (err as? WatchBuddyRateLimitException)?.requiresVerification == true
             }
