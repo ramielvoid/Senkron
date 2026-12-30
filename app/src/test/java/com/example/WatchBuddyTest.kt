@@ -873,6 +873,62 @@ class WatchBuddyTest {
         assertTrue(com.example.data.DirectStreamSniffer.looksLikePlayableStream("https://cdn.example.com/hls/playlist.txt"))
         assertFalse(com.example.data.DirectStreamSniffer.looksLikePlayableStream("https://cdn.example.com/assets/bg.webm"))
     }
+
+    @Test
+    fun webEmbedHelperWrapsUnwrapsAndControllerSelectsWebPlayerImmediately() {
+        val raw = "https://www.hdfilmcehennemi.nl/orumcek-adam-2-izle/"
+        val wrapped = com.example.data.WebEmbedHelper.wrapWebPlayerUrl(raw)
+        assertEquals("https://www.hdfilmcehennemi.nl/orumcek-adam-2-izle/#senkron_web=1", wrapped)
+        assertTrue(com.example.data.WebEmbedHelper.isWebPlayerUrl(wrapped))
+        assertFalse(com.example.data.WebEmbedHelper.isWebPlayerUrl(raw))
+        assertEquals(raw, com.example.data.WebEmbedHelper.unwrapWebPlayerUrl(wrapped))
+        assertEquals(wrapped, com.example.data.WebEmbedHelper.wrapWebPlayerUrl(wrapped))
+
+        // Confirm MediaUrlParser keeps sourceType as DIRECT (compatible with firestore.rules)
+        val parsed = MediaUrlParser.parse(wrapped, "Örümcek Adam 2").getOrThrow()
+        assertEquals(VideoSourceType.DIRECT, parsed.sourceType)
+        assertEquals(wrapped, parsed.canonicalUrl)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sharedPrefs = context.getSharedPreferences("test_web_player_prefs", Context.MODE_PRIVATE)
+        sharedPrefs.edit().clear().commit()
+        val prefs = WatchBuddyPrefs(sharedPrefs)
+        var httpCalls = 0
+        val fakeHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                httpCalls++
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("".toResponseBody(null))
+                    .build()
+            }
+            .build()
+        val client = WatchBuddyClient(
+            baseUrl = "https://stream.watchbuddy.tv",
+            httpClient = fakeHttp,
+            directFallback = com.example.data.DirectSiteFallback(context = null, httpClient = fakeHttp)
+        )
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val controller = com.example.ui.screens.DiziFilmController(client, prefs, scope)
+        val ep = com.example.data.WatchBuddyEpisode(
+            season = 1,
+            episode = 1,
+            title = "1. Bölüm",
+            url = raw
+        )
+        controller.selectEpisodeAndFetchLinks(com.example.data.HdFilmCehennemiDirectClient.PLUGIN_NAME, ep)
+
+        assertEquals(0, httpCalls)
+        assertFalse(controller.isLoadingLinks)
+        assertEquals(1, controller.videoLinks.size)
+        assertEquals("Web Oynatıcı (Sitedeki)", controller.videoLinks.first().name)
+        val payload = controller.buildSelectionPayload()
+        assertNotNull(payload)
+        assertEquals(wrapped, payload!!.first)
+    }
 }
 
 

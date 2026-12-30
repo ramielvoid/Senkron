@@ -19,6 +19,7 @@ import com.example.data.WatchBuddyProviderBlockedException
 import com.example.data.WatchBuddyRateLimitException
 import com.example.data.WatchBuddyStreamResolver
 import com.example.data.WatchBuddyVideoLink
+import com.example.data.WebEmbedHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -541,11 +542,25 @@ class DiziFilmController(
     private fun fetchLinks(pluginName: String, targetUrl: String, episode: WatchBuddyEpisode?) {
         linksJob?.cancel()
         selectedEpisode = episode
-        videoLinks = emptyList()
         selectedLinkIndex = 0
         linksError = null
         linksNeedsVerification = false
         linksVerifyUrl = null
+
+        // For direct hdfilmcehennemi.nl items, immediately open the site's own player inside our room viewport
+        if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {
+            isLoadingLinks = false
+            val webUrl = WebEmbedHelper.wrapWebPlayerUrl(targetUrl)
+            videoLinks = listOf(
+                WatchBuddyVideoLink(
+                    name = "Web Oynatıcı (Sitedeki)",
+                    url = webUrl
+                )
+            )
+            return
+        }
+
+        videoLinks = emptyList()
         isLoadingLinks = true
 
         linksJob = scope.launch {
@@ -578,7 +593,11 @@ class DiziFilmController(
 
     fun buildSelectionPayload(): Pair<String, String>? {
         val link = videoLinks.getOrNull(selectedLinkIndex) ?: videoLinks.firstOrNull() ?: return null
-        val playableUrl = WatchBuddyStreamResolver.buildPlayableRoomUrl(link)
+        val playableUrl = if (WebEmbedHelper.isWebPlayerUrl(link.url)) {
+            link.url
+        } else {
+            WatchBuddyStreamResolver.buildPlayableRoomUrl(link)
+        }
         if (playableUrl.isBlank()) return null
 
         val detailTitle = contentDetail?.title?.trim().orEmpty().ifBlank { "Video" }

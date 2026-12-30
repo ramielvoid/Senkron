@@ -137,6 +137,7 @@ import com.example.data.Room
 import com.example.data.RoomMember
 import com.example.data.UiState
 import com.example.data.VideoSourceType
+import com.example.data.WebEmbedHelper
 import com.example.ui.audio.WaterDropSoundPlayer
 import com.example.ui.components.EmojiBurstEvent
 import com.example.ui.components.EmojiBurstOverlay
@@ -144,6 +145,7 @@ import com.example.ui.components.LiveSyncPill
 import com.example.ui.components.SourceTypeBadge
 import com.example.ui.components.UserAvatar
 import com.example.ui.player.DirectVideoPlayer
+import com.example.ui.player.WebVideoSyncPlayer
 import com.example.ui.player.YouTubeSyncPlayer
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CoralPrimary
@@ -1194,6 +1196,19 @@ private fun RoomVideoViewport(
                 onTogglePlayPause = onTogglePlayPause,
                 onSeekTo = onSeekTo,
                 onProgress = onProgress,
+                modifier = if (isFullscreen) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                }
+            )
+        } else if (WebEmbedHelper.isWebPlayerUrl(room.mediaUrl)) {
+            WebVideoSyncPlayer(
+                room = room,
+                isFullscreen = isFullscreen,
+                onToggleFullscreen = onToggleFullscreen,
                 modifier = if (isFullscreen) {
                     Modifier.fillMaxSize()
                 } else {
