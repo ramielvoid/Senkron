@@ -466,6 +466,12 @@ fun RoomScreen(
                     val isModerator = room.isModerator(viewModel.currentUserId)
                     val canControl = room.canControl(viewModel.currentUserId)
                     val isMuted = room.isUserMuted(viewModel.currentUserId)
+                    val memberPhotoByUid = remember(membersState) {
+                        (membersState as? UiState.Success)?.data
+                            ?.mapNotNull { m -> m.photoUrl?.takeIf { it.isNotBlank() }?.let { m.userId to it } }
+                            ?.toMap()
+                            ?: emptyMap()
+                    }
                     val canDeleteMessage: (ChatMessage) -> Boolean = { msg ->
                         msg.kindEnum != MessageKind.SYSTEM && (
                             msg.senderId == viewModel.currentUserId ||
@@ -567,6 +573,7 @@ fun RoomScreen(
                                             isHost = isHost,
                                             isMuted = isMuted,
                                             canDeleteMessage = canDeleteMessage,
+                                            memberPhotoByUid = memberPhotoByUid,
                                             onRequestDeleteMessage = { messagePendingDelete = it },
                                             onSendMessage = { viewModel.sendChatMessage(it) },
                                             onReaction = { viewModel.sendReaction(it) },
@@ -605,6 +612,7 @@ fun RoomScreen(
                                         isHost = isHost,
                                         isMuted = isMuted,
                                         canDeleteMessage = canDeleteMessage,
+                                        memberPhotoByUid = memberPhotoByUid,
                                         onRequestDeleteMessage = { messagePendingDelete = it },
                                         onSendMessage = { viewModel.sendChatMessage(it) },
                                         onReaction = { viewModel.sendReaction(it) },
@@ -753,7 +761,7 @@ fun RoomScreen(
                                 }
                             }
 
-                            // Bottom-left stacked 5s live messages (kept in original position, slightly higher)
+                            // Bottom-left stacked 5s live messages (left/right aligned with profile avatars)
                             if (!showFullscreenChat) {
                                 AnimatedVisibility(
                                     visible = transientFullscreenMessages.isNotEmpty(),
@@ -763,52 +771,111 @@ fun RoomScreen(
                                         .align(Alignment.BottomStart)
                                         .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout))
                                         .padding(start = 14.dp, end = 14.dp, bottom = 146.dp)
-                                        .widthIn(max = 350.dp)
+                                        .widthIn(max = 390.dp)
                                 ) {
                                     Column(
                                         verticalArrangement = Arrangement.spacedBy(5.dp),
-                                        modifier = Modifier.testTag("fullscreen_message_bubble")
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("fullscreen_message_bubble")
                                     ) {
-                                        transientFullscreenMessages.forEach { (msg, _) ->
-                                            val nameTint = senderAccentColor(msg.senderId)
-                                            Surface(
-                                                color = Color(0x8F0D1017),
-                                                shape = RoundedCornerShape(18.dp),
-                                                modifier = Modifier
-                                                    .widthIn(max = 330.dp)
-                                                    .clip(RoundedCornerShape(18.dp))
-                                                    .clickable {
-                                                        transientFullscreenMessages = emptyList()
-                                                        showFullscreenEmojiPicker = false
-                                                        showFullscreenChat = true
-                                                        autoFocusFullscreenChat = true
+                                        transientFullscreenMessages.forEachIndexed { index, (msg, _) ->
+                                            val isMine = msg.senderId == viewModel.currentUserId
+                                            val prevMsg = transientFullscreenMessages.getOrNull(index - 1)?.first
+                                            val showHeader = prevMsg == null || prevMsg.senderId != msg.senderId
+                                            val photoUrl = msg.senderPhotoUrl ?: memberPhotoByUid[msg.senderId]
+                                            val openChatAction = {
+                                                transientFullscreenMessages = emptyList()
+                                                showFullscreenEmojiPicker = false
+                                                showFullscreenChat = true
+                                                autoFocusFullscreenChat = true
+                                            }
+                                            if (isMine) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.End,
+                                                    verticalAlignment = Alignment.Top
+                                                ) {
+                                                    Surface(
+                                                        color = Color(0xE6FF6B5B),
+                                                        shape = RoundedCornerShape(18.dp),
+                                                        modifier = Modifier
+                                                            .widthIn(max = 260.dp)
+                                                            .clip(RoundedCornerShape(18.dp))
+                                                            .clickable(onClick = openChatAction)
+                                                    ) {
+                                                        Text(
+                                                            text = msg.text,
+                                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                                fontSize = 13.sp,
+                                                                fontWeight = FontWeight.Medium
+                                                            ),
+                                                            color = Color(0xFF111318),
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                        )
                                                     }
-                                            ) {
-                                                Text(
-                                                    text = buildAnnotatedString {
-                                                        withStyle(
-                                                            SpanStyle(
-                                                                color = nameTint,
-                                                                fontWeight = FontWeight.Bold
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    if (showHeader) {
+                                                        UserAvatar(
+                                                            displayName = msg.senderName,
+                                                            photoUrl = photoUrl,
+                                                            size = 24.dp
+                                                        )
+                                                    } else {
+                                                        Spacer(modifier = Modifier.width(24.dp))
+                                                    }
+                                                }
+                                            } else {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.Start,
+                                                    verticalAlignment = Alignment.Top
+                                                ) {
+                                                    if (showHeader) {
+                                                        UserAvatar(
+                                                            displayName = msg.senderName,
+                                                            photoUrl = photoUrl,
+                                                            size = 24.dp,
+                                                            modifier = Modifier.padding(top = 2.dp)
+                                                        )
+                                                    } else {
+                                                        Spacer(modifier = Modifier.width(24.dp))
+                                                    }
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Column(horizontalAlignment = Alignment.Start) {
+                                                        if (showHeader) {
+                                                            Text(
+                                                                text = msg.senderName,
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                                color = senderAccentColor(msg.senderId),
+                                                                maxLines = 1,
+                                                                modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
                                                             )
+                                                        }
+                                                        Surface(
+                                                            color = Color(0xB80D1017),
+                                                            shape = RoundedCornerShape(18.dp),
+                                                            modifier = Modifier
+                                                                .widthIn(max = 260.dp)
+                                                                .clip(RoundedCornerShape(18.dp))
+                                                                .clickable(onClick = openChatAction)
                                                         ) {
-                                                            append(msg.senderName)
-                                                            append("  ")
+                                                            Text(
+                                                                text = msg.text,
+                                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                                                color = Color.White,
+                                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                            )
                                                         }
-                                                        withStyle(SpanStyle(color = Color.White)) {
-                                                            append(msg.text)
-                                                        }
-                                                    },
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                                )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
 
-                            // Sleek left-side floating translucent chat messages + pill composer over fullscreen video
+                            // Sleek left-side floating translucent chat messages (left/right aligned) + pill composer over fullscreen video
                             AnimatedVisibility(
                                 visible = showFullscreenChat,
                                 enter = fadeIn() + slideInVertically { it / 4 },
@@ -825,6 +892,8 @@ fun RoomScreen(
                             ) {
                                 FullscreenOverlayChat(
                                     messagesState = messagesState,
+                                    currentUserId = viewModel.currentUserId,
+                                    memberPhotoByUid = memberPhotoByUid,
                                     isImeVisible = isImeVisible,
                                     isMuted = isMuted,
                                     autoFocusInput = autoFocusFullscreenChat,
@@ -834,7 +903,7 @@ fun RoomScreen(
                                     onSendMessage = { viewModel.sendChatMessage(it) },
                                     onReaction = { viewModel.sendReaction(it) },
                                     onClose = { closeFullscreenOverlays() },
-                                    modifier = Modifier.widthIn(max = if (isImeVisible) 440.dp else 350.dp)
+                                    modifier = Modifier.widthIn(max = if (isImeVisible) 440.dp else 390.dp)
                                 )
                             }
                         }
@@ -1240,6 +1309,7 @@ private fun RoomSocialPanel(
     isHost: Boolean,
     isMuted: Boolean,
     canDeleteMessage: (ChatMessage) -> Boolean,
+    memberPhotoByUid: Map<String, String>,
     onRequestDeleteMessage: (ChatMessage) -> Unit,
     onSendMessage: (String) -> Unit,
     onReaction: (String) -> Unit,
@@ -1334,6 +1404,7 @@ private fun RoomSocialPanel(
                 currentUserId = currentUserId,
                 isMuted = isMuted,
                 canDeleteMessage = canDeleteMessage,
+                memberPhotoByUid = memberPhotoByUid,
                 onRequestDeleteMessage = onRequestDeleteMessage,
                 onSendMessage = onSendMessage,
                 onReaction = onReaction,
@@ -1368,6 +1439,8 @@ private fun RoomSocialPanel(
 @Composable
 private fun FullscreenOverlayChat(
     messagesState: UiState<List<ChatMessage>>,
+    currentUserId: String,
+    memberPhotoByUid: Map<String, String>,
     isImeVisible: Boolean,
     isMuted: Boolean,
     autoFocusInput: Boolean,
@@ -1418,44 +1491,109 @@ private fun FullscreenOverlayChat(
                     .weight(1f, fill = false)
                     .heightIn(max = if (isImeVisible) 76.dp else 210.dp)
             ) {
-                items(chatMessages, key = { it.id }) { msg ->
-                    val nameTint = senderAccentColor(msg.senderId)
+                items(
+                    count = chatMessages.size,
+                    key = { chatMessages[it].id }
+                ) { index ->
+                    val msg = chatMessages[index]
+                    val prev = chatMessages.getOrNull(index - 1)
+                    val isMine = msg.senderId == currentUserId
+                    val showSenderHeader = prev == null || prev.senderId != msg.senderId
+                    val photoUrl = msg.senderPhotoUrl ?: memberPhotoByUid[msg.senderId]
                     val deletable = canDeleteMessage(msg)
-                    Surface(
-                        color = Color(0x8F0D1017),
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier
-                            .widthIn(max = 330.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .then(
-                                if (deletable) {
-                                    Modifier.combinedClickable(
-                                        onClick = {},
-                                        onLongClick = { onRequestDeleteMessage(msg) }
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                            )
-                    ) {
-                        Text(
-                            text = buildAnnotatedString {
-                                withStyle(
-                                    SpanStyle(
-                                        color = nameTint,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                ) {
-                                    append(msg.senderName)
-                                    append("  ")
-                                }
-                                withStyle(SpanStyle(color = Color.White)) {
-                                    append(msg.text)
-                                }
-                            },
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+
+                    val bubbleClickModifier = if (deletable) {
+                        Modifier.combinedClickable(
+                            onClick = {},
+                            onLongClick = { onRequestDeleteMessage(msg) }
                         )
+                    } else {
+                        Modifier
+                    }
+
+                    if (isMine) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = if (showSenderHeader) 4.dp else 0.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Surface(
+                                color = Color(0xE6FF6B5B),
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier
+                                    .widthIn(max = 260.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .then(bubbleClickModifier)
+                            ) {
+                                Text(
+                                    text = msg.text,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = Color(0xFF111318),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            if (showSenderHeader) {
+                                UserAvatar(
+                                    displayName = msg.senderName,
+                                    photoUrl = photoUrl,
+                                    size = 24.dp
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.width(24.dp))
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = if (showSenderHeader) 4.dp else 0.dp),
+                            horizontalArrangement = Arrangement.Start,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            if (showSenderHeader) {
+                                UserAvatar(
+                                    displayName = msg.senderName,
+                                    photoUrl = photoUrl,
+                                    size = 24.dp,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.width(24.dp))
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Column(horizontalAlignment = Alignment.Start) {
+                                if (showSenderHeader) {
+                                    Text(
+                                        text = msg.senderName,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = senderAccentColor(msg.senderId),
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
+                                    )
+                                }
+                                Surface(
+                                    color = Color(0xB80D1017),
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier
+                                        .widthIn(max = 260.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .then(bubbleClickModifier)
+                                ) {
+                                    Text(
+                                        text = msg.text,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1657,6 +1795,7 @@ private fun ChatPanel(
     currentUserId: String,
     isMuted: Boolean,
     canDeleteMessage: (ChatMessage) -> Boolean,
+    memberPhotoByUid: Map<String, String>,
     onRequestDeleteMessage: (ChatMessage) -> Unit,
     onSendMessage: (String) -> Unit,
     onReaction: (String) -> Unit,
@@ -1740,6 +1879,7 @@ private fun ChatPanel(
                                     prev.senderId != msg.senderId
                                 ChatMessageRow(
                                     message = msg,
+                                    photoUrl = msg.senderPhotoUrl ?: memberPhotoByUid[msg.senderId],
                                     isMine = msg.senderId == currentUserId,
                                     showSenderHeader = showSenderHeader,
                                     canDelete = canDeleteMessage(msg),
@@ -1933,6 +2073,7 @@ private fun ChatPanel(
 @Composable
 private fun ChatMessageRow(
     message: ChatMessage,
+    photoUrl: String?,
     isMine: Boolean,
     showSenderHeader: Boolean,
     canDelete: Boolean,
@@ -1961,7 +2102,7 @@ private fun ChatMessageRow(
     }
 
     val bubbleModifier = Modifier
-        .widthIn(max = 270.dp)
+        .widthIn(max = 250.dp)
         .clip(RoundedCornerShape(20.dp))
         .then(
             if (canDelete) {
@@ -1979,7 +2120,8 @@ private fun ChatMessageRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = if (showSenderHeader) 6.dp else 0.dp),
-            horizontalArrangement = Arrangement.End
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.Top
         ) {
             Surface(
                 color = Color(0xFFFF6B5B),
@@ -1995,34 +2137,58 @@ private fun ChatMessageRow(
                     modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
                 )
             }
+            Spacer(modifier = Modifier.width(8.dp))
+            if (showSenderHeader) {
+                UserAvatar(
+                    displayName = message.senderName,
+                    photoUrl = photoUrl,
+                    size = 28.dp
+                )
+            } else {
+                Spacer(modifier = Modifier.width(28.dp))
+            }
         }
     } else {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = if (showSenderHeader) 6.dp else 0.dp),
-            horizontalAlignment = Alignment.Start
+            horizontalArrangement = Arrangement.Start,
+            verticalAlignment = Alignment.Top
         ) {
             if (showSenderHeader) {
-                Text(
-                    text = message.senderName,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = senderAccentColor(message.senderId),
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
+                UserAvatar(
+                    displayName = message.senderName,
+                    photoUrl = photoUrl,
+                    size = 28.dp,
+                    modifier = Modifier.padding(top = 2.dp)
                 )
+            } else {
+                Spacer(modifier = Modifier.width(28.dp))
             }
-            Surface(
-                color = Color(0xFF23262E),
-                shape = RoundedCornerShape(20.dp),
-                modifier = bubbleModifier
-            ) {
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
-                )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.Start) {
+                if (showSenderHeader) {
+                    Text(
+                        text = message.senderName,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = senderAccentColor(message.senderId),
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
+                    )
+                }
+                Surface(
+                    color = Color(0xFF23262E),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = bubbleModifier
+                ) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
+                    )
+                }
             }
         }
     }
