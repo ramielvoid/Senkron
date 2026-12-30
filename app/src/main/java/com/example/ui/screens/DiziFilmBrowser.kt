@@ -89,6 +89,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.DeletedPluginRecord
 import com.example.data.HdFilmCehennemiDirectClient
+import com.example.data.StremioAddonClient
 import com.example.data.WatchBuddyCategory
 import com.example.data.WatchBuddyClient
 import com.example.data.WatchBuddyCookieJar
@@ -159,10 +160,78 @@ fun DiziFilmTabContent(
 @Composable
 private fun ProvidersHomeView(controller: DiziFilmController) {
     val activeQuery = controller.activeGlobalQuery
-    val plugin = controller.directPlugin
+    val inStremio = controller.useStremioMode
+    val activePlugin = if (inStremio) controller.stremioPlugin else controller.directPlugin
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Direct hdfilmcehennemi.nl Search Bar
+        // Source mode switch: Stremio Addon (hdfilmcehennemi-stremio compatible) vs Direct site
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = inStremio,
+                onClick = { controller.selectSourceMode(stremio = true) },
+                label = {
+                    Text(
+                        text = "Stremio Eklentisi",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (inStremio) FontWeight.Bold else FontWeight.Medium
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = TealSyncContainer,
+                    selectedLabelColor = TealSync,
+                    containerColor = ObsidianElevated,
+                    labelColor = TextSecondary
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = inStremio,
+                    borderColor = BorderSubtle,
+                    selectedBorderColor = TealSync.copy(alpha = 0.6f)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("source_mode_stremio_chip")
+            )
+            FilterChip(
+                selected = !inStremio,
+                onClick = { controller.selectSourceMode(stremio = false) },
+                label = {
+                    Text(
+                        text = "HDFilmCehennemi",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (!inStremio) FontWeight.Bold else FontWeight.Medium
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = CoralPrimaryContainer,
+                    selectedLabelColor = CoralPrimary,
+                    containerColor = ObsidianElevated,
+                    labelColor = TextSecondary
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = !inStremio,
+                    borderColor = BorderSubtle,
+                    selectedBorderColor = CoralPrimary.copy(alpha = 0.6f)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("source_mode_direct_chip")
+            )
+        }
+
+        if (inStremio) {
+            StremioAddonConnectionCard(controller = controller)
+        }
+
+        // Search Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -173,9 +242,15 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
             OutlinedTextField(
                 value = controller.globalSearchInput,
                 onValueChange = { controller.globalSearchInput = it },
-                placeholder = { Text("hdfilmcehennemi.nl'de ara...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                placeholder = {
+                    Text(
+                        if (inStremio) "Film veya dizi ara (Stremio / IMDb)..." else "hdfilmcehennemi.nl'de ara...",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 leadingIcon = {
-                    Icon(Icons.Rounded.Search, contentDescription = null, tint = CoralPrimary)
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = if (inStremio) TealSync else CoralPrimary)
                 },
                 trailingIcon = {
                     if (controller.globalSearchInput.isNotEmpty() || activeQuery != null) {
@@ -189,7 +264,7 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
                 keyboardActions = KeyboardActions(onSearch = { controller.runGlobalSearch() }),
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = CoralPrimary,
+                    focusedBorderColor = if (inStremio) TealSync else CoralPrimary,
                     unfocusedBorderColor = BorderSubtle,
                     focusedContainerColor = ObsidianBg,
                     unfocusedContainerColor = ObsidianBg,
@@ -206,17 +281,17 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
             Button(
                 onClick = { controller.runGlobalSearch() },
                 shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
+                colors = ButtonDefaults.buttonColors(containerColor = if (inStremio) TealSync else CoralPrimary),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                 modifier = Modifier
                     .height(52.dp)
                     .testTag("watchbuddy_global_search_button")
             ) {
-                Text("Ara", fontWeight = FontWeight.Bold)
+                Text("Ara", fontWeight = FontWeight.Bold, color = if (inStremio) ObsidianBg else Color.White)
             }
         }
 
-        // Compact header: HDFilmCehennemi.nl badge + Refresh / Verify
+        // Compact header badge + Refresh / Verify
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -229,9 +304,13 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                PluginFavicon(favicon = plugin.favicon, size = 26.dp)
+                PluginFavicon(favicon = activePlugin.favicon, size = 26.dp)
                 Text(
-                    text = if (activeQuery == null) "HDFilmCehennemi.nl" else "Arama Sonuçları",
+                    text = when {
+                        activeQuery != null -> "Arama Sonuçları"
+                        inStremio -> controller.connectedManifest?.name ?: "Stremio Eklentisi"
+                        else -> "HDFilmCehennemi.nl"
+                    },
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = TextPrimary,
                     maxLines = 1,
@@ -242,7 +321,11 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
                     shape = RoundedCornerShape(999.dp)
                 ) {
                     Text(
-                        text = if (activeQuery == null) "Direkt" else "${controller.filteredGlobalResults.size}",
+                        text = when {
+                            activeQuery != null -> "${controller.filteredGlobalResults.size}"
+                            inStremio -> if (controller.connectedManifest != null) "Bağlı" else "IMDb"
+                            else -> "Direkt"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = TealSync,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -251,7 +334,7 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (controller.pluginsNeedsVerification) {
+                if (!inStremio && controller.pluginsNeedsVerification) {
                     TextButton(
                         onClick = { controller.openVerificationDialog() },
                         modifier = Modifier.testTag("watchbuddy_header_verify_button")
@@ -281,7 +364,7 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 28.dp, vertical = 24.dp),
+                    .padding(horizontal = 28.dp, vertical = 20.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -298,7 +381,7 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
                             Icon(
                                 imageVector = Icons.Rounded.Search,
                                 contentDescription = null,
-                                tint = CoralPrimary,
+                                tint = if (inStremio) TealSync else CoralPrimary,
                                 modifier = Modifier.size(30.dp)
                             )
                         }
@@ -309,11 +392,145 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
                         color = TextPrimary
                     )
                     Text(
-                        text = "Yukarıdan arama yaptığında yalnızca o sonuçlar, içerik seçtiğinde ise yalnızca o içeriğin kaynakları çekilir.",
+                        text = if (inStremio) {
+                            "Arama sonuçları IMDb / Stremio kataloğundan gelir. Bağlı eklenti (ör. hdfilmcehennemi-stremio) oynatılabilir HLS/MP4 akışlarını ExoPlayer'a aktarır."
+                        } else {
+                            "Yukarıdan arama yaptığında yalnızca o sonuçlar, içerik seçtiğinde ise yalnızca o içeriğin kaynakları çekilir."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StremioAddonConnectionCard(controller: DiziFilmController) {
+    val manifest = controller.connectedManifest
+    Surface(
+        color = ObsidianCard,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, if (manifest != null) TealSync.copy(alpha = 0.45f) else BorderSubtle),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+    ) {
+        if (!controller.showAddonUrlEditor && manifest != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(TealSync)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${manifest.name} v${manifest.version}",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = manifest.baseUrl,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TextButton(
+                    onClick = { controller.showAddonUrlEditor = true },
+                    modifier = Modifier.testTag("stremio_edit_addon_button")
+                ) {
+                    Text("Değiştir", color = TealSync, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        } else {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(12.dp)
+            ) {
+                Text(
+                    text = "Stremio Eklenti Adresi (manifest.json)",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = TextPrimary
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = controller.stremioUrlInput,
+                        onValueChange = { controller.stremioUrlInput = it },
+                        placeholder = {
+                            Text(
+                                "http://192.168.1.10:7000/manifest.json",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = TealSync,
+                            unfocusedBorderColor = BorderSubtle,
+                            focusedContainerColor = ObsidianBg,
+                            unfocusedContainerColor = ObsidianBg,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedPlaceholderColor = TextMuted,
+                            unfocusedPlaceholderColor = TextMuted
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("stremio_addon_url_input")
+                    )
+                    Button(
+                        onClick = { controller.connectStremioAddon() },
+                        enabled = !controller.isConnectingAddon,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = TealSync),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("stremio_connect_addon_button")
+                    ) {
+                        if (controller.isConnectingAddon) {
+                            CircularProgressIndicator(color = ObsidianBg, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                        } else {
+                            Text("Bağlan", color = ObsidianBg, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Text(
+                    text = "Batuhan4/hdfilmcehennemi-stremio sunucunu çalıştırıp (yerel ağda port 7000 veya HTTPS) adresini gir.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted
+                )
+                controller.addonConnectionError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ErrorRed
+                    )
+                }
+                if (controller.savedStremioUrl.isNotBlank()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { controller.showAddonUrlEditor = false }) {
+                            Text("Vazgeç", color = TextSecondary, style = MaterialTheme.typography.labelSmall)
+                        }
+                        TextButton(onClick = { controller.clearStremioAddon() }) {
+                            Text("Temizle", color = ErrorRed, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
             }
         }
@@ -726,7 +943,12 @@ private fun GlobalSearchResultsSection(controller: DiziFilmController) {
                         item = item,
                         showPluginBadge = false,
                         onClick = {
-                            controller.openContent(controller.directPlugin, item)
+                            val targetPlugin = if (StremioAddonClient.isStremioPlugin(item.pluginName) || StremioAddonClient.isStremioUri(item.url)) {
+                                controller.stremioPlugin
+                            } else {
+                                controller.directPlugin
+                            }
+                            controller.openContent(targetPlugin, item)
                         }
                     )
                 }

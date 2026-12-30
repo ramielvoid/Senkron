@@ -9,6 +9,20 @@ class WatchBuddyPrefs(
     private val prefs: SharedPreferences?
 ) {
     private val inMemoryFallback = linkedMapOf<String, DeletedPluginRecord>()
+    private var inMemoryStremioAddonUrl: String = ""
+
+    fun getStremioAddonUrl(): String =
+        prefs?.getString(KEY_STREMIO_ADDON_URL, null)?.trim().orEmpty()
+            .ifEmpty { if (prefs == null) inMemoryStremioAddonUrl else "" }
+
+    fun setStremioAddonUrl(url: String) {
+        val clean = url.trim()
+        if (prefs == null) {
+            inMemoryStremioAddonUrl = clean
+            return
+        }
+        prefs.edit().putString(KEY_STREMIO_ADDON_URL, clean).apply()
+    }
 
     fun getDeletedPlugins(): List<DeletedPluginRecord> {
         val raw = prefs?.getString(KEY_DELETED_PLUGINS, null)
@@ -119,6 +133,7 @@ class WatchBuddyPrefs(
     companion object {
         const val PREFS_NAME = "senkron_watchbuddy_prefs"
         private const val KEY_DELETED_PLUGINS = "deleted_plugins_v1"
+        private const val KEY_STREMIO_ADDON_URL = "stremio_addon_url_v1"
 
         fun normalizeKey(name: String): String =
             name.trim().lowercase(Locale.ROOT)

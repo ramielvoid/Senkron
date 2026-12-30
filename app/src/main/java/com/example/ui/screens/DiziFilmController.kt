@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.data.DeletedPluginRecord
 import com.example.data.HdFilmCehennemiDirectClient
+import com.example.data.StremioAddonClient
+import com.example.data.StremioManifest
 import com.example.data.WatchBuddyCategory
 import com.example.data.WatchBuddyClient
 import com.example.data.WatchBuddyContentDetail
@@ -57,8 +59,26 @@ class DiziFilmController(
     val currentRoute: DiziFilmRoute get() = backStack.last()
     val canNavigateBack: Boolean get() = backStack.size > 1
 
+    private val stremioClient = StremioAddonClient()
+
     var directPlugin by mutableStateOf(HdFilmCehennemiDirectClient.createPlugin())
         private set
+
+    var stremioPlugin by mutableStateOf(StremioAddonClient.createPlugin())
+        private set
+
+    // Source mode: true = Stremio Addon (hdfilmcehennemi-stremio compatible), false = Direct site
+    var useStremioMode by mutableStateOf(true)
+    var stremioUrlInput by mutableStateOf(prefs.getStremioAddonUrl())
+    var savedStremioUrl by mutableStateOf(prefs.getStremioAddonUrl())
+        private set
+    var connectedManifest by mutableStateOf<StremioManifest?>(null)
+        private set
+    var isConnectingAddon by mutableStateOf(false)
+        private set
+    var addonConnectionError by mutableStateOf<String?>(null)
+        private set
+    var showAddonUrlEditor by mutableStateOf(prefs.getStremioAddonUrl().isBlank())
 
     // Single direct source state (WatchBuddy plugins removed per user request)
     private var remotePlugins by mutableStateOf<List<WatchBuddyPlugin>>(listOf(directPlugin))
@@ -176,7 +196,57 @@ class DiziFilmController(
         get() = emptyList()
 
     fun ensureLoaded() {
-        activePluginDetail = directPlugin
+        activePluginDetail = if (useStremioMode) stremioPlugin else directPlugin
+        if (savedStremioUrl.isNotBlank() && connectedManifest == null && !isConnectingAddon) {
+            connectStremioAddon(savedStremioUrl, silent = true)
+        }
+    }
+
+    fun selectSourceMode(stremio: Boolean) {
+        if (useStremioMode == stremio) return
+        useStremioMode = stremio
+        clearGlobalSearch()
+        activePluginDetail = if (stremio) stremioPlugin else directPlugin
+    }
+
+    fun connectStremioAddon(rawUrl: String = stremioUrlInput, silent: Boolean = false) {
+        val normalized = StremioAddonClient.normalizeAddonBaseUrl(rawUrl)
+        if (normalized == null) {
+            if (!silent) {
+                addonConnectionError = "Geçerli bir manifest.json adresi girin."
+            }
+            return
+        }
+        isConnectingAddon = true
+        if (!silent) addonConnectionError = null
+        scope.launch {
+            val res = stremioClient.fetchManifest(normalized)
+            isConnectingAddon = false
+            res.onSuccess { manifest ->
+                connectedManifest = manifest
+                savedStremioUrl = manifest.baseUrl
+                stremioUrlInput = "${manifest.baseUrl}/manifest.json"
+                stremioPlugin = StremioAddonClient.createPlugin(manifest)
+                prefs.setStremioAddonUrl(manifest.baseUrl)
+                addonConnectionError = null
+                showAddonUrlEditor = false
+                if (useStremioMode) activePluginDetail = stremioPlugin
+            }.onFailure { err ->
+                connectedManifest = null
+                addonConnectionError = err.message ?: "Eklentiye bağlanılamadı."
+                if (!silent) showAddonUrlEditor = true
+            }
+        }
+    }
+
+    fun clearStremioAddon() {
+        savedStremioUrl = ""
+        stremioUrlInput = ""
+        connectedManifest = null
+        addonConnectionError = null
+        stremioPlugin = StremioAddonClient.createPlugin()
+        prefs.setStremioAddonUrl("")
+        showAddonUrlEditor = true
     }
 
     fun refreshDirectHome() {
@@ -289,6 +359,22 @@ class DiziFilmController(
         isGlobalSearching = true
 
         globalSearchJob = scope.launch {
+            if (useStremioMode) {
+                val res = stremioClient.searchCatalog(
+                    query = query,
+                    rawAddonUrl = savedStremioUrl.ifBlank { null },
+                    manifest = connectedManifest
+                )
+                globalSearchCompleted = 1
+                isGlobalSearching = false
+                res.onSuccess { items ->
+                    globalResults = rankResults(items, query)
+                }.onFailure { err ->
+                    globalSearchError = err.message ?: "Arama başarısız oldu. Tekrar deneyin."
+                }
+                return@launch
+            }
+
             val res = client.searchInPlugin(HdFilmCehennemiDirectClient.PLUGIN_NAME, query, page = 1)
             globalSearchCompleted = 1
             isGlobalSearching = false
@@ -500,7 +586,15 @@ class DiziFilmController(
         isLoadingContent = true
 
         detailJob = scope.launch {
-            val res = client.loadItem(plugin.name, item.url)
+            val res = if (StremioAddonClient.isStremioPlugin(plugin.name) || StremioAddonClient.isStremioUri(item.url)) {
+                stremioClient.loadMeta(
+                    stremioUri = item.url,
+                    rawAddonUrl = savedStremioUrl.ifBlank { null },
+                    manifest = connectedManifest
+                )
+            } else {
+                client.loadItem(plugin.name, item.url)
+            }
             isLoadingContent = false
             res.onSuccess { detail ->
                 contentDetail = detail
@@ -546,6 +640,32 @@ class DiziFilmController(
         linksError = null
         linksNeedsVerification = false
         linksVerifyUrl = null
+
+        // For Stremio addons (e.g. Batuhan4/hdfilmcehennemi-stremio), fetch real playable HLS/MP4 streams
+        if (StremioAddonClient.isStremioPlugin(pluginName) || StremioAddonClient.isStremioUri(targetUrl)) {
+            val addonUrl = savedStremioUrl.trim()
+            if (addonUrl.isEmpty()) {
+                isLoadingLinks = false
+                videoLinks = emptyList()
+                linksError = "Akış kaynaklarını çekmek için önce Stremio eklenti adresini (manifest.json) bağlayın."
+                return
+            }
+            videoLinks = emptyList()
+            isLoadingLinks = true
+            linksJob = scope.launch {
+                val res = stremioClient.loadStreams(targetUrl, addonUrl)
+                isLoadingLinks = false
+                res.onSuccess { links ->
+                    videoLinks = links
+                    if (links.isEmpty()) {
+                        linksError = "Bağlı Stremio eklentisi bu içerik için oynatılabilir akış döndürmedi."
+                    }
+                }.onFailure { err ->
+                    linksError = err.message ?: "Eklentiden akış alınamadı."
+                }
+            }
+            return
+        }
 
         // For direct hdfilmcehennemi.nl items, immediately open the site's own player inside our room viewport
         if (HdFilmCehennemiDirectClient.isDirectPlugin(pluginName)) {

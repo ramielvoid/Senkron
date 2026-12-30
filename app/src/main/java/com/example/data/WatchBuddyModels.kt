@@ -96,6 +96,32 @@ object WatchBuddyStreamResolver {
         return false
     }
 
+    fun isLocalOrPrivateHost(rawUrl: String): Boolean {
+        val afterScheme = rawUrl.trim().substringAfter("://", "")
+        if (afterScheme.isEmpty()) return false
+        val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+        val hostPort = authority.substringAfterLast('@')
+        val host = if (hostPort.startsWith("[")) {
+            hostPort.substringBefore(']') + "]"
+        } else {
+            hostPort.substringBefore(':')
+        }.lowercase()
+        if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || host == "[::1]" || host.endsWith(".local")) {
+            return true
+        }
+        val parts = host.split('.')
+        if (parts.size == 4) {
+            val a = parts[0].toIntOrNull()
+            val b = parts[1].toIntOrNull()
+            if (a != null && b != null) {
+                if (a == 10 || a == 127) return true
+                if (a == 192 && b == 168) return true
+                if (a == 172 && b in 16..31) return true
+            }
+        }
+        return false
+    }
+
     fun looksLikeDirectMedia(url: String): Boolean {
         val lower = url.lowercase()
         return lower.contains(".m3u8") ||
@@ -137,7 +163,9 @@ object WatchBuddyStreamResolver {
         val lower = rawUrl.lowercase()
         val hasProtection = PROTECTION_PARAMS.any { lower.contains(it) }
 
+        val isLocal = isLocalOrPrivateHost(rawUrl)
         val needsProxy = when {
+            isLocal -> false
             rawUrl.startsWith("http://", ignoreCase = true) -> true
             hasHeaders -> true
             ipPinned -> false
@@ -309,10 +337,7 @@ object WatchBuddyStreamResolver {
         val isProxied = baseVideoUrl.contains("/proxy/video")
         if (!isProxied) {
             val steps = mutableListOf<PlaybackPlanStep>()
-            val proxyUrl = Uri.parse("$BASE_URL/proxy/video").buildUpon()
-                .appendQueryParameter("url", baseVideoUrl)
-                .build()
-                .toString()
+            val isLocal = isLocalOrPrivateHost(baseVideoUrl)
             steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = hasSubtitle))
             steps.add(
                 PlaybackPlanStep(
@@ -322,7 +347,13 @@ object WatchBuddyStreamResolver {
                     headerMode = StreamHeaderMode.STREAM_ORIGIN
                 )
             )
-            steps.add(PlaybackPlanStep(proxyUrl, useDirectHeaders = false, includeSubtitle = false))
+            if (!isLocal) {
+                val proxyUrl = Uri.parse("$BASE_URL/proxy/video").buildUpon()
+                    .appendQueryParameter("url", baseVideoUrl)
+                    .build()
+                    .toString()
+                steps.add(PlaybackPlanStep(proxyUrl, useDirectHeaders = false, includeSubtitle = false))
+            }
             if (hasSubtitle) {
                 steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = false))
             }
