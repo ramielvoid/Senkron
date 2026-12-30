@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.data.StremioAddonClient
 import com.example.data.WatchBuddyContentDetail
 import com.example.data.WatchBuddyEpisode
 import com.example.data.WatchBuddyMediaItem
@@ -238,7 +240,10 @@ private fun ContentDetailBody(
                     ) {
                         detail.year?.let { MetaChip(icon = Icons.Rounded.CalendarToday, text = it, tint = TealSync) }
                         detail.rating?.let { MetaChip(icon = Icons.Rounded.Star, text = it, tint = WarningAmber) }
-                        detail.duration?.let { MetaChip(icon = Icons.Rounded.Schedule, text = "$it dk", tint = TextSecondary) }
+                        detail.duration?.let { rawDuration ->
+                            val label = if (rawDuration.any(Char::isLetter)) rawDuration else "$rawDuration dk"
+                            MetaChip(icon = Icons.Rounded.Schedule, text = label, tint = TextSecondary)
+                        }
                     }
 
                     if (detail.tags.isNotEmpty()) {
@@ -447,34 +452,54 @@ private fun SourcePickerAndActions(
             overflow = TextOverflow.Ellipsis
         )
 
-        when {
-            controller.isLoadingLinks -> {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CircularProgressIndicator(color = CoralPrimary, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Text("Video kaynakları hazırlanıyor...", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                }
+        if (controller.isLoadingLinks) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                CircularProgressIndicator(color = CoralPrimary, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                Text(
+                    text = "Video kaynakları hazırlanıyor...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    modifier = Modifier.weight(1f)
+                )
             }
-            controller.linksError != null -> {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = controller.linksError ?: "Kaynak bulunamadı.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (controller.linksNeedsVerification) {
-                            TextButton(onClick = { controller.openVerificationDialog(controller.linksVerifyUrl) }) {
-                                Text("Erişimi Doğrula", color = TealSync, fontWeight = FontWeight.Bold)
-                            }
+        }
+
+        if (!controller.isLoadingLinks && controller.linksError != null && controller.videoLinks.isEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = controller.linksError ?: "Kaynak bulunamadı.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (controller.linksNeedsVerification) {
+                        TextButton(onClick = { controller.openVerificationDialog(controller.linksVerifyUrl) }) {
+                            Text("Erişimi Doğrula", color = TealSync, fontWeight = FontWeight.Bold)
                         }
-                        TextButton(onClick = { controller.retryFetchLinks(pluginName) }) {
-                            Text("Tekrar Dene", color = CoralPrimary, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(onClick = { controller.retryFetchLinks(pluginName) }) {
+                        Text("Tekrar Dene", color = CoralPrimary, fontWeight = FontWeight.Bold)
+                    }
+                    if (StremioAddonClient.isStremioPlugin(pluginName)) {
+                        TextButton(
+                            onClick = {
+                                controller.searchInDirectFromDetail(controller.contentDetail?.title ?: titleLabel)
+                            },
+                            modifier = Modifier.testTag("stremio_fallback_direct_search_button")
+                        ) {
+                            Text("HDFilm'de Ara", color = TealSync, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
-            controller.videoLinks.isNotEmpty() -> {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        }
+
+        if (controller.videoLinks.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(controller.videoLinks.indices.toList()) { idx ->
                         val link: WatchBuddyVideoLink = controller.videoLinks[idx]
                         val selected = idx == controller.selectedLinkIndex
@@ -497,7 +522,10 @@ private fun SourcePickerAndActions(
                                 Text(
                                     text = link.name,
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = if (selected) TealSync else TextPrimary
+                                    color = if (selected) TealSync else TextPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 220.dp)
                                 )
                                 if (link.subtitles.isNotEmpty()) {
                                     Icon(Icons.Rounded.Subtitles, contentDescription = "Altyazı mevcut", tint = WarningAmber, modifier = Modifier.size(14.dp))
@@ -555,7 +583,6 @@ private fun SourcePickerAndActions(
                     )
                 }
             }
-        }
     }
 }
 

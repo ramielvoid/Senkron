@@ -362,8 +362,7 @@ object WatchBuddyStreamResolver {
         }
 
         val directUrl = extracted.targetUrl
-        val canTryDirectFirst = directUrl.startsWith("https://", ignoreCase = true) &&
-            (looksLikeDirectMedia(directUrl) || isIpPinnedUrl(directUrl))
+        val canTryDirectFirst = directUrl.startsWith("https://", ignoreCase = true)
 
         val steps = mutableListOf<PlaybackPlanStep>()
         if (canTryDirectFirst) {

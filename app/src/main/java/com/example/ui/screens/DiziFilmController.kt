@@ -10,6 +10,7 @@ import com.example.data.DeletedPluginRecord
 import com.example.data.HdFilmCehennemiDirectClient
 import com.example.data.StremioAddonClient
 import com.example.data.StremioManifest
+import com.example.data.StremioMetaContext
 import com.example.data.WatchBuddyCategory
 import com.example.data.WatchBuddyClient
 import com.example.data.WatchBuddyContentDetail
@@ -24,13 +25,16 @@ import com.example.data.WatchBuddyVideoLink
 import com.example.data.WebEmbedHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
+
+enum class DiziFilmSourceMode {
+    STREMIO,
+    DIRECT
+}
 
 sealed interface DiziFilmRoute {
     data object Home : DiziFilmRoute
@@ -67,18 +71,23 @@ class DiziFilmController(
     var stremioPlugin by mutableStateOf(StremioAddonClient.createPlugin())
         private set
 
-    // Source mode: true = Stremio Addon (hdfilmcehennemi-stremio compatible), false = Direct site
-    var useStremioMode by mutableStateOf(true)
+    // Source mode: STREMIO (Stremio manifest.json) or DIRECT (hdfilmcehennemi)
+    var sourceMode by mutableStateOf(DiziFilmSourceMode.STREMIO)
+        private set
+    val useStremioMode: Boolean get() = sourceMode == DiziFilmSourceMode.STREMIO
+
     var stremioUrlInput by mutableStateOf(prefs.getStremioAddonUrl())
     var savedStremioUrl by mutableStateOf(prefs.getStremioAddonUrl())
         private set
-    var connectedManifest by mutableStateOf<StremioManifest?>(null)
+    var connectedStremioManifest by mutableStateOf<StremioManifest?>(null)
         private set
-    var isConnectingAddon by mutableStateOf(false)
+    var isConnectingStremio by mutableStateOf(false)
         private set
-    var addonConnectionError by mutableStateOf<String?>(null)
+    var stremioConnectionError by mutableStateOf<String?>(null)
         private set
-    var showAddonUrlEditor by mutableStateOf(prefs.getStremioAddonUrl().isBlank())
+    var showStremioUrlEditor by mutableStateOf(prefs.getStremioAddonUrl().isBlank())
+    var resolvedStremioMetaContext by mutableStateOf<StremioMetaContext?>(null)
+        private set
 
     // Single direct source state (WatchBuddy plugins removed per user request)
     private var remotePlugins by mutableStateOf<List<WatchBuddyPlugin>>(listOf(directPlugin))
@@ -177,6 +186,7 @@ class DiziFilmController(
     var linksVerifyUrl by mutableStateOf<String?>(null)
         private set
 
+    private var stremioConnectJob: Job? = null
     private var globalSearchJob: Job? = null
     private var pluginSearchJob: Job? = null
     private var detailJob: Job? = null
@@ -197,56 +207,100 @@ class DiziFilmController(
 
     fun ensureLoaded() {
         activePluginDetail = if (useStremioMode) stremioPlugin else directPlugin
-        if (savedStremioUrl.isNotBlank() && connectedManifest == null && !isConnectingAddon) {
+        if (savedStremioUrl.isNotBlank() && connectedStremioManifest == null && !isConnectingStremio) {
             connectStremioAddon(savedStremioUrl, silent = true)
         }
     }
 
-    fun selectSourceMode(stremio: Boolean) {
-        if (useStremioMode == stremio) return
-        useStremioMode = stremio
+    fun selectSourceMode(mode: DiziFilmSourceMode) {
+        if (sourceMode == mode) return
+        sourceMode = mode
         clearGlobalSearch()
-        activePluginDetail = if (stremio) stremioPlugin else directPlugin
+        activePluginDetail = if (mode == DiziFilmSourceMode.STREMIO) stremioPlugin else directPlugin
+    }
+
+    fun searchInDirectFromDetail(rawTitle: String) {
+        val cleanTitle = rawTitle
+            .replace(Regex("""\s*\(\d{4}\)\s*$"""), "")
+            .trim()
+        detailJob?.cancel()
+        linksJob?.cancel()
+        contentDetail = null
+        resolvedStremioMetaContext = null
+        contentError = null
+        linksError = null
+        videoLinks = emptyList()
+        selectedEpisode = null
+        backStack = listOf(DiziFilmRoute.Home)
+        sourceMode = DiziFilmSourceMode.DIRECT
+        activePluginDetail = directPlugin
+        if (cleanTitle.length >= 2) {
+            globalSearchInput = cleanTitle
+            runGlobalSearch(cleanTitle)
+        } else {
+            clearGlobalSearch()
+        }
+    }
+
+    private suspend fun resolveConnectedStremioManifest(): StremioManifest? {
+        connectedStremioManifest?.let { return it }
+        val candidateUrl = savedStremioUrl.trim().ifBlank { stremioUrlInput.trim() }
+        if (candidateUrl.isBlank() || StremioAddonClient.normalizeManifestUrl(candidateUrl) == null) {
+            return null
+        }
+        return stremioClient.fetchManifest(candidateUrl).getOrNull()?.also { m ->
+            connectedStremioManifest = m
+            savedStremioUrl = m.manifestUrl
+            stremioUrlInput = m.manifestUrl
+            stremioPlugin = StremioAddonClient.createPlugin(m)
+            prefs.setStremioAddonUrl(m.manifestUrl)
+            stremioConnectionError = null
+            showStremioUrlEditor = false
+            if (useStremioMode) activePluginDetail = stremioPlugin
+        }
     }
 
     fun connectStremioAddon(rawUrl: String = stremioUrlInput, silent: Boolean = false) {
-        val normalized = StremioAddonClient.normalizeAddonBaseUrl(rawUrl)
+        stremioUrlInput = rawUrl.trim()
+        val normalized = StremioAddonClient.normalizeManifestUrl(rawUrl)
         if (normalized == null) {
-            if (!silent) {
-                addonConnectionError = "Geçerli bir manifest.json adresi girin."
-            }
+            stremioConnectionError = "Geçerli bir Stremio eklenti (manifest.json) adresi girin."
+            if (!silent) showStremioUrlEditor = true
             return
         }
-        isConnectingAddon = true
-        if (!silent) addonConnectionError = null
-        scope.launch {
-            val res = stremioClient.fetchManifest(normalized)
-            isConnectingAddon = false
+        stremioConnectJob?.cancel()
+        isConnectingStremio = true
+        stremioConnectionError = null
+        stremioConnectJob = scope.launch {
+            val res = stremioClient.fetchManifest(rawUrl)
+            isConnectingStremio = false
             res.onSuccess { manifest ->
-                connectedManifest = manifest
-                savedStremioUrl = manifest.baseUrl
-                stremioUrlInput = "${manifest.baseUrl}/manifest.json"
+                connectedStremioManifest = manifest
+                savedStremioUrl = manifest.manifestUrl
+                stremioUrlInput = manifest.manifestUrl
                 stremioPlugin = StremioAddonClient.createPlugin(manifest)
-                prefs.setStremioAddonUrl(manifest.baseUrl)
-                addonConnectionError = null
-                showAddonUrlEditor = false
+                prefs.setStremioAddonUrl(manifest.manifestUrl)
+                stremioConnectionError = null
+                showStremioUrlEditor = false
                 if (useStremioMode) activePluginDetail = stremioPlugin
             }.onFailure { err ->
-                connectedManifest = null
-                addonConnectionError = err.message ?: "Eklentiye bağlanılamadı."
-                if (!silent) showAddonUrlEditor = true
+                connectedStremioManifest = null
+                stremioConnectionError = err.message ?: "Stremio eklentisine bağlanılamadı."
+                showStremioUrlEditor = true
             }
         }
     }
 
     fun clearStremioAddon() {
+        stremioConnectJob?.cancel()
+        isConnectingStremio = false
         savedStremioUrl = ""
         stremioUrlInput = ""
-        connectedManifest = null
-        addonConnectionError = null
+        connectedStremioManifest = null
+        stremioConnectionError = null
         stremioPlugin = StremioAddonClient.createPlugin()
         prefs.setStremioAddonUrl("")
-        showAddonUrlEditor = true
+        showStremioUrlEditor = true
     }
 
     fun refreshDirectHome() {
@@ -327,6 +381,7 @@ class DiziFilmController(
                 detailJob?.cancel()
                 linksJob?.cancel()
                 contentDetail = null
+                resolvedStremioMetaContext = null
                 videoLinks = emptyList()
                 selectedEpisode = null
             }
@@ -360,11 +415,8 @@ class DiziFilmController(
 
         globalSearchJob = scope.launch {
             if (useStremioMode) {
-                val res = stremioClient.searchCatalog(
-                    query = query,
-                    rawAddonUrl = savedStremioUrl.ifBlank { null },
-                    manifest = connectedManifest
-                )
+                val manifest = resolveConnectedStremioManifest()
+                val res = stremioClient.searchCatalog(manifest, query)
                 globalSearchCompleted = 1
                 isGlobalSearching = false
                 res.onSuccess { items ->
@@ -574,6 +626,7 @@ class DiziFilmController(
         detailJob?.cancel()
         linksJob?.cancel()
         contentDetail = null
+        resolvedStremioMetaContext = null
         contentError = null
         contentNeedsVerification = false
         contentVerifyUrl = null
@@ -586,15 +639,29 @@ class DiziFilmController(
         isLoadingContent = true
 
         detailJob = scope.launch {
-            val res = if (StremioAddonClient.isStremioPlugin(plugin.name) || StremioAddonClient.isStremioUri(item.url)) {
-                stremioClient.loadMeta(
-                    stremioUri = item.url,
-                    rawAddonUrl = savedStremioUrl.ifBlank { null },
-                    manifest = connectedManifest
+            if (StremioAddonClient.isStremioPlugin(plugin.name) || StremioAddonClient.isStremioUri(item.url)) {
+                val manifest = resolveConnectedStremioManifest()
+                val res = stremioClient.loadMeta(
+                    itemUri = item.url,
+                    manifest = manifest,
+                    fallbackTitle = item.title
                 )
-            } else {
-                client.loadItem(plugin.name, item.url)
+                isLoadingContent = false
+                res.onSuccess { meta ->
+                    resolvedStremioMetaContext = meta
+                    contentDetail = meta.detail
+                    if (meta.detail.episodes.isNotEmpty()) {
+                        selectedSeason = meta.detail.episodes.minOf { it.season }
+                    } else {
+                        fetchLinks(plugin.name, meta.detail.url, episode = null)
+                    }
+                }.onFailure { err ->
+                    contentError = err.message ?: "İçerik detayı alınamadı."
+                }
+                return@launch
             }
+
+            val res = client.loadItem(plugin.name, item.url)
             isLoadingContent = false
             res.onSuccess { detail ->
                 contentDetail = detail
@@ -641,27 +708,32 @@ class DiziFilmController(
         linksNeedsVerification = false
         linksVerifyUrl = null
 
-        // For Stremio addons (e.g. Batuhan4/hdfilmcehennemi-stremio), fetch real playable HLS/MP4 streams
+        // For Stremio addons: resolve streams with manifest idPrefix/TMDB/catalog fallback
         if (StremioAddonClient.isStremioPlugin(pluginName) || StremioAddonClient.isStremioUri(targetUrl)) {
-            val addonUrl = savedStremioUrl.trim()
-            if (addonUrl.isEmpty()) {
+            val addonUrl = savedStremioUrl.trim().ifBlank { stremioUrlInput.trim() }
+            if (addonUrl.isEmpty() && connectedStremioManifest == null) {
                 isLoadingLinks = false
                 videoLinks = emptyList()
-                linksError = "Akış kaynaklarını çekmek için önce Stremio eklenti adresini (manifest.json) bağlayın."
+                linksError = "Kaynakları çekmek için önce geçerli bir Stremio eklenti (manifest.json) adresi bağlayın."
                 return
             }
             videoLinks = emptyList()
             isLoadingLinks = true
             linksJob = scope.launch {
-                val res = stremioClient.loadStreams(targetUrl, addonUrl)
+                val manifest = resolveConnectedStremioManifest()
+                val res = stremioClient.loadStreams(
+                    manifest = manifest,
+                    targetUri = targetUrl,
+                    metaContext = resolvedStremioMetaContext
+                )
                 isLoadingLinks = false
                 res.onSuccess { links ->
                     videoLinks = links
                     if (links.isEmpty()) {
-                        linksError = "Bağlı Stremio eklentisi bu içerik için oynatılabilir akış döndürmedi."
+                        linksError = "Bağlı Stremio eklentisi bu içerik için oynatılabilir kaynak döndürmedi."
                     }
                 }.onFailure { err ->
-                    linksError = err.message ?: "Eklentiden akış alınamadı."
+                    linksError = err.message ?: "Stremio eklentisinden kaynak alınamadı."
                 }
             }
             return
