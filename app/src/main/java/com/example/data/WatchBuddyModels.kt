@@ -199,6 +199,12 @@ object WatchBuddyStreamResolver {
         "host", "content-length", "accept-encoding", "connection", "transfer-encoding"
     )
 
+    enum class StreamHeaderMode {
+        FULL,
+        STREAM_ORIGIN,
+        NONE
+    }
+
     data class StreamRequestHeaders(
         val targetUrl: String,
         val userAgent: String?,
@@ -206,28 +212,77 @@ object WatchBuddyStreamResolver {
         val origin: String?,
         val extraHeaders: Map<String, String>
     ) {
-        fun toRequestPropertyMap(cookieHeader: String? = null): Map<String, String> {
+        fun streamOriginUrl(): String? {
+            return runCatching {
+                val u = Uri.parse(targetUrl)
+                val scheme = u.scheme
+                val host = u.host
+                if (!scheme.isNullOrBlank() && !host.isNullOrBlank()) "$scheme://$host/" else null
+            }.getOrNull()
+        }
+
+        fun toRequestPropertyMap(
+            cookieHeader: String? = null,
+            headerMode: StreamHeaderMode = StreamHeaderMode.FULL
+        ): Map<String, String> {
             val map = linkedMapOf<String, String>()
-            if (!referer.isNullOrBlank()) map["Referer"] = referer
-            if (!origin.isNullOrBlank()) map["Origin"] = origin
+            when (headerMode) {
+                StreamHeaderMode.FULL -> {
+                    if (!referer.isNullOrBlank()) map["Referer"] = referer
+                    if (!origin.isNullOrBlank()) map["Origin"] = origin
+                }
+                StreamHeaderMode.STREAM_ORIGIN -> {
+                    streamOriginUrl()?.let { map["Referer"] = it }
+                }
+                StreamHeaderMode.NONE -> Unit
+            }
+
+            var extraCookie: String? = null
             extraHeaders.forEach { (k, v) ->
                 val lower = k.lowercase()
-                if (
-                    k.isNotBlank() &&
-                    v.isNotBlank() &&
-                    lower !in RESTRICTED_EXTRA_HEADERS &&
-                    lower != "user-agent" &&
-                    lower != "cookie" &&
-                    !(lower == "referer" && map.containsKey("Referer")) &&
-                    !(lower == "origin" && map.containsKey("Origin"))
-                ) {
-                    map[k] = v
+                if (k.isBlank() || v.isBlank()) return@forEach
+                when {
+                    lower in RESTRICTED_EXTRA_HEADERS || lower == "user-agent" -> Unit
+                    lower == "cookie" -> extraCookie = v.trim()
+                    lower == "referer" -> {
+                        if (headerMode == StreamHeaderMode.FULL && !map.containsKey("Referer")) {
+                            map["Referer"] = v
+                        }
+                    }
+                    lower == "origin" -> {
+                        if (headerMode == StreamHeaderMode.FULL && !map.containsKey("Origin")) {
+                            map["Origin"] = v
+                        }
+                    }
+                    else -> map[k] = v
                 }
             }
-            if (!cookieHeader.isNullOrBlank()) {
-                map["Cookie"] = cookieHeader
+
+            val mergedCookie = mergeCookies(cookieHeader, extraCookie)
+            if (!mergedCookie.isNullOrBlank()) {
+                map["Cookie"] = mergedCookie
             }
             return map
+        }
+
+        private fun mergeCookies(primary: String?, secondary: String?): String? {
+            val p = primary?.trim().orEmpty()
+            val s = secondary?.trim().orEmpty()
+            if (p.isEmpty() && s.isEmpty()) return null
+            if (p.isEmpty()) return s
+            if (s.isEmpty()) return p
+            val parts = linkedMapOf<String, String>()
+            for (raw in listOf(s, p)) {
+                raw.split(";").forEach { token ->
+                    val trimmed = token.trim()
+                    if (trimmed.isNotEmpty()) {
+                        val eqIdx = trimmed.indexOf('=')
+                        val key = if (eqIdx > 0) trimmed.substring(0, eqIdx).trim() else trimmed
+                        parts[key] = trimmed
+                    }
+                }
+            }
+            return parts.values.joinToString("; ")
         }
     }
 
@@ -235,14 +290,15 @@ object WatchBuddyStreamResolver {
         val url: String,
         val useDirectHeaders: Boolean,
         val includeSubtitle: Boolean,
-        val forceHlsMime: Boolean = false
+        val forceHlsMime: Boolean = false,
+        val headerMode: StreamHeaderMode = StreamHeaderMode.FULL
     )
 
     /**
      * Builds an ordered recovery ladder for native ExoPlayer.
-     * Native ExoPlayer has no browser CORS restriction and can send Referer/Origin/User-Agent
+     * Native ExoPlayer has no browser CORS restriction and can send Referer/Origin/User-Agent/Cookie
      * directly from the user's residential IP, bypassing datacenter 403/404 blocks on /proxy/video.
-     * If a token is IP-pinned to WatchBuddy's server, the next step immediately flips to /proxy/video.
+     * On 403, subsequent steps try the stream's own origin Referer, no Referer/Origin, and /proxy/video.
      * Later steps drop external subtitles so a 404 on /proxy/subtitle never kills video playback.
      */
     fun buildPlaybackPlan(
@@ -258,12 +314,20 @@ object WatchBuddyStreamResolver {
                 .build()
                 .toString()
             steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = hasSubtitle))
+            steps.add(
+                PlaybackPlanStep(
+                    baseVideoUrl,
+                    useDirectHeaders = false,
+                    includeSubtitle = hasSubtitle,
+                    headerMode = StreamHeaderMode.STREAM_ORIGIN
+                )
+            )
             steps.add(PlaybackPlanStep(proxyUrl, useDirectHeaders = false, includeSubtitle = false))
             if (hasSubtitle) {
                 steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = false))
             }
             steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = false, forceHlsMime = true))
-            return steps
+            return steps.distinct()
         }
 
         val directUrl = extracted.targetUrl
@@ -273,26 +337,34 @@ object WatchBuddyStreamResolver {
         val steps = mutableListOf<PlaybackPlanStep>()
         if (canTryDirectFirst) {
             // 1. Direct from user's device IP with full extracted headers (fastest, avoids datacenter 403/404)
-            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = hasSubtitle))
-            // 2. Fallback to WatchBuddy proxy (handles tokens IP-locked to WatchBuddy server)
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = hasSubtitle, headerMode = StreamHeaderMode.FULL))
+            // 2. Direct using stream's own origin as Referer (fixes CDNs rejecting cross-origin parent Referer/Origin)
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = hasSubtitle, headerMode = StreamHeaderMode.STREAM_ORIGIN))
+            // 3. Direct without Referer/Origin while keeping User-Agent & Cookie
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = hasSubtitle, headerMode = StreamHeaderMode.NONE))
+            // 4. Fallback to WatchBuddy proxy (handles tokens IP-locked to WatchBuddy server)
             steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = hasSubtitle))
-            // 3. Direct without external subtitle (prevents /proxy/subtitle 404 from breaking video)
-            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = false))
-            // 4. Proxy without external subtitle
+            // 5. Direct without external subtitle (prevents /proxy/subtitle 404 from breaking video)
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = false, headerMode = StreamHeaderMode.FULL))
+            // 6. Proxy without external subtitle
             steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = false))
-            // 5. Direct forced as HLS (handles disguised .txt / extensionless playlists)
-            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = false, forceHlsMime = true))
+            // 7. Direct forced as HLS (handles disguised .txt / extensionless playlists)
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = false, forceHlsMime = true, headerMode = StreamHeaderMode.FULL))
         } else {
             // 1. Proxy first (e.g. plain http:// or unknown non-media URL)
             steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = hasSubtitle))
             // 2. Direct with full headers
-            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = hasSubtitle))
-            // 3. Proxy without external subtitle
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = hasSubtitle, headerMode = StreamHeaderMode.FULL))
+            // 3. Direct with stream's own origin Referer
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = hasSubtitle, headerMode = StreamHeaderMode.STREAM_ORIGIN))
+            // 4. Direct with no Referer/Origin
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = hasSubtitle, headerMode = StreamHeaderMode.NONE))
+            // 5. Proxy without external subtitle
             steps.add(PlaybackPlanStep(baseVideoUrl, useDirectHeaders = false, includeSubtitle = false))
-            // 4. Direct without external subtitle
-            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = false))
-            // 5. Direct forced as HLS
-            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = false, forceHlsMime = true))
+            // 6. Direct without external subtitle
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = false, headerMode = StreamHeaderMode.FULL))
+            // 7. Direct forced as HLS
+            steps.add(PlaybackPlanStep(directUrl, useDirectHeaders = true, includeSubtitle = false, forceHlsMime = true, headerMode = StreamHeaderMode.FULL))
         }
         return steps.distinct()
     }

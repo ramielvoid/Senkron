@@ -98,6 +98,21 @@ private fun buildCaptionsToggleJs(enable: Boolean): String = if (enable) {
     """(function(){try{if(typeof player!=='undefined'&&player){if(typeof player.setOption==='function'){player.setOption('captions','track',{});player.setOption('cc','track',{});}if(typeof player.unloadModule==='function'){player.unloadModule('captions');player.unloadModule('cc');}return 'OK';}return 'UNSUPPORTED';}catch(e){return 'UNSUPPORTED';}})();"""
 }
 
+private const val ENFORCE_1080P_OR_HIGHEST_JS =
+    """(function(){try{if(typeof player==='undefined'||!player)return 'NO_PLAYER';var order=['hd1080','hd720','large','medium','small','tiny'];var avail=(typeof player.getAvailableQualityLevels==='function')?(player.getAvailableQualityLevels()||[]):[];var pick='hd1080';if(avail.length>0){if(avail.indexOf('hd1080')>=0){pick='hd1080';}else{pick=null;for(var i=0;i<order.length;i++){if(avail.indexOf(order[i])>=0){pick=order[i];break;}}if(!pick){for(var k=0;k<avail.length;k++){if(avail[k]!=='auto'){pick=avail[k];break;}}if(!pick)pick='hd1080';}}}if(typeof player.setPlaybackQualityRange==='function'){player.setPlaybackQualityRange(pick,pick);}if(typeof player.setPlaybackQuality==='function'){player.setPlaybackQuality(pick);}return 'SET:'+pick;}catch(e){return 'ERR';}})();"""
+
+internal fun formatYouTubeQualityLabel(raw: String?): String? = when (raw?.trim()?.lowercase()) {
+    "hd2160" -> "2160p"
+    "hd1440" -> "1440p"
+    "hd1080" -> "1080p"
+    "hd720" -> "720p"
+    "large" -> "480p"
+    "medium" -> "360p"
+    "small" -> "240p"
+    "tiny" -> "144p"
+    else -> null
+}
+
 private fun mapPlaybackRate(rate: Double): PlayerConstants.PlaybackRate = when {
     rate <= 0.35 -> PlayerConstants.PlaybackRate.RATE_0_25
     rate <= 0.65 -> PlayerConstants.PlaybackRate.RATE_0_5
@@ -211,6 +226,8 @@ fun YouTubeSyncPlayer(
     var controlsVisible by remember { mutableStateOf(true) }
     var playerViewRef by remember { mutableStateOf<YouTubePlayerView?>(null) }
     var lastCaptionReloadState by remember { mutableStateOf<Boolean?>(null) }
+    var appliedQualityLabel by remember(safeVideoId) { mutableStateOf<String?>(null) }
+    var qualityEnforceAttempts by remember(safeVideoId) { mutableIntStateOf(0) }
 
     val latestRoom by rememberUpdatedState(room)
     val latestVideoId by rememberUpdatedState(safeVideoId)
@@ -298,6 +315,28 @@ fun YouTubeSyncPlayer(
                 }
             }
         }
+    }
+
+    // Automatically request 1080p (or highest available below 1080p) on every opened video
+    LaunchedEffect(isReady, isVideoLoaded, safeVideoId, playerViewRef) {
+        val pv = playerViewRef ?: return@LaunchedEffect
+        if (!isReady || !isVideoLoaded) return@LaunchedEffect
+        val webView = findInnerWebView(pv) ?: return@LaunchedEffect
+        val applyQuality: () -> Unit = {
+            webView.evaluateJavascript(ENFORCE_1080P_OR_HIGHEST_JS) { res ->
+                val raw = res?.trim('"').orEmpty()
+                if (raw.startsWith("SET:")) {
+                    formatYouTubeQualityLabel(raw.removePrefix("SET:"))?.let { label ->
+                        appliedQualityLabel = label
+                    }
+                }
+            }
+        }
+        applyQuality()
+        delay(650L)
+        if (isReady && isVideoLoaded) applyQuality()
+        delay(1600L)
+        if (isReady && isVideoLoaded) applyQuality()
     }
 
     // Silent auto-recovery preserving the valid video ID & position on transient iframe errors
@@ -458,11 +497,18 @@ fun YouTubeSyncPlayer(
                                     )
                                     playerViewRef?.let { pv ->
                                         configureHardwareAndSizing(pv, forceJsResize = true)
-                                        if (!latestSubtitlesEnabled) {
-                                            findInnerWebView(pv)?.evaluateJavascript(
-                                                buildCaptionsToggleJs(false),
-                                                null
-                                            )
+                                        findInnerWebView(pv)?.apply {
+                                            evaluateJavascript(ENFORCE_1080P_OR_HIGHEST_JS) { res ->
+                                                val raw = res?.trim('"').orEmpty()
+                                                if (raw.startsWith("SET:")) {
+                                                    formatYouTubeQualityLabel(raw.removePrefix("SET:"))?.let {
+                                                        appliedQualityLabel = it
+                                                    }
+                                                }
+                                            }
+                                            if (!latestSubtitlesEnabled) {
+                                                evaluateJavascript(buildCaptionsToggleJs(false), null)
+                                            }
                                         }
                                     }
                                 }
@@ -471,12 +517,12 @@ fun YouTubeSyncPlayer(
                                     isVideoLoaded = true
                                     isVideoEnded = false
                                     errorMessage = null
-                                    if (!latestSubtitlesEnabled) {
-                                        playerViewRef?.let { pv ->
-                                            findInnerWebView(pv)?.evaluateJavascript(
-                                                buildCaptionsToggleJs(false),
-                                                null
-                                            )
+                                    playerViewRef?.let { pv ->
+                                        findInnerWebView(pv)?.apply {
+                                            evaluateJavascript(ENFORCE_1080P_OR_HIGHEST_JS, null)
+                                            if (!latestSubtitlesEnabled) {
+                                                evaluateJavascript(buildCaptionsToggleJs(false), null)
+                                            }
                                         }
                                     }
                                 }
@@ -488,6 +534,34 @@ fun YouTubeSyncPlayer(
                                     isVideoLoaded = false
                                 }
                                 else -> Unit
+                            }
+                        }
+
+                        override fun onPlaybackQualityChange(
+                            youTubePlayer: YouTubePlayer,
+                            playbackQuality: PlayerConstants.PlaybackQuality
+                        ) {
+                            val qualityName = when (playbackQuality) {
+                                PlayerConstants.PlaybackQuality.HIGH_RES -> "1080p+"
+                                PlayerConstants.PlaybackQuality.HD1080 -> "1080p"
+                                PlayerConstants.PlaybackQuality.HD720 -> "720p"
+                                PlayerConstants.PlaybackQuality.LARGE -> "480p"
+                                PlayerConstants.PlaybackQuality.MEDIUM -> "360p"
+                                PlayerConstants.PlaybackQuality.SMALL -> "240p"
+                                else -> null
+                            }
+                            if (qualityName != null) {
+                                appliedQualityLabel = qualityName
+                            }
+                            // Re-enforce strict 1080p target (or highest below 1080p) up to 3 times per video
+                            if (
+                                playbackQuality != PlayerConstants.PlaybackQuality.HD1080 &&
+                                qualityEnforceAttempts < 3
+                            ) {
+                                qualityEnforceAttempts += 1
+                                playerViewRef?.let { pv ->
+                                    findInnerWebView(pv)?.evaluateJavascript(ENFORCE_1080P_OR_HIGHEST_JS, null)
+                                }
                             }
                         }
 
@@ -705,7 +779,11 @@ fun YouTubeSyncPlayer(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "YT • ${room.playbackRate}x",
+                                text = buildString {
+                                    append("YT")
+                                    appliedQualityLabel?.let { append(" • ").append(it) }
+                                    append(" • ").append(room.playbackRate).append("x")
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White
                             )

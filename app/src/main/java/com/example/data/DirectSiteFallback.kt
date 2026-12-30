@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONTokener
@@ -139,6 +140,57 @@ class DirectSiteFallback(
             DirectFetchResult(0, "", false, cleanUrl)
         }
     }
+
+    suspend fun postForm(
+        url: String,
+        formFields: Map<String, String>,
+        referer: String? = null,
+        accept: String = "application/json, text/javascript, */*; q=0.01",
+        extraHeaders: Map<String, String> = emptyMap()
+    ): DirectFetchResult = withContext(Dispatchers.IO) {
+        val cleanUrl = sanitizeHttpUrl(url) ?: return@withContext DirectFetchResult(0, "")
+        val origin = extractOrigin(cleanUrl)
+        val body = FormBody.Builder().apply {
+            formFields.forEach { (k, v) -> add(k, v) }
+        }.build()
+        val request = Request.Builder()
+            .url(cleanUrl)
+            .header("User-Agent", WatchBuddyClient.ANDROID_CHROME_UA)
+            .header("Accept", accept)
+            .header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7")
+            .apply {
+                if (!referer.isNullOrBlank()) {
+                    header("Referer", referer)
+                } else if (origin != null) {
+                    header("Referer", "$origin/")
+                }
+                if (origin != null) {
+                    header("Origin", origin)
+                }
+                extraHeaders.forEach { (k, v) ->
+                    if (k.isNotBlank() && v.isNotBlank()) header(k, v)
+                }
+            }
+            .post(body)
+            .build()
+
+        runCatching {
+            httpClient.newCall(request).execute().use { resp ->
+                val code = resp.code
+                val cfMit = resp.header("cf-mitigated")
+                val respBody = resp.body?.string().orEmpty()
+                val final = resp.request.url.toString()
+                val chl = cfMit.equals("challenge", ignoreCase = true) ||
+                    WatchBuddyWebBridge.isCloudflareChallengeBody(respBody)
+                DirectFetchResult(code, respBody, chl, final)
+            }
+        }.getOrElse {
+            DirectFetchResult(0, "", false, cleanUrl)
+        }
+    }
+
+    val hasWebContext: Boolean get() = appContext != null
+    val androidContext: Context? get() = appContext
 
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun fetchHtmlViaOffscreenWebView(targetUrl: String): DirectFetchResult =

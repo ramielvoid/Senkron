@@ -346,22 +346,27 @@ class WatchBuddyTest {
         assertEquals("ok", reqProps["X-Token"])
 
         val plan = WatchBuddyStreamResolver.buildPlaybackPlan(proxied, hasSubtitle = true)
-        assertEquals(5, plan.size)
+        assertEquals(7, plan.size)
         // Step 0: Direct from user IP with full headers
         assertEquals("https://cdn.example.net/stream/master.m3u8", plan[0].url)
         assertTrue(plan[0].useDirectHeaders)
+        assertEquals(WatchBuddyStreamResolver.StreamHeaderMode.FULL, plan[0].headerMode)
         assertTrue(plan[0].includeSubtitle)
-        // Step 1: Fallback to WatchBuddy proxy
-        assertTrue(plan[1].url.contains("/proxy/video"))
-        assertFalse(plan[1].useDirectHeaders)
-        // Step 2: Direct without subtitle (prevents /proxy/subtitle 404 killing video)
-        assertTrue(plan[2].useDirectHeaders)
-        assertFalse(plan[2].includeSubtitle)
-        // Step 3: Proxy without subtitle
+        // Step 1: Direct using stream's own origin as Referer
+        assertEquals(WatchBuddyStreamResolver.StreamHeaderMode.STREAM_ORIGIN, plan[1].headerMode)
+        // Step 2: Direct with no Referer/Origin
+        assertEquals(WatchBuddyStreamResolver.StreamHeaderMode.NONE, plan[2].headerMode)
+        // Step 3: Fallback to WatchBuddy proxy
         assertTrue(plan[3].url.contains("/proxy/video"))
-        assertFalse(plan[3].includeSubtitle)
-        // Step 4: Forced HLS MIME
-        assertTrue(plan[4].forceHlsMime)
+        assertFalse(plan[3].useDirectHeaders)
+        // Step 4: Direct without subtitle (prevents /proxy/subtitle 404 killing video)
+        assertTrue(plan[4].useDirectHeaders)
+        assertFalse(plan[4].includeSubtitle)
+        // Step 5: Proxy without subtitle
+        assertTrue(plan[5].url.contains("/proxy/video"))
+        assertFalse(plan[5].includeSubtitle)
+        // Step 6: Forced HLS MIME
+        assertTrue(plan[6].forceHlsMime)
     }
 
     @Test
@@ -500,6 +505,111 @@ class WatchBuddyTest {
 
         // Confirm WatchBuddy API was never called
         assertFalse(requestedHosts.contains("stream.watchbuddy.tv"))
+    }
+
+    @Test
+    fun streamHeadersPreserveAndMergeCookiesAndRespectHeaderModes() {
+        val headers = WatchBuddyStreamResolver.StreamRequestHeaders(
+            targetUrl = "https://cdn-edge.example.net/hls/master.m3u8",
+            userAgent = "CustomUA/1.0",
+            referer = "https://player.example.org/embed/42",
+            origin = "https://player.example.org",
+            extraHeaders = mapOf(
+                "Cookie" to "cf_clearance=abc; token=old",
+                "Host" to "bad.example",
+                "Accept-Encoding" to "gzip",
+                "X-Custom" to "ok"
+            )
+        )
+
+        val full = headers.toRequestPropertyMap(cookieHeader = null)
+        assertEquals("https://player.example.org/embed/42", full["Referer"])
+        assertEquals("https://player.example.org", full["Origin"])
+        assertEquals("cf_clearance=abc; token=old", full["Cookie"])
+        assertEquals("ok", full["X-Custom"])
+        assertFalse(full.containsKey("Host"))
+        assertFalse(full.containsKey("Accept-Encoding"))
+
+        val merged = headers.toRequestPropertyMap(cookieHeader = "token=new; session=xyz")
+        assertTrue(merged["Cookie"]?.contains("cf_clearance=abc") == true)
+        assertTrue(merged["Cookie"]?.contains("token=new") == true)
+        assertTrue(merged["Cookie"]?.contains("session=xyz") == true)
+
+        val streamOrigin = headers.toRequestPropertyMap(
+            cookieHeader = null,
+            headerMode = WatchBuddyStreamResolver.StreamHeaderMode.STREAM_ORIGIN
+        )
+        assertEquals("https://cdn-edge.example.net/", streamOrigin["Referer"])
+        assertFalse(streamOrigin.containsKey("Origin"))
+        assertEquals("cf_clearance=abc; token=old", streamOrigin["Cookie"])
+
+        val none = headers.toRequestPropertyMap(
+            cookieHeader = null,
+            headerMode = WatchBuddyStreamResolver.StreamHeaderMode.NONE
+        )
+        assertFalse(none.containsKey("Referer"))
+        assertFalse(none.containsKey("Origin"))
+        assertEquals("cf_clearance=abc; token=old", none["Cookie"])
+    }
+
+    @Test
+    fun hdFilmCehennemiDirectSearchUsesPostAndFiltersUnrelatedHomepageCards() {
+        var sawPostSearch = false
+        var sawXhrHeader = false
+        val fakeHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                if (req.method == "POST" && req.url.encodedPath.startsWith("/search")) {
+                    sawPostSearch = true
+                    sawXhrHeader = req.header("X-Requested-With") == "XMLHttpRequest"
+                }
+                val body = when {
+                    req.method == "POST" && req.url.encodedPath.startsWith("/search") ->
+                        """{"results":[]}"""
+                    req.url.encodedPath.startsWith("/search") && req.method == "GET" ->
+                        """
+                        <html><body>
+                          <a class="poster" href="/alakasiz-yeni-film/">
+                            <img src="/uploads/other.jpg" alt="Alakasız Yeni Film" />
+                            <strong class="poster-title">Alakasız Yeni Film</strong>
+                          </a>
+                          <a class="poster" href="/orumcek-adam-eve-donus/">
+                            <img src="/uploads/spidey.jpg" alt="Örümcek Adam: Eve Dönüş" />
+                            <strong class="poster-title">Örümcek Adam: Eve Dönüş</strong>
+                          </a>
+                        </body></html>
+                        """.trimIndent()
+                    else -> "<html><body></body></html>"
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody(null))
+                    .build()
+            }
+            .build()
+
+        val fallback = com.example.data.DirectSiteFallback(context = null, httpClient = fakeHttp)
+        val res = kotlinx.coroutines.runBlocking {
+            com.example.data.HdFilmCehennemiDirectClient(fallback).search("örümcek adam")
+        }
+        assertTrue(sawPostSearch)
+        assertTrue(sawXhrHeader)
+        assertTrue(res.isSuccess)
+        val items = res.getOrThrow()
+        assertEquals(1, items.size)
+        assertEquals("Örümcek Adam: Eve Dönüş", items.first().title)
+    }
+
+    @Test
+    fun youTubeQualityLabelMapsExpectedResolutions() {
+        assertEquals("1080p", com.example.ui.player.formatYouTubeQualityLabel("hd1080"))
+        assertEquals("720p", com.example.ui.player.formatYouTubeQualityLabel("hd720"))
+        assertEquals("480p", com.example.ui.player.formatYouTubeQualityLabel("large"))
+        assertEquals("360p", com.example.ui.player.formatYouTubeQualityLabel("medium"))
+        assertEquals(null, com.example.ui.player.formatYouTubeQualityLabel("auto"))
     }
 }
 

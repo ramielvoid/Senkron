@@ -11,9 +11,10 @@ import java.util.Locale
 
 /**
  * Direct experimental provider for hdfilmcehennemi.nl that never calls WatchBuddy.
- * Fetches pages and playable media directly from the user's device via OkHttp
- * (sharing Android CookieManager cookies) with silent offscreen WebView fallback
- * when a page requires client-side rendering.
+ * - Search: Uses POST /search/ (query=... + X-Requested-With: XMLHttpRequest), GET /search/?q=...,
+ *   and strictly filtered HTML fallbacks so homepage "latest movies" never pollute search results.
+ * - Playback: Extracts direct .m3u8/.mp4 links (with Origin/Referer/Cookie headers) from the page
+ *   and embedded players, falling back to passive WebView stream capture when players load via JS.
  */
 class HdFilmCehennemiDirectClient(
     private val fetcher: DirectSiteFallback? = null
@@ -27,16 +28,7 @@ class HdFilmCehennemiDirectClient(
                 val base = WatchBuddyClient.decodeUrlComponent(rawUrl).ifBlank { BASE_URL }
                 val pagedUrl = buildPagedUrl(base, page)
                 val fetch = effectiveFetcher.fetchHtml(pagedUrl, referer = "$BASE_URL/")
-                if (fetch.isChallenge) {
-                    throw WatchBuddyProviderBlockedException(
-                        statusCode = 403,
-                        pluginName = PLUGIN_NAME,
-                        targetUrl = pagedUrl,
-                        message = "HDFilmCehennemi doğrulama istiyor (403).",
-                        requiresVerification = true
-                    )
-                }
-                if (fetch.statusCode == 403) {
+                if (fetch.isChallenge || fetch.statusCode == 403) {
                     throw WatchBuddyProviderBlockedException(
                         statusCode = 403,
                         pluginName = PLUGIN_NAME,
@@ -58,51 +50,81 @@ class HdFilmCehennemiDirectClient(
             runCatching {
                 val trimmed = query.trim()
                 if (trimmed.isEmpty()) return@runCatching emptyList()
-                val encoded = URLEncoder.encode(trimmed, "UTF-8")
 
-                // 1. Try JSON search endpoint used by HDFilmCehennemi
-                val jsonUrl = "$BASE_URL/search/?q=$encoded"
-                val jsonResp = effectiveFetcher.fetchText(
-                    url = jsonUrl,
-                    referer = "$BASE_URL/",
-                    accept = "application/json, text/plain, */*",
-                    extraHeaders = mapOf("X-Requested-With" to "fetch")
-                )
-                if (jsonResp.statusCode in 200..299 && !jsonResp.isChallenge && jsonResp.html.isNotBlank()) {
-                    val jsonItems = parseSearchJson(jsonResp.html, BASE_URL)
-                    if (jsonItems.isNotEmpty()) return@runCatching jsonItems
-                }
+                val firstItems = runSearchQueries(trimmed)
+                if (firstItems.isNotEmpty()) return@runCatching firstItems
 
-                // 2. Fallback to HTML search pages
-                val htmlCandidates = listOf(
-                    "$BASE_URL/arama/$encoded/",
-                    "$BASE_URL/search/?q=$encoded"
-                )
-                var sawChallenge = jsonResp.isChallenge
-                for (candidate in htmlCandidates) {
-                    val fetch = effectiveFetcher.fetchHtml(candidate, referer = "$BASE_URL/")
-                    if (fetch.isChallenge) {
-                        sawChallenge = true
-                        continue
-                    }
-                    if (fetch.html.isNotBlank()) {
-                        val origin = DirectSiteFallback.extractOrigin(fetch.finalUrl.ifBlank { candidate }) ?: BASE_URL
-                        val items = parseCards(fetch.html, origin)
-                        if (items.isNotEmpty()) return@runCatching items
-                    }
-                }
-                if (sawChallenge) {
-                    throw WatchBuddyProviderBlockedException(
-                        statusCode = 403,
-                        pluginName = PLUGIN_NAME,
-                        targetUrl = BASE_URL,
-                        message = "HDFilmCehennemi araması doğrulama istiyor (403).",
-                        requiresVerification = true
-                    )
+                // Retry with ASCII-folded query for Turkish diacritics (e.g. "örümcek adam" -> "orumcek adam")
+                val ascii = WatchBuddyClient.foldTurkish(trimmed)
+                if (ascii != trimmed && ascii.length >= 2) {
+                    val asciiItems = runSearchQueries(ascii)
+                    if (asciiItems.isNotEmpty()) return@runCatching asciiItems
                 }
                 emptyList()
             }
         }
+
+    private suspend fun runSearchQueries(query: String): List<WatchBuddyMediaItem> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        var sawChallenge = false
+
+        // 1. Primary AJAX POST search endpoint (standard HDFilmCehennemi search API)
+        val postResp = effectiveFetcher.postForm(
+            url = "$BASE_URL/search/",
+            formFields = mapOf("query" to query),
+            referer = "$BASE_URL/",
+            extraHeaders = mapOf("X-Requested-With" to "XMLHttpRequest")
+        )
+        if (postResp.isChallenge) sawChallenge = true
+        if (postResp.statusCode in 200..299 && !postResp.isChallenge && postResp.html.isNotBlank()) {
+            val postItems = parseSearchJson(postResp.html, BASE_URL)
+                .ifEmpty { filterMatchingItems(parseCards(postResp.html, BASE_URL), query) }
+            if (postItems.isNotEmpty()) return postItems
+        }
+
+        // 2. Alternate GET AJAX search endpoint
+        val getJsonResp = effectiveFetcher.fetchText(
+            url = "$BASE_URL/search/?q=$encoded",
+            referer = "$BASE_URL/",
+            accept = "application/json, text/plain, */*",
+            extraHeaders = mapOf("X-Requested-With" to "fetch")
+        )
+        if (getJsonResp.isChallenge) sawChallenge = true
+        if (getJsonResp.statusCode in 200..299 && !getJsonResp.isChallenge && getJsonResp.html.isNotBlank()) {
+            val jsonItems = parseSearchJson(getJsonResp.html, BASE_URL)
+            if (jsonItems.isNotEmpty()) return jsonItems
+        }
+
+        // 3. HTML search fallbacks — strictly filter against query tokens so homepage latest cards never leak in
+        val htmlCandidates = listOf(
+            "$BASE_URL/arama/$encoded/",
+            "$BASE_URL/search/?q=$encoded",
+            "$BASE_URL/?s=$encoded"
+        )
+        for (candidate in htmlCandidates) {
+            val fetch = effectiveFetcher.fetchHtml(candidate, referer = "$BASE_URL/")
+            if (fetch.isChallenge) {
+                sawChallenge = true
+                continue
+            }
+            if (fetch.html.isNotBlank()) {
+                val origin = DirectSiteFallback.extractOrigin(fetch.finalUrl.ifBlank { candidate }) ?: BASE_URL
+                val matched = filterMatchingItems(parseCards(fetch.html, origin), query)
+                if (matched.isNotEmpty()) return matched
+            }
+        }
+
+        if (sawChallenge) {
+            throw WatchBuddyProviderBlockedException(
+                statusCode = 403,
+                pluginName = PLUGIN_NAME,
+                targetUrl = BASE_URL,
+                message = "HDFilmCehennemi araması doğrulama istiyor (403).",
+                requiresVerification = true
+            )
+        }
+        return emptyList()
+    }
 
     suspend fun loadItem(rawUrl: String): Result<WatchBuddyContentDetail> =
         withContext(Dispatchers.IO) {
@@ -146,22 +168,46 @@ class HdFilmCehennemiDirectClient(
                 val collected = linkedMapOf<String, WatchBuddyVideoLink>()
                 val pageUrl = fetch.finalUrl.ifBlank { targetUrl }
 
-                // 1. Direct m3u8/mp4 links embedded right inside the main page
+                // 1. Direct m3u8/mp4 links right inside the main HTML
                 extractStreamLinks(fetch.html, pageUrl).forEach { link ->
                     collected.putIfAbsent(link.url, link)
                 }
 
-                // 2. Follow video player iframes politely (skipping trailers/ads/analytics)
+                // 2. Follow embedded player iframes & alternate video links statically
                 val iframeUrls = extractPlayerIframes(fetch.html, pageUrl)
                 for (iframeUrl in iframeUrls.take(4)) {
                     val iframeFetch = effectiveFetcher.fetchHtml(iframeUrl, referer = pageUrl)
                     if (!iframeFetch.isChallenge && iframeFetch.html.isNotBlank()) {
                         val iframeBase = iframeFetch.finalUrl.ifBlank { iframeUrl }
-                        extractStreamLinks(iframeFetch.html, iframeBase, refererOverride = iframeBase).forEach { link ->
+                        val origin = DirectSiteFallback.extractOrigin(iframeBase)
+                        val cookie = WatchBuddyCookieJar.getCookieHeader(iframeBase).orEmpty()
+                        extractStreamLinks(
+                            html = iframeFetch.html,
+                            pageUrl = iframeBase,
+                            refererOverride = iframeBase,
+                            originOverride = origin,
+                            cookieOverride = cookie
+                        ).forEach { link ->
                             collected.putIfAbsent(link.url, link)
                         }
                     }
                     if (collected.size >= 6) break
+                }
+
+                // 3. Passive WebView stream sniffer for JS-initialized players (e.g. dynamic HLS / rapidrame)
+                val ctx = effectiveFetcher.androidContext
+                if (collected.isEmpty() && ctx != null) {
+                    val sniffTargets = if (iframeUrls.isNotEmpty()) {
+                        iframeUrls.take(2) + pageUrl
+                    } else {
+                        listOf(pageUrl)
+                    }
+                    for (sniffUrl in sniffTargets) {
+                        val ref = if (sniffUrl == pageUrl) "$BASE_URL/" else pageUrl
+                        val sniffed = DirectStreamSniffer.sniffStreamUrls(ctx, sniffUrl, referer = ref, timeoutMs = 9_500L)
+                        sniffed.forEach { link -> collected.putIfAbsent(link.url, link) }
+                        if (collected.isNotEmpty()) break
+                    }
                 }
 
                 collected.values.toList()
@@ -183,6 +229,8 @@ class HdFilmCehennemiDirectClient(
             "/kategori/", "/iletisim", "/gizlilik", "/dmca", "/hakkimizda", "/giris",
             "/kayit", "/uye", "/profil", "/istek", "/liste"
         )
+
+        private val STOP_WORDS = setOf("ve", "ile", "bir", "the", "of", "in", "on", "a", "an", "izle")
 
         fun isDirectPlugin(pluginName: String): Boolean =
             WatchBuddyPrefs.normalizeKey(pluginName) == WatchBuddyPrefs.normalizeKey(PLUGIN_NAME)
@@ -225,8 +273,20 @@ class HdFilmCehennemiDirectClient(
         fun buildPagedUrl(rawUrl: String, page: Int): String {
             val clean = DirectSiteFallback.sanitizeHttpUrl(rawUrl) ?: "$BASE_URL/"
             if (page <= 1) return clean
-            val trimmed = clean.trimEnd('/')
-            return "$trimmed/page/$page/"
+            return "${clean.trimEnd('/')}/page/$page/"
+        }
+
+        fun filterMatchingItems(items: List<WatchBuddyMediaItem>, query: String): List<WatchBuddyMediaItem> {
+            val tokens = WatchBuddyClient.foldTurkish(query.lowercase(Locale.ROOT))
+                .split(Regex("""\s+"""))
+                .map { it.filter(Char::isLetterOrDigit) }
+                .filter { it.length >= 2 && it !in STOP_WORDS }
+            if (tokens.isEmpty()) return items
+            return items.filter { item ->
+                val foldedTitle = WatchBuddyClient.foldTurkish(item.title.lowercase(Locale.ROOT))
+                val foldedSlug = WatchBuddyClient.foldTurkish(item.url.lowercase(Locale.ROOT))
+                tokens.all { tok -> foldedTitle.contains(tok) || foldedSlug.contains(tok) }
+            }
         }
 
         fun parseSearchJson(raw: String, origin: String): List<WatchBuddyMediaItem> {
@@ -234,32 +294,31 @@ class HdFilmCehennemiDirectClient(
             if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return emptyList()
             val items = linkedMapOf<String, WatchBuddyMediaItem>()
             runCatching {
+                val root = if (trimmed.startsWith("{")) JSONObject(trimmed) else null
+                // Some responses return {"html": "<a ...>...</a>"}
+                root?.optString("html", "")?.takeIf { it.contains("<a", true) }?.let { htmlSnippet ->
+                    parseCards(htmlSnippet, origin).forEach { items.putIfAbsent(it.url, it) }
+                }
                 val array: JSONArray? = when {
                     trimmed.startsWith("[") -> JSONArray(trimmed)
-                    else -> {
-                        val root = JSONObject(trimmed)
-                        root.optJSONArray("results")
-                            ?: root.optJSONArray("data")
-                            ?: root.optJSONArray("items")
-                    }
+                    root != null -> root.optJSONArray("results")
+                        ?: root.optJSONArray("result")
+                        ?: root.optJSONArray("data")
+                        ?: root.optJSONArray("items")
+                    else -> null
                 }
                 if (array != null) {
                     for (i in 0 until array.length()) {
                         val entry = array.opt(i)
                         when (entry) {
-                            is String -> {
-                                parseCards(entry, origin).forEach { card ->
-                                    items.putIfAbsent(card.url, card)
-                                }
-                            }
+                            is String -> parseCards(entry, origin).forEach { items.putIfAbsent(it.url, it) }
                             is JSONObject -> {
                                 val rawUrl = entry.optString("url", "")
                                     .ifBlank { entry.optString("slug", "").let { if (it.isNotBlank()) "/$it/" else "" } }
                                     .ifBlank { entry.optString("href", "") }
                                 val fullUrl = DirectSiteFallback.resolveUrl(rawUrl, origin) ?: continue
                                 val title = DirectSiteFallback.stripTags(
-                                    entry.optString("title", "")
-                                        .ifBlank { entry.optString("name", "") }
+                                    entry.optString("title", "").ifBlank { entry.optString("name", "") }
                                 ).ifBlank { continue }
                                 val rawPoster = entry.optString("poster", "")
                                     .ifBlank { entry.optString("image", "") }
@@ -358,7 +417,6 @@ class HdFilmCehennemiDirectClient(
                 .take(6)
                 .toList()
 
-            // Parse extra series episode links matching /sezon-X-bolum-Y/
             val episodes = baseDetail.episodes.toMutableList()
             if (episodes.isEmpty()) {
                 val seen = hashSetOf<String>()
@@ -392,14 +450,30 @@ class HdFilmCehennemiDirectClient(
                 """<iframe\b[^>]*(?:data-src|src)=["']([^"']+)["'][^>]*>""",
                 RegexOption.IGNORE_CASE
             )
-            for (m in iframeRegex.findAll(html)) {
-                val raw = DirectSiteFallback.decodeHtmlEntities(m.groupValues[1].trim())
-                val resolved = DirectSiteFallback.resolveUrl(raw, origin) ?: continue
-                val lower = resolved.lowercase(Locale.ROOT)
-                if (SKIP_IFRAME_HINTS.any { lower.contains(it) }) continue
-                if (resolved.startsWith("http://", true) || resolved.startsWith("https://", true)) {
-                    found.add(resolved)
+            val dataVideoRegex = Regex(
+                """data-(?:video|embed|player)=["']([^"']+)["']""",
+                RegexOption.IGNORE_CASE
+            )
+            val addCandidate: (String) -> Unit = { raw ->
+                val clean = DirectSiteFallback.decodeHtmlEntities(raw.trim())
+                val resolved = DirectSiteFallback.resolveUrl(clean, origin)
+                if (resolved != null) {
+                    val lower = resolved.lowercase(Locale.ROOT)
+                    if (
+                        (lower.startsWith("http://") || lower.startsWith("https://")) &&
+                        SKIP_IFRAME_HINTS.none { lower.contains(it) }
+                    ) {
+                        found.add(resolved)
+                    }
                 }
+            }
+
+            for (m in iframeRegex.findAll(html)) {
+                addCandidate(m.groupValues[1])
+                if (found.size >= 6) break
+            }
+            for (m in dataVideoRegex.findAll(html)) {
+                addCandidate(m.groupValues[1])
                 if (found.size >= 6) break
             }
             return found.toList()
@@ -408,20 +482,31 @@ class HdFilmCehennemiDirectClient(
         fun extractStreamLinks(
             html: String,
             pageUrl: String,
-            refererOverride: String? = null
+            refererOverride: String? = null,
+            originOverride: String? = null,
+            cookieOverride: String? = null
         ): List<WatchBuddyVideoLink> {
             val ref = refererOverride ?: pageUrl
+            val origin = originOverride ?: DirectSiteFallback.extractOrigin(ref)
+            val extras = linkedMapOf<String, String>().apply {
+                if (!origin.isNullOrBlank()) put("Origin", origin)
+                if (!cookieOverride.isNullOrBlank()) put("Cookie", cookieOverride)
+            }
             val results = linkedMapOf<String, WatchBuddyVideoLink>()
 
-            // 1. Direct m3u8 / mp4 / webm URLs
             DirectSiteFallback.parseVideoLinks(html, pageUrl).forEach { link ->
-                results.putIfAbsent(
-                    link.url,
-                    link.copy(referer = ref, userAgent = WatchBuddyClient.ANDROID_CHROME_UA)
-                )
+                if (DirectStreamSniffer.looksLikePlayableStream(link.url)) {
+                    results.putIfAbsent(
+                        link.url,
+                        link.copy(
+                            referer = ref,
+                            userAgent = WatchBuddyClient.ANDROID_CHROME_UA,
+                            extraHeaders = extras
+                        )
+                    )
+                }
             }
 
-            // 2. Simple atob("...") encoded stream URLs occasionally used in player embeds
             val atobRegex = Regex("""atob\(\s*["']([A-Za-z0-9+/=]{24,})["']\s*\)""")
             for (m in atobRegex.findAll(html)) {
                 val decoded = runCatching {
@@ -429,10 +514,16 @@ class HdFilmCehennemiDirectClient(
                 }.getOrNull().orEmpty()
                 if (decoded.contains(".m3u8", true) || decoded.contains(".mp4", true)) {
                     DirectSiteFallback.parseVideoLinks(decoded, pageUrl).forEach { link ->
-                        results.putIfAbsent(
-                            link.url,
-                            link.copy(referer = ref, userAgent = WatchBuddyClient.ANDROID_CHROME_UA)
-                        )
+                        if (DirectStreamSniffer.looksLikePlayableStream(link.url)) {
+                            results.putIfAbsent(
+                                link.url,
+                                link.copy(
+                                    referer = ref,
+                                    userAgent = WatchBuddyClient.ANDROID_CHROME_UA,
+                                    extraHeaders = extras
+                                )
+                            )
+                        }
                     }
                 }
             }

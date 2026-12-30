@@ -176,7 +176,7 @@ fun DirectVideoPlayer(
                 val savedPos = exoPlayer.currentPosition.coerceAtLeast(lastValidPosMs)
                 lastValidPosMs = savedPos
                 val planSize = buildPlaybackPlanSize(lastLoadedUrl)
-                val maxRetryIndex = (planSize - 1).coerceAtLeast(3)
+                val maxRetryIndex = (planSize - 1).coerceAtLeast(0)
                 if (retryCount < maxRetryIndex) {
                     retryCount += 1
                     retryTrigger += 1
@@ -756,14 +756,28 @@ private fun buildSenkronMediaSource(
         ?: fallbackUserAgent?.takeIf { it.isNotBlank() }
         ?: WatchBuddyClient.ANDROID_CHROME_UA
 
-    val cookieHeader = WatchBuddyCookieJar.getCookieHeader(step.url)
+    val streamCookie = WatchBuddyCookieJar.getCookieHeader(step.url)
+    val cookieHeader = if (!streamCookie.isNullOrBlank()) {
+        streamCookie
+    } else if (step.useDirectHeaders && !extractedHeaders.referer.isNullOrBlank() &&
+        sameRegistrableHost(step.url, extractedHeaders.referer)
+    ) {
+        WatchBuddyCookieJar.getCookieHeader(extractedHeaders.referer)
+    } else {
+        null
+    }
     val requestProps = if (step.useDirectHeaders) {
-        extractedHeaders.toRequestPropertyMap(cookieHeader)
+        extractedHeaders.toRequestPropertyMap(
+            cookieHeader = cookieHeader,
+            headerMode = step.headerMode
+        )
     } else {
         buildMap {
             if (!cookieHeader.isNullOrBlank()) put("Cookie", cookieHeader)
             if (step.url.startsWith(WatchBuddyStreamResolver.BASE_URL, ignoreCase = true)) {
                 put("Referer", "${WatchBuddyStreamResolver.BASE_URL}/")
+            } else if (step.headerMode == WatchBuddyStreamResolver.StreamHeaderMode.STREAM_ORIGIN) {
+                extractedHeaders.streamOriginUrl()?.let { put("Referer", it) }
             }
         }
     }
@@ -793,5 +807,16 @@ private fun buildSenkronMediaSource(
     }
 
     return DefaultMediaSourceFactory(httpFactory).createMediaSource(mediaItemBuilder.build())
+}
+
+private fun sameRegistrableHost(urlA: String, urlB: String): Boolean {
+    val hostA = runCatching { Uri.parse(urlA).host?.lowercase()?.trim('.') }.getOrNull().orEmpty()
+    val hostB = runCatching { Uri.parse(urlB).host?.lowercase()?.trim('.') }.getOrNull().orEmpty()
+    if (hostA.isEmpty() || hostB.isEmpty()) return false
+    if (hostA == hostB) return true
+    val partsA = hostA.split('.')
+    val partsB = hostB.split('.')
+    if (partsA.size < 2 || partsB.size < 2) return false
+    return partsA.takeLast(2) == partsB.takeLast(2)
 }
 
