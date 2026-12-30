@@ -109,14 +109,12 @@ class RoomViewModel(
                         }
                         if (latestChat != null && latestChat.id != lastChatIdSeen) {
                             lastChatIdSeen = latestChat.id
-                            if (latestChat.senderId != currentUserId) {
-                                _events.tryEmit(
-                                    RoomEvent.NewChatMessage(
-                                        message = latestChat,
-                                        eventId = System.nanoTime()
-                                    )
+                            _events.tryEmit(
+                                RoomEvent.NewChatMessage(
+                                    message = latestChat,
+                                    eventId = System.nanoTime()
                                 )
-                            }
+                            )
                         }
                     }
                     UiState.Success(list)

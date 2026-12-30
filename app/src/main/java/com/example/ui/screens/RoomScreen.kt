@@ -283,22 +283,7 @@ fun RoomScreen(
 
     // Temporary test helper (remove when user confirms notification sound & bubble)
     fun triggerTestNotification() {
-        scope.launch { waterDropPlayer.play() }
-        if (latestIsFullscreen && !latestShowFullscreenChat) {
-            val eventId = System.nanoTime()
-            incomingBubble = ChatMessage(
-                id = "test_$eventId",
-                roomId = viewModel.roomId,
-                senderId = "test_sender",
-                senderName = "Test",
-                text = "Test mesajı! Bildirim sesi ve balon çalışıyor.",
-                kind = MessageKind.CHAT.name
-            ) to eventId
-        } else {
-            scope.launch {
-                snackbarHostState.showSnackbar("Test bildirim sesi çalındı.")
-            }
-        }
+        viewModel.sendChatMessage("Test")
     }
 
     LaunchedEffect(viewModel) {
