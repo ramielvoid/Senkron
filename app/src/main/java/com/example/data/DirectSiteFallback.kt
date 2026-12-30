@@ -192,6 +192,220 @@ class DirectSiteFallback(
     val hasWebContext: Boolean get() = appContext != null
     val androidContext: Context? get() = appContext
 
+    /**
+     * Runs a search directly inside an offscreen Chromium WebView loaded on [baseUrl] so it
+     * inherits live mirror redirects, real cookies, and same-origin JS session state.
+     * Returns raw JSON/HTML from the site's actual search endpoint or live search dropdown.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    suspend fun searchOnSiteViaWebView(baseUrl: String, query: String): DirectFetchResult =
+        webMutex.withLock {
+            withContext(Dispatchers.Main) {
+                val ctx = appContext ?: return@withContext DirectFetchResult(0, "")
+                val cleanBase = sanitizeHttpUrl(baseUrl) ?: return@withContext DirectFetchResult(0, "")
+                val cm = runCatching { CookieManager.getInstance() }.getOrNull()
+                cm?.setAcceptCookie(true)
+                val loaded = CompletableDeferred<Unit>()
+                var wv: WebView? = null
+                try {
+                    wv = WebView(ctx).apply {
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            databaseEnabled = false
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            blockNetworkImage = true
+                            mediaPlaybackRequiresUserGesture = true
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        }
+                        cm?.setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = WebChromeClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                if (!loaded.isCompleted) loaded.complete(Unit)
+                            }
+
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                return scheme != "http" && scheme != "https"
+                            }
+
+                            override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                                handler?.cancel()
+                                if (!loaded.isCompleted) loaded.complete(Unit)
+                            }
+                        }
+                        loadUrl("${cleanBase.trimEnd('/')}/")
+                    }
+
+                    withTimeoutOrNull(8_500L) { loaded.await() }
+
+                    // Wait briefly for any quick JS check/redirect to settle
+                    var finalOrigin = cleanBase.trimEnd('/')
+                    var isChl = false
+                    val waitStart = System.currentTimeMillis()
+                    while (System.currentTimeMillis() - waitStart < 9_000L) {
+                        val title = unquoteJs(evalJs(wv, "document.title || ''")).lowercase(Locale.ROOT)
+                        val bodyLen = unquoteJs(evalJs(wv, "String((document.body && document.body.innerHTML ? document.body.innerHTML.length : 0))"))
+                            .toIntOrNull() ?: 0
+                        val href = unquoteJs(evalJs(wv, "location.href || ''"))
+                        extractOrigin(href)?.let { finalOrigin = it }
+                        val rawHtml = unquoteJs(evalJs(wv, "document.documentElement ? document.documentElement.outerHTML : ''"))
+                        isChl = title.contains("just a moment") ||
+                            title.contains("attention required") ||
+                            title.contains("bir dakika") ||
+                            WatchBuddyWebBridge.isCloudflareChallengeBody(rawHtml)
+                        if (!isChl && bodyLen > 300) break
+                        delay(550L)
+                    }
+
+                    if (isChl) {
+                        runCatching { cm?.flush() }
+                        return@withContext DirectFetchResult(403, "", true, finalOrigin)
+                    }
+
+                    val encodedQ = org.json.JSONObject.quote(query)
+                    // 1. Run same-origin async search probes using discovered search <form> + known endpoints
+                    val triggerJs = """
+                        (function() {
+                            window.__senkronSearchDone = false;
+                            window.__senkronSearchBody = '';
+                            window.__senkronSearchStatus = 0;
+                            window.__senkronSearchUrl = location.origin;
+                            (async function() {
+                                var q = $encodedQ;
+                                var enc = encodeURIComponent(q);
+                                var candidates = [];
+                                try {
+                                    var forms = document.querySelectorAll('form');
+                                    for (var i = 0; i < forms.length; i++) {
+                                        var f = forms[i];
+                                        var inp = f.querySelector('input[type="search"], input[name="q"], input[name="query"], input[name="s"], input[name="search"], input[placeholder*="ara" i], input[placeholder*="film" i]');
+                                        if (inp) {
+                                            var act = f.getAttribute('action') || '/search/';
+                                            var mth = (f.getAttribute('method') || 'GET').toUpperCase();
+                                            var nm = inp.getAttribute('name') || 'q';
+                                            candidates.push({ url: act, method: mth, param: nm });
+                                        }
+                                    }
+                                } catch (e) {}
+                                candidates.push({ url: '/search/', method: 'POST', param: 'query' });
+                                candidates.push({ url: '/search', method: 'GET', param: 'q' });
+                                candidates.push({ url: '/search/', method: 'GET', param: 'q' });
+                                candidates.push({ url: '/arama/' + enc + '/', method: 'GET', param: '' });
+                                candidates.push({ url: '/', method: 'GET', param: 's' });
+
+                                function looksUseful(text) {
+                                    if (!text || text.length < 40) return false;
+                                    var low = text.toLowerCase();
+                                    if (low.indexOf('just a moment') >= 0 || low.indexOf('cf-challenge') >= 0) return false;
+                                    var trimmed = text.trim();
+                                    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+                                        return trimmed.indexOf('"title"') >= 0 || trimmed.indexOf('"slug"') >= 0 ||
+                                            trimmed.indexOf('"results"') >= 0 || trimmed.indexOf('"result"') >= 0 ||
+                                            trimmed.indexOf('"html"') >= 0;
+                                    }
+                                    return low.indexOf('<a ') >= 0 && low.indexOf('<img') >= 0;
+                                }
+
+                                for (var j = 0; j < candidates.length; j++) {
+                                    var c = candidates[j];
+                                    try {
+                                        var full = new URL(c.url, location.origin);
+                                        var opts = { credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' } };
+                                        if (c.method === 'POST') {
+                                            opts.method = 'POST';
+                                            opts.headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+                                            opts.body = encodeURIComponent(c.param || 'query') + '=' + enc;
+                                        } else {
+                                            opts.method = 'GET';
+                                            if (c.param) full.searchParams.set(c.param, q);
+                                        }
+                                        var resp = await fetch(full.toString(), opts);
+                                        window.__senkronSearchStatus = resp.status;
+                                        if (resp.ok) {
+                                            var txt = await resp.text();
+                                            if (looksUseful(txt)) {
+                                                window.__senkronSearchBody = txt;
+                                                window.__senkronSearchUrl = resp.url || full.toString();
+                                                window.__senkronSearchDone = true;
+                                                return;
+                                            }
+                                        }
+                                    } catch (e) {}
+                                }
+
+                                // 2. Fallback: drive the real search <input> and inspect live autocomplete results
+                                try {
+                                    var box = document.querySelector('input[type="search"], input[name="q"], input[name="query"], input[name="s"], input[placeholder*="ara" i], input[placeholder*="film" i]');
+                                    if (box) {
+                                        box.focus();
+                                        box.value = q;
+                                        box.dispatchEvent(new Event('input', { bubbles: true }));
+                                        box.dispatchEvent(new Event('keyup', { bubbles: true }));
+                                        box.dispatchEvent(new Event('change', { bubbles: true }));
+                                        await new Promise(function(r) { setTimeout(r, 1500); });
+                                        var container = document.querySelector('.search-results, .live-search, .autocomplete, .ajax-search, .search-dropdown, [class*="search-result" i], [id*="search-result" i]');
+                                        if (container && container.innerHTML && container.innerHTML.indexOf('<a') >= 0) {
+                                            window.__senkronSearchBody = container.innerHTML;
+                                            window.__senkronSearchStatus = 200;
+                                            window.__senkronSearchDone = true;
+                                            return;
+                                        }
+                                        // Check form submit fallback by returning full DOM of updated page
+                                        var linksHtml = '';
+                                        var parentForm = box.closest('form') || box.parentElement;
+                                        if (parentForm && parentForm.parentElement) {
+                                            var nearby = parentForm.parentElement.innerHTML || '';
+                                            if (nearby.indexOf('<a') >= 0 && nearby.indexOf('<img') >= 0) {
+                                                linksHtml = nearby;
+                                            }
+                                        }
+                                        if (linksHtml) {
+                                            window.__senkronSearchBody = linksHtml;
+                                            window.__senkronSearchStatus = 200;
+                                        }
+                                    }
+                                } catch (e) {}
+                                window.__senkronSearchDone = true;
+                            })();
+                            return 'STARTED';
+                        })();
+                    """.trimIndent()
+                    evalJs(wv, triggerJs)
+
+                    val pollStart = System.currentTimeMillis()
+                    while (System.currentTimeMillis() - pollStart < 10_000L) {
+                        val done = unquoteJs(evalJs(wv, "String(window.__senkronSearchDone)"))
+                        if (done == "true") break
+                        delay(350L)
+                    }
+
+                    val body = unquoteJs(evalJs(wv, "window.__senkronSearchBody || ''"))
+                    val status = unquoteJs(evalJs(wv, "String(window.__senkronSearchStatus || 0)")).toIntOrNull() ?: 0
+                    val resUrl = unquoteJs(evalJs(wv, "window.__senkronSearchUrl || location.origin")).ifBlank { finalOrigin }
+                    val chlBody = WatchBuddyWebBridge.isCloudflareChallengeBody(body)
+                    runCatching { cm?.flush() }
+                    DirectFetchResult(
+                        statusCode = when {
+                            body.isNotBlank() && !chlBody -> 200
+                            chlBody -> 403
+                            status > 0 -> status
+                            else -> 0
+                        },
+                        html = if (chlBody) "" else body,
+                        isChallenge = chlBody,
+                        finalUrl = resUrl
+                    )
+                } catch (_: Throwable) {
+                    DirectFetchResult(0, "", false, cleanBase)
+                } finally {
+                    runCatching { wv?.destroy() }
+                }
+            }
+        }
+
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun fetchHtmlViaOffscreenWebView(targetUrl: String): DirectFetchResult =
         webMutex.withLock {

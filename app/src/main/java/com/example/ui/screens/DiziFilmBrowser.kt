@@ -155,9 +155,10 @@ fun DiziFilmTabContent(
 @Composable
 private fun ProvidersHomeView(controller: DiziFilmController) {
     val activeQuery = controller.activeGlobalQuery
+    val plugin = controller.directPlugin
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Global Search Bar
+        // Direct hdfilmcehennemi.nl Search Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -168,7 +169,7 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
             OutlinedTextField(
                 value = controller.globalSearchInput,
                 onValueChange = { controller.globalSearchInput = it },
-                placeholder = { Text("Tüm aktif sağlayıcılarda ara...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                placeholder = { Text("hdfilmcehennemi.nl'de ara...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = {
                     Icon(Icons.Rounded.Search, contentDescription = null, tint = CoralPrimary)
                 },
@@ -211,7 +212,7 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
             }
         }
 
-        // Toolbar: Active count, Refresh, Silinenler
+        // Compact header: HDFilmCehennemi.nl badge + Refresh / Verify
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -219,104 +220,51 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                PluginFavicon(favicon = plugin.favicon, size = 26.dp)
                 Text(
-                    text = if (activeQuery == null) "Sağlayıcılar" else "Arama Sonuçları",
+                    text = if (activeQuery == null) "HDFilmCehennemi.nl" else "Arama Sonuçları",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = TextPrimary
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Surface(
                     color = TealSyncContainer,
                     shape = RoundedCornerShape(999.dp)
                 ) {
                     Text(
-                        text = if (activeQuery == null) {
-                            "${controller.filteredActivePlugins.size}"
-                        } else {
-                            "${controller.filteredGlobalResults.size}"
-                        },
+                        text = if (activeQuery == null) "Direkt" else "${controller.filteredGlobalResults.size}",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = TealSync,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (activeQuery == null) {
-                    IconButton(
-                        onClick = { controller.loadPlugins(forceRefresh = true) },
-                        enabled = !controller.isLoadingPlugins,
-                        modifier = Modifier.testTag("watchbuddy_refresh_plugins_button")
+                if (controller.pluginsNeedsVerification) {
+                    TextButton(
+                        onClick = { controller.openVerificationDialog() },
+                        modifier = Modifier.testTag("watchbuddy_header_verify_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Sağlayıcıları yenile",
-                            tint = TextSecondary
-                        )
+                        Text("Doğrula", color = CoralPrimary, fontWeight = FontWeight.Bold)
                     }
                 }
-
-                Surface(
-                    color = ObsidianElevated,
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, BorderSubtle),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { controller.openDeletedView() }
-                        .testTag("watchbuddy_deleted_tab_button")
+                IconButton(
+                    onClick = { controller.refreshDirectHome() },
+                    enabled = !controller.isGlobalSearching,
+                    modifier = Modifier.testTag("watchbuddy_refresh_plugins_button")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteSweep,
-                            contentDescription = null,
-                            tint = CoralPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Silinenler (${controller.deletedPlugins.size})",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = TextPrimary
-                        )
-                    }
-                }
-            }
-        }
-
-        // Undo deletion banner
-        controller.lastDeletedPlugin?.let { deleted ->
-            Surface(
-                color = ObsidianElevated,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, CoralPrimary.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${deleted.name} silindi.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextPrimary,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Yenile",
+                        tint = TextSecondary
                     )
-                    TextButton(onClick = { controller.undoLastDelete() }) {
-                        Text("Geri Al", color = TealSync, fontWeight = FontWeight.Bold)
-                    }
-                    IconButton(onClick = { controller.dismissUndoBanner() }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Kapat", tint = TextMuted, modifier = Modifier.size(16.dp))
-                    }
                 }
             }
         }
@@ -324,7 +272,19 @@ private fun ProvidersHomeView(controller: DiziFilmController) {
         if (activeQuery != null) {
             GlobalSearchResultsSection(controller = controller)
         } else {
-            ActivePluginsSection(controller = controller)
+            LazyColumn(
+                contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(plugin.mainPage, key = { it.encodedUrl }) { category ->
+                    CategoryCarouselSection(
+                        controller = controller,
+                        plugin = plugin,
+                        category = category
+                    )
+                }
+            }
         }
     }
 }
@@ -655,103 +615,72 @@ private fun DeletedProvidersView(controller: DiziFilmController) {
 private fun GlobalSearchResultsSection(controller: DiziFilmController) {
     Column(modifier = Modifier.fillMaxSize()) {
         if (controller.isGlobalSearching) {
-            val progress = if (controller.globalSearchTotal > 0) {
-                controller.globalSearchCompleted.toFloat() / controller.globalSearchTotal.toFloat()
-            } else {
-                0f
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(color = CoralPrimary)
+                    Text(
+                        text = "hdfilmcehennemi.nl üzerinde aranıyor...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
+                }
             }
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                LinearProgressIndicator(
-                    progress = { progress.coerceIn(0f, 1f) },
-                    color = CoralPrimary,
-                    trackColor = BorderSubtle,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "${controller.globalSearchCompleted} / ${controller.globalSearchTotal} sağlayıcı taranıyor...",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary
-                )
-            }
+            return
         }
 
         controller.globalSearchError?.let { err ->
-            Surface(
-                color = ErrorContainer,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ErrorRed,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (controller.pluginsNeedsVerification) {
-                        TextButton(onClick = { controller.openVerificationDialog() }) {
-                            Text("Doğrula", color = TealSync, fontWeight = FontWeight.Bold)
-                        }
-                    } else if (!controller.isGlobalSearching && controller.activeGlobalQuery != null) {
-                        TextButton(onClick = { controller.runGlobalSearch(controller.activeGlobalQuery!!) }) {
-                            Text("Yenile", color = TealSync, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-
-        val counts = controller.globalResultPluginCounts
-        if (counts.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item {
-                    FilterChip(
-                        selected = controller.globalSelectedPluginFilter == null,
-                        onClick = { controller.globalSelectedPluginFilter = null },
-                        label = { Text("Tümü (${controller.globalResults.size})") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = TealSync,
-                            selectedLabelColor = ObsidianBg,
-                            containerColor = ObsidianElevated,
-                            labelColor = TextSecondary
-                        )
-                    )
-                }
-                items(counts) { (pName, count) ->
-                    FilterChip(
-                        selected = controller.globalSelectedPluginFilter == pName,
-                        onClick = {
-                            controller.globalSelectedPluginFilter =
-                                if (controller.globalSelectedPluginFilter == pName) null else pName
-                        },
-                        label = { Text("$pName ($count)") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = TealSync,
-                            selectedLabelColor = ObsidianBg,
-                            containerColor = ObsidianElevated,
-                            labelColor = TextSecondary
-                        )
-                    )
-                }
-            }
+            ErrorRetryCard(
+                message = err,
+                onRetry = {
+                    controller.activeGlobalQuery?.let { controller.runGlobalSearch(it) }
+                },
+                onVerify = if (controller.pluginsNeedsVerification) {
+                    { controller.openVerificationDialog() }
+                } else null
+            )
+            return
         }
 
         val results = controller.filteredGlobalResults
-        if (results.isEmpty() && !controller.isGlobalSearching) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Sonuç bulunamadı.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        if (results.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = TextMuted, modifier = Modifier.size(36.dp))
+                    Text("Sonuç bulunamadı.", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text(
+                        text = "Farklı bir film/dizi adı deneyebilir veya erişim engeli varsa Doğrula ile siteyi açabilirsin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { controller.openVerificationDialog() },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, TealSync.copy(alpha = 0.7f)),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text("Siteyi Doğrula", color = TealSync, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { controller.activeGlobalQuery?.let { controller.runGlobalSearch(it) } },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text("Tekrar Ara", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         } else {
             LazyVerticalGrid(
@@ -761,14 +690,12 @@ private fun GlobalSearchResultsSection(controller: DiziFilmController) {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(results, key = { "${it.pluginName}|${it.url}" }) { item ->
+                items(results, key = { it.url }) { item ->
                     MediaPosterCard(
                         item = item,
-                        showPluginBadge = true,
+                        showPluginBadge = false,
                         onClick = {
-                            val plugin = controller.activePlugins.firstOrNull { it.name == item.pluginName }
-                                ?: WatchBuddyPlugin(item.pluginName, "", "", null, null)
-                            controller.openContent(plugin, item)
+                            controller.openContent(controller.directPlugin, item)
                         }
                     )
                 }
@@ -1362,8 +1289,12 @@ private fun WatchBuddyVerificationDialog(
                             webChromeClient = WebChromeClient()
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                    val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                    if (scheme != "http" && scheme != "https") return true
                                     val host = request?.url?.host?.lowercase().orEmpty()
+                                    val isMirror = host.contains("hdfilmcehennemi")
                                     return allowedHost.isNotEmpty() &&
+                                        !isMirror &&
                                         host != allowedHost &&
                                         !host.endsWith(".cloudflare.com") &&
                                         !host.endsWith(".challenges.cloudflare.com")

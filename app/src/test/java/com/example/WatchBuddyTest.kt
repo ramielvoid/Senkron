@@ -611,6 +611,87 @@ class WatchBuddyTest {
         assertEquals("360p", com.example.ui.player.formatYouTubeQualityLabel("medium"))
         assertEquals(null, com.example.ui.player.formatYouTubeQualityLabel("auto"))
     }
+
+    @Test
+    fun hdFilmCehennemiDiscoversLiveSearchFormAndParsesGetAjaxJson() {
+        val samplePage = """
+            <html><body>
+              <form action="/ara-endpoint/" method="post">
+                <input type="search" name="aranan" placeholder="Film veya dizi ara..." />
+              </form>
+            </body></html>
+        """.trimIndent()
+        val form = com.example.data.HdFilmCehennemiDirectClient.extractSearchFormInfo(
+            html = samplePage,
+            origin = "https://www.hdfilmcehennemi.nl"
+        )
+        assertNotNull(form)
+        assertEquals("https://www.hdfilmcehennemi.nl/ara-endpoint/", form!!.actionUrl)
+        assertEquals("POST", form.method)
+        assertEquals("aranan", form.queryParam)
+
+        val fakeHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val body = when {
+                    req.method == "GET" && req.url.encodedPath == "/search" && req.url.queryParameter("q") == "matrix" ->
+                        """{"results":[{"title":"The Matrix","slug":"the-matrix-izle","poster":"/uploads/matrix.jpg"}]}"""
+                    else -> """{"results":[]}"""
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody(null))
+                    .build()
+            }
+            .build()
+
+        val fallback = com.example.data.DirectSiteFallback(context = null, httpClient = fakeHttp)
+        val res = kotlinx.coroutines.runBlocking {
+            com.example.data.HdFilmCehennemiDirectClient(fallback).search("matrix")
+        }
+        assertTrue(res.isSuccess)
+        assertEquals(1, res.getOrThrow().size)
+        assertEquals("The Matrix", res.getOrThrow().first().title)
+        assertEquals("https://www.hdfilmcehennemi.nl/the-matrix-izle/", res.getOrThrow().first().url)
+    }
+
+    @Test
+    fun diziFilmControllerUsesOnlyHdFilmCehennemiDirectWithoutCallingWatchBuddy() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sharedPrefs = context.getSharedPreferences("test_direct_only_prefs", Context.MODE_PRIVATE)
+        sharedPrefs.edit().clear().commit()
+        val prefs = WatchBuddyPrefs(sharedPrefs)
+        val hitHosts = mutableListOf<String>()
+        val fakeHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                hitHosts.add(chain.request().url.host)
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("""{"results":[]}""".toResponseBody(null))
+                    .build()
+            }
+            .build()
+        val client = WatchBuddyClient(
+            baseUrl = "https://stream.watchbuddy.tv",
+            httpClient = fakeHttp,
+            directFallback = com.example.data.DirectSiteFallback(context = null, httpClient = fakeHttp)
+        )
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val controller = com.example.ui.screens.DiziFilmController(client, prefs, scope)
+        controller.ensureLoaded()
+
+        assertEquals(1, controller.activePlugins.size)
+        assertEquals(com.example.data.HdFilmCehennemiDirectClient.PLUGIN_NAME, controller.activePlugins.first().name)
+        assertTrue(controller.deletedPlugins.isEmpty())
+        assertEquals(com.example.data.HdFilmCehennemiDirectClient.BASE_URL, controller.verificationUrl)
+        assertFalse(hitHosts.contains("stream.watchbuddy.tv"))
+    }
 }
 
 

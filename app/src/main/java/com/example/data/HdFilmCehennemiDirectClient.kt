@@ -22,17 +22,33 @@ class HdFilmCehennemiDirectClient(
     private val effectiveFetcher: DirectSiteFallback
         get() = fetcher ?: DirectSiteFallback()
 
+    @Volatile
+    private var liveBaseUrl: String = BASE_URL
+
+    private fun updateLiveOrigin(finalUrl: String?) {
+        val origin = finalUrl?.let(DirectSiteFallback::extractOrigin) ?: return
+        if (origin.startsWith("https://", ignoreCase = true) || origin.startsWith("http://", ignoreCase = true)) {
+            liveBaseUrl = origin.trimEnd('/')
+        }
+    }
+
     suspend fun getMainPage(rawUrl: String, page: Int = 1): Result<List<WatchBuddyMediaItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val base = WatchBuddyClient.decodeUrlComponent(rawUrl).ifBlank { BASE_URL }
+                val decoded = WatchBuddyClient.decodeUrlComponent(rawUrl).ifBlank { liveBaseUrl }
+                val base = if (decoded.startsWith(BASE_URL, ignoreCase = true) && liveBaseUrl != BASE_URL) {
+                    liveBaseUrl + decoded.removePrefix(BASE_URL)
+                } else {
+                    decoded
+                }
                 val pagedUrl = buildPagedUrl(base, page)
-                val fetch = effectiveFetcher.fetchHtml(pagedUrl, referer = "$BASE_URL/")
+                val fetch = effectiveFetcher.fetchHtml(pagedUrl, referer = "$liveBaseUrl/")
+                updateLiveOrigin(fetch.finalUrl)
                 if (fetch.isChallenge || fetch.statusCode == 403) {
                     throw WatchBuddyProviderBlockedException(
                         statusCode = 403,
                         pluginName = PLUGIN_NAME,
-                        targetUrl = pagedUrl,
+                        targetUrl = fetch.finalUrl.ifBlank { pagedUrl },
                         message = "hdfilmcehennemi.nl erişim engeli verdi (403).",
                         requiresVerification = true
                     )
@@ -40,7 +56,7 @@ class HdFilmCehennemiDirectClient(
                 if (fetch.html.isBlank()) {
                     throw IOException("hdfilmcehennemi.nl yanıt vermedi.")
                 }
-                val origin = DirectSiteFallback.extractOrigin(fetch.finalUrl.ifBlank { pagedUrl }) ?: BASE_URL
+                val origin = DirectSiteFallback.extractOrigin(fetch.finalUrl.ifBlank { pagedUrl }) ?: liveBaseUrl
                 parseCards(fetch.html, origin)
             }
         }
@@ -65,52 +81,112 @@ class HdFilmCehennemiDirectClient(
         }
 
     private suspend fun runSearchQueries(query: String): List<WatchBuddyMediaItem> {
+        val base = liveBaseUrl
         val encoded = URLEncoder.encode(query, "UTF-8")
         var sawChallenge = false
 
         // 1. Primary AJAX POST search endpoint (standard HDFilmCehennemi search API)
         val postResp = effectiveFetcher.postForm(
-            url = "$BASE_URL/search/",
+            url = "$base/search/",
             formFields = mapOf("query" to query),
-            referer = "$BASE_URL/",
+            referer = "$base/",
             extraHeaders = mapOf("X-Requested-With" to "XMLHttpRequest")
         )
-        if (postResp.isChallenge) sawChallenge = true
+        updateLiveOrigin(postResp.finalUrl)
+        if (postResp.isChallenge || postResp.statusCode == 403) sawChallenge = true
         if (postResp.statusCode in 200..299 && !postResp.isChallenge && postResp.html.isNotBlank()) {
-            val postItems = parseSearchJson(postResp.html, BASE_URL)
-                .ifEmpty { filterMatchingItems(parseCards(postResp.html, BASE_URL), query) }
+            val origin = DirectSiteFallback.extractOrigin(postResp.finalUrl) ?: liveBaseUrl
+            val postItems = parseSearchJson(postResp.html, origin)
+                .ifEmpty { filterMatchingItems(parseCards(postResp.html, origin), query) }
             if (postItems.isNotEmpty()) return postItems
         }
 
-        // 2. Alternate GET AJAX search endpoint
-        val getJsonResp = effectiveFetcher.fetchText(
-            url = "$BASE_URL/search/?q=$encoded",
-            referer = "$BASE_URL/",
-            accept = "application/json, text/plain, */*",
-            extraHeaders = mapOf("X-Requested-With" to "fetch")
+        // 2. Alternate GET AJAX search endpoints (/search?q= and /search/?q=)
+        val ajaxGetCandidates = listOf(
+            "$liveBaseUrl/search?q=$encoded" to "XMLHttpRequest",
+            "$liveBaseUrl/search/?q=$encoded" to "fetch"
         )
-        if (getJsonResp.isChallenge) sawChallenge = true
-        if (getJsonResp.statusCode in 200..299 && !getJsonResp.isChallenge && getJsonResp.html.isNotBlank()) {
-            val jsonItems = parseSearchJson(getJsonResp.html, BASE_URL)
-            if (jsonItems.isNotEmpty()) return jsonItems
+        for ((url, xhrHeader) in ajaxGetCandidates) {
+            val getJsonResp = effectiveFetcher.fetchText(
+                url = url,
+                referer = "$liveBaseUrl/",
+                accept = "application/json, text/plain, */*",
+                extraHeaders = mapOf("X-Requested-With" to xhrHeader)
+            )
+            updateLiveOrigin(getJsonResp.finalUrl)
+            if (getJsonResp.isChallenge || getJsonResp.statusCode == 403) {
+                sawChallenge = true
+                continue
+            }
+            if (getJsonResp.statusCode in 200..299 && !getJsonResp.isChallenge && getJsonResp.html.isNotBlank()) {
+                val origin = DirectSiteFallback.extractOrigin(getJsonResp.finalUrl) ?: liveBaseUrl
+                val jsonItems = parseSearchJson(getJsonResp.html, origin)
+                    .ifEmpty { filterMatchingItems(parseCards(getJsonResp.html, origin), query) }
+                if (jsonItems.isNotEmpty()) return jsonItems
+            }
         }
 
         // 3. HTML search fallbacks — strictly filter against query tokens so homepage latest cards never leak in
         val htmlCandidates = listOf(
-            "$BASE_URL/arama/$encoded/",
-            "$BASE_URL/search/?q=$encoded",
-            "$BASE_URL/?s=$encoded"
+            "$liveBaseUrl/search?q=$encoded",
+            "$liveBaseUrl/arama/$encoded/",
+            "$liveBaseUrl/?s=$encoded"
         )
+        var discoveredForm: SearchFormInfo? = null
         for (candidate in htmlCandidates) {
-            val fetch = effectiveFetcher.fetchHtml(candidate, referer = "$BASE_URL/")
-            if (fetch.isChallenge) {
+            val fetch = effectiveFetcher.fetchHtml(candidate, referer = "$liveBaseUrl/")
+            updateLiveOrigin(fetch.finalUrl)
+            if (fetch.isChallenge || fetch.statusCode == 403) {
                 sawChallenge = true
                 continue
             }
             if (fetch.html.isNotBlank()) {
-                val origin = DirectSiteFallback.extractOrigin(fetch.finalUrl.ifBlank { candidate }) ?: BASE_URL
+                val origin = DirectSiteFallback.extractOrigin(fetch.finalUrl.ifBlank { candidate }) ?: liveBaseUrl
+                if (discoveredForm == null) {
+                    discoveredForm = extractSearchFormInfo(fetch.html, origin)
+                }
                 val matched = filterMatchingItems(parseCards(fetch.html, origin), query)
                 if (matched.isNotEmpty()) return matched
+            }
+        }
+
+        // 4. Query the live HTML <form> search action discovered on the site if distinct
+        discoveredForm?.let { form ->
+            val formResp = if (form.method.equals("POST", ignoreCase = true)) {
+                effectiveFetcher.postForm(
+                    url = form.actionUrl,
+                    formFields = mapOf(form.queryParam to query),
+                    referer = "$liveBaseUrl/",
+                    extraHeaders = mapOf("X-Requested-With" to "XMLHttpRequest")
+                )
+            } else {
+                val sep = if (form.actionUrl.contains("?")) "&" else "?"
+                effectiveFetcher.fetchHtml(
+                    url = "${form.actionUrl}$sep${form.queryParam}=$encoded",
+                    referer = "$liveBaseUrl/"
+                )
+            }
+            updateLiveOrigin(formResp.finalUrl)
+            if (formResp.isChallenge || formResp.statusCode == 403) sawChallenge = true
+            if (formResp.statusCode in 200..299 && !formResp.isChallenge && formResp.html.isNotBlank()) {
+                val origin = DirectSiteFallback.extractOrigin(formResp.finalUrl) ?: liveBaseUrl
+                val parsed = parseSearchJson(formResp.html, origin)
+                    .ifEmpty { filterMatchingItems(parseCards(formResp.html, origin), query) }
+                if (parsed.isNotEmpty()) return parsed
+            }
+        }
+
+        // 5. Run the real site search inside an offscreen Chromium WebView (inherits cookies, redirects & live dropdown)
+        if (effectiveFetcher.hasWebContext) {
+            val wvResp = effectiveFetcher.searchOnSiteViaWebView(liveBaseUrl, query)
+            updateLiveOrigin(wvResp.finalUrl)
+            if (wvResp.isChallenge || wvResp.statusCode == 403) {
+                sawChallenge = true
+            } else if (wvResp.html.isNotBlank()) {
+                val origin = DirectSiteFallback.extractOrigin(wvResp.finalUrl) ?: liveBaseUrl
+                val wvItems = parseSearchJson(wvResp.html, origin)
+                    .ifEmpty { filterMatchingItems(parseCards(wvResp.html, origin), query) }
+                if (wvItems.isNotEmpty()) return wvItems
             }
         }
 
@@ -118,8 +194,8 @@ class HdFilmCehennemiDirectClient(
             throw WatchBuddyProviderBlockedException(
                 statusCode = 403,
                 pluginName = PLUGIN_NAME,
-                targetUrl = BASE_URL,
-                message = "HDFilmCehennemi araması doğrulama istiyor (403).",
+                targetUrl = liveBaseUrl,
+                message = "hdfilmcehennemi.nl araması doğrulama istiyor (403).",
                 requiresVerification = true
             )
         }
@@ -130,7 +206,8 @@ class HdFilmCehennemiDirectClient(
         withContext(Dispatchers.IO) {
             runCatching {
                 val targetUrl = WatchBuddyClient.decodeUrlComponent(rawUrl)
-                val fetch = effectiveFetcher.fetchHtml(targetUrl, referer = "$BASE_URL/")
+                val fetch = effectiveFetcher.fetchHtml(targetUrl, referer = "$liveBaseUrl/")
+                updateLiveOrigin(fetch.finalUrl)
                 if (fetch.isChallenge) {
                     throw WatchBuddyProviderBlockedException(
                         statusCode = 403,
@@ -151,7 +228,8 @@ class HdFilmCehennemiDirectClient(
         withContext(Dispatchers.IO) {
             runCatching {
                 val targetUrl = WatchBuddyClient.decodeUrlComponent(rawUrl)
-                val fetch = effectiveFetcher.fetchHtml(targetUrl, referer = "$BASE_URL/")
+                val fetch = effectiveFetcher.fetchHtml(targetUrl, referer = "$liveBaseUrl/")
+                updateLiveOrigin(fetch.finalUrl)
                 if (fetch.isChallenge) {
                     throw WatchBuddyProviderBlockedException(
                         statusCode = 403,
@@ -203,7 +281,7 @@ class HdFilmCehennemiDirectClient(
                         listOf(pageUrl)
                     }
                     for (sniffUrl in sniffTargets) {
-                        val ref = if (sniffUrl == pageUrl) "$BASE_URL/" else pageUrl
+                        val ref = if (sniffUrl == pageUrl) "$liveBaseUrl/" else pageUrl
                         val sniffed = DirectStreamSniffer.sniffStreamUrls(ctx, sniffUrl, referer = ref, timeoutMs = 9_500L)
                         sniffed.forEach { link -> collected.putIfAbsent(link.url, link) }
                         if (collected.isNotEmpty()) break
@@ -235,10 +313,65 @@ class HdFilmCehennemiDirectClient(
         fun isDirectPlugin(pluginName: String): Boolean =
             WatchBuddyPrefs.normalizeKey(pluginName) == WatchBuddyPrefs.normalizeKey(PLUGIN_NAME)
 
+        data class SearchFormInfo(
+            val actionUrl: String,
+            val method: String,
+            val queryParam: String
+        )
+
+        fun extractSearchFormInfo(html: String, origin: String): SearchFormInfo? {
+            val formRegex = Regex(
+                """<form\b([^>]*)>(.*?)</form>""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            )
+            val actionRegex = Regex("""action=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            val methodRegex = Regex("""method=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            val inputRegex = Regex("""<input\b[^>]*>""", RegexOption.IGNORE_CASE)
+            val nameRegex = Regex("""name=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            val typeRegex = Regex("""type=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            val placeholderRegex = Regex("""placeholder=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+
+            for (fm in formRegex.findAll(html)) {
+                val attrs = fm.groupValues[1]
+                val body = fm.groupValues[2]
+                val rawAction = actionRegex.find(attrs)?.groupValues?.get(1)?.trim()
+                val method = methodRegex.find(attrs)?.groupValues?.get(1)?.trim()?.uppercase(Locale.ROOT) ?: "GET"
+
+                var matchedParam: String? = null
+                for (im in inputRegex.findAll(body)) {
+                    val tag = im.value
+                    val type = typeRegex.find(tag)?.groupValues?.get(1)?.lowercase(Locale.ROOT).orEmpty()
+                    val name = nameRegex.find(tag)?.groupValues?.get(1)?.trim().orEmpty()
+                    val placeholder = placeholderRegex.find(tag)?.groupValues?.get(1)?.lowercase(Locale.ROOT).orEmpty()
+                    val isSearchInput = type == "search" ||
+                        name.lowercase(Locale.ROOT) in setOf("q", "query", "s", "search", "arama", "kelime") ||
+                        placeholder.contains("ara") ||
+                        placeholder.contains("film")
+                    if (isSearchInput && name.isNotEmpty()) {
+                        matchedParam = name
+                        break
+                    }
+                }
+                if (matchedParam != null) {
+                    val resolvedAction = if (!rawAction.isNullOrBlank()) {
+                        DirectSiteFallback.resolveUrl(DirectSiteFallback.decodeHtmlEntities(rawAction), origin)
+                    } else {
+                        "${origin.trimEnd('/')}/search/"
+                    } ?: continue
+                    return SearchFormInfo(
+                        actionUrl = resolvedAction,
+                        method = method,
+                        queryParam = matchedParam
+                    )
+                }
+            }
+            return null
+        }
+
         fun createPlugin(): WatchBuddyPlugin = WatchBuddyPlugin(
             name = PLUGIN_NAME,
             language = "TR",
-            description = "Doğrudan hdfilmcehennemi.nl (WatchBuddy olmadan test)",
+            description = "Doğrudan hdfilmcehennemi.nl",
             favicon = "$BASE_URL/favicon.ico",
             mainUrl = BASE_URL,
             mainPage = listOf(

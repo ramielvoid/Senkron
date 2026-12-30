@@ -56,13 +56,13 @@ class DiziFilmController(
     val currentRoute: DiziFilmRoute get() = backStack.last()
     val canNavigateBack: Boolean get() = backStack.size > 1
 
-    // Plugins & Deletion state
-    private var remotePlugins by mutableStateOf<List<WatchBuddyPlugin>>(listOf(HdFilmCehennemiDirectClient.createPlugin()))
-    var activePlugins by mutableStateOf<List<WatchBuddyPlugin>>(
-        prefs.filterActivePlugins(listOf(HdFilmCehennemiDirectClient.createPlugin()))
-    )
+    val directPlugin: WatchBuddyPlugin = HdFilmCehennemiDirectClient.createPlugin()
+
+    // Single direct source state (WatchBuddy plugins removed per user request)
+    private var remotePlugins by mutableStateOf<List<WatchBuddyPlugin>>(listOf(directPlugin))
+    var activePlugins by mutableStateOf<List<WatchBuddyPlugin>>(listOf(directPlugin))
         private set
-    var deletedPlugins by mutableStateOf<List<DeletedPluginRecord>>(prefs.getDeletedPlugins())
+    var deletedPlugins by mutableStateOf<List<DeletedPluginRecord>>(emptyList())
         private set
     var isLoadingPlugins by mutableStateOf(false)
         private set
@@ -72,12 +72,12 @@ class DiziFilmController(
         private set
     var showVerificationDialog by mutableStateOf(false)
         private set
-    var verificationUrl by mutableStateOf(WatchBuddyStreamResolver.BASE_URL)
+    var verificationUrl by mutableStateOf(HdFilmCehennemiDirectClient.BASE_URL)
         private set
     var lastDeletedPlugin by mutableStateOf<WatchBuddyPlugin?>(null)
         private set
 
-    // Home filters & Global search
+    // Home filters & Direct site search
     var deletedSearchQuery by mutableStateOf("")
     var globalSearchInput by mutableStateOf("")
     var activeGlobalQuery by mutableStateOf<String?>(null)
@@ -97,7 +97,7 @@ class DiziFilmController(
     var globalSelectedPluginFilter by mutableStateOf<String?>(null)
 
     // Plugin Catalog & In-plugin search
-    var activePluginDetail by mutableStateOf<WatchBuddyPlugin?>(null)
+    var activePluginDetail by mutableStateOf<WatchBuddyPlugin?>(directPlugin)
         private set
     var isLoadingPluginDetail by mutableStateOf(false)
         private set
@@ -165,40 +165,31 @@ class DiziFilmController(
         get() = activePlugins
 
     val filteredDeletedPlugins: List<DeletedPluginRecord>
-        get() {
-            val q = deletedSearchQuery.trim().lowercase(Locale.ROOT)
-            if (q.isEmpty()) return deletedPlugins
-            return deletedPlugins.filter { rec ->
-                rec.name.lowercase(Locale.ROOT).contains(q) ||
-                    rec.description.lowercase(Locale.ROOT).contains(q)
-            }
-        }
+        get() = emptyList()
 
     val filteredGlobalResults: List<WatchBuddyMediaItem>
-        get() {
-            val filterPlugin = globalSelectedPluginFilter ?: return globalResults
-            return globalResults.filter { it.pluginName == filterPlugin }
-        }
+        get() = globalResults
 
     val globalResultPluginCounts: List<Pair<String, Int>>
-        get() = globalResults
-            .groupingBy { it.pluginName }
-            .eachCount()
-            .entries
-            .sortedByDescending { it.value }
-            .map { it.key to it.value }
+        get() = emptyList()
 
     fun ensureLoaded() {
-        val onlyDirect = remotePlugins.size <= 1 &&
-            remotePlugins.all { HdFilmCehennemiDirectClient.isDirectPlugin(it.name) }
-        if (onlyDirect && !isLoadingPlugins) {
-            loadPlugins(forceRefresh = false)
+        activePluginDetail = directPlugin
+    }
+
+    fun refreshDirectHome() {
+        pluginsError = null
+        pluginsNeedsVerification = false
+        categoryRows.clear()
+        val activeQ = activeGlobalQuery
+        if (activeQ != null) {
+            runGlobalSearch(activeQ)
         }
     }
 
     fun openVerificationDialog(targetUrl: String? = null) {
         verificationUrl = targetUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
-            ?: WatchBuddyStreamResolver.BASE_URL
+            ?: HdFilmCehennemiDirectClient.BASE_URL
         showVerificationDialog = true
     }
 
@@ -218,10 +209,10 @@ class DiziFilmController(
         linksVerifyUrl = null
         when (val route = currentRoute) {
             DiziFilmRoute.Home -> {
-                if (activePlugins.isEmpty() || pluginsError != null) {
-                    loadPlugins(forceRefresh = true)
-                } else if (activeGlobalQuery != null) {
+                if (activeGlobalQuery != null) {
                     runGlobalSearch(activeGlobalQuery!!)
+                } else {
+                    categoryRows.clear()
                 }
             }
             is DiziFilmRoute.PluginCatalog -> {
@@ -238,77 +229,24 @@ class DiziFilmController(
                     retryFetchLinks(route.plugin.name)
                 }
             }
-            else -> loadPlugins(forceRefresh = true)
+            else -> categoryRows.clear()
         }
     }
 
     fun loadPlugins(forceRefresh: Boolean = false) {
-        scope.launch {
-            isLoadingPlugins = true
-            pluginsError = null
-            pluginsNeedsVerification = false
-            val result = client.getAllPlugins(forceRefresh = forceRefresh)
-            isLoadingPlugins = false
-            result.onSuccess { list ->
-                remotePlugins = list
-                pluginsNeedsVerification = false
-                syncPluginLists()
-            }.onFailure { err ->
-                if (remotePlugins.isEmpty()) {
-                    remotePlugins = listOf(HdFilmCehennemiDirectClient.createPlugin())
-                }
-                syncPluginLists()
-                pluginsError = err.message ?: "Eklentiler yüklenemedi."
-                pluginsNeedsVerification = (err as? WatchBuddyRateLimitException)?.requiresVerification == true
-            }
+        if (forceRefresh) {
+            refreshDirectHome()
         }
     }
 
-    private fun syncPluginLists() {
-        activePlugins = prefs.filterActivePlugins(remotePlugins)
-        deletedPlugins = prefs.buildDeletedListWithRemoteMetadata(remotePlugins)
-    }
-
-    fun deletePlugin(plugin: WatchBuddyPlugin) {
-        prefs.deletePlugin(plugin)
-        lastDeletedPlugin = plugin
-        syncPluginLists()
-        if (activeGlobalQuery != null) {
-            globalResults = globalResults.filterNot {
-                WatchBuddyPrefs.normalizeKey(it.pluginName) == WatchBuddyPrefs.normalizeKey(plugin.name)
-            }
-            if (globalSelectedPluginFilter != null &&
-                WatchBuddyPrefs.normalizeKey(globalSelectedPluginFilter!!) == WatchBuddyPrefs.normalizeKey(plugin.name)
-            ) {
-                globalSelectedPluginFilter = null
-            }
-        }
-    }
-
-    fun undoLastDelete() {
-        val last = lastDeletedPlugin ?: return
-        restorePlugin(last.name)
-        lastDeletedPlugin = null
-    }
-
+    fun deletePlugin(plugin: WatchBuddyPlugin) = Unit
+    fun undoLastDelete() = Unit
     fun dismissUndoBanner() {
         lastDeletedPlugin = null
     }
-
-    fun restorePlugin(pluginName: String) {
-        prefs.restorePlugin(pluginName)
-        syncPluginLists()
-    }
-
-    fun restoreAllDeleted() {
-        prefs.restoreAll()
-        syncPluginLists()
-    }
-
-    fun openDeletedView() {
-        deletedSearchQuery = ""
-        backStack = backStack + DiziFilmRoute.Deleted
-    }
+    fun restorePlugin(pluginName: String) = Unit
+    fun restoreAllDeleted() = Unit
+    fun openDeletedView() = Unit
 
     fun navigateBack(): Boolean {
         if (backStack.size <= 1) return false
@@ -347,70 +285,39 @@ class DiziFilmController(
         globalSelectedPluginFilter = null
         globalResults = emptyList()
         globalSearchError = null
-
-        val targets = filteredActivePlugins.ifEmpty { activePlugins }
-        if (targets.isEmpty()) {
-            isGlobalSearching = false
-            globalSearchError = "Aranacak aktif eklenti yok."
-            return
-        }
-
+        pluginsNeedsVerification = false
         globalSearchCompleted = 0
-        globalSearchTotal = targets.size
+        globalSearchTotal = 1
         globalBlockedCount = 0
         isGlobalSearching = true
 
         globalSearchJob = scope.launch {
-            val semaphore = Semaphore(2)
-            val accumulated = mutableListOf<WatchBuddyMediaItem>()
-            var rateLimitedMessage: String? = null
-            var hitVerification = false
-            var blockedCount = 0
-
-            targets.map { plugin ->
-                async {
-                    if (rateLimitedMessage != null) return@async
-                    semaphore.withPermit {
-                        if (rateLimitedMessage != null) return@withPermit
-                        val res = client.searchInPlugin(plugin.name, query, page = 1)
-                        res.onSuccess { items ->
-                            if (items.isNotEmpty()) {
-                                accumulated.addAll(items)
-                                globalResults = rankResults(accumulated, query)
-                            }
-                        }.onFailure { err ->
-                            when (err) {
-                                is WatchBuddyRateLimitException -> {
-                                    if (err.statusCode == 429 || err.requiresVerification) {
-                                        rateLimitedMessage = err.message
-                                        hitVerification = err.requiresVerification
-                                    } else {
-                                        blockedCount += 1
-                                        globalBlockedCount = blockedCount
-                                    }
-                                }
-                                is WatchBuddyProviderBlockedException -> {
-                                    blockedCount += 1
-                                    globalBlockedCount = blockedCount
-                                }
-                            }
+            val res = client.searchInPlugin(HdFilmCehennemiDirectClient.PLUGIN_NAME, query, page = 1)
+            globalSearchCompleted = 1
+            isGlobalSearching = false
+            res.onSuccess { items ->
+                globalResults = rankResults(items, query)
+            }.onFailure { err ->
+                when (err) {
+                    is WatchBuddyProviderBlockedException -> {
+                        globalSearchError = err.message ?: "hdfilmcehennemi.nl erişim engeli verdi (403)."
+                        globalBlockedCount = 1
+                        if (err.requiresVerification) {
+                            pluginsNeedsVerification = true
+                            verificationUrl = err.targetUrl ?: HdFilmCehennemiDirectClient.BASE_URL
                         }
-                        globalSearchCompleted += 1
-                        delay(if (targets.size > 20) 140L else 220L)
+                    }
+                    is WatchBuddyRateLimitException -> {
+                        globalSearchError = err.message ?: "hdfilmcehennemi.nl şu an yoğun."
+                        if (err.requiresVerification) {
+                            pluginsNeedsVerification = true
+                            verificationUrl = HdFilmCehennemiDirectClient.BASE_URL
+                        }
+                    }
+                    else -> {
+                        globalSearchError = err.message ?: "Arama başarısız oldu. Tekrar deneyin."
                     }
                 }
-            }.awaitAll()
-
-            isGlobalSearching = false
-            if (rateLimitedMessage != null) {
-                globalSearchError = rateLimitedMessage
-                if (hitVerification) {
-                    pluginsNeedsVerification = true
-                }
-            } else if (blockedCount > 0 && accumulated.isEmpty()) {
-                globalSearchError = "$blockedCount sağlayıcı erişim engeli verdi (403). Farklı bir sağlayıcı deneyebilir veya biraz bekleyebilirsin."
-            } else if (blockedCount > 0) {
-                globalSearchError = "$blockedCount / ${targets.size} sağlayıcı erişim engeli verdi (403), kalan sonuçlar aşağıda."
             }
         }
     }
@@ -422,6 +329,7 @@ class DiziFilmController(
         globalResults = emptyList()
         globalSelectedPluginFilter = null
         globalSearchError = null
+        pluginsNeedsVerification = false
         globalBlockedCount = 0
         isGlobalSearching = false
     }
