@@ -1030,7 +1030,13 @@ private fun RoomVideoViewport(
                 onTogglePlayPause = onTogglePlayPause,
                 onSeekTo = onSeekTo,
                 onProgress = onProgress,
-                modifier = if (isFullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+                modifier = if (isFullscreen) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                }
             )
         } else {
             DirectVideoPlayer(
