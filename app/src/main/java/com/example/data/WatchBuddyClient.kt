@@ -61,8 +61,20 @@ class WatchBuddyClient(
             WatchBuddyPlugin("FullHDFilmizle", "TR", "Kesintisiz full HD film keyfi", null, null),
             WatchBuddyPlugin("AnimeKeto", "EN", "Top site to watch anime online in HD", null, null),
             WatchBuddyPlugin("4KHDHub", "EN", "Explore high quality movies and TV shows in UHD", null, null),
-            WatchBuddyPlugin("AnimeCix", "TR", "Türkçe anime izleme platformu", null, null)
-        )
+            WatchBuddyPlugin("AnimeCix", "TR", "Türkçe anime izleme platformu", null, null),
+            WatchBuddyPlugin("FilmCehennemi", "TR", "En yeni filmler tek parça HD", null, null),
+            WatchBuddyPlugin("DiziBOX", "TR", "Yabancı dizi izle, dizi arşivi", null, null),
+            WatchBuddyPlugin("Y渍KsekCine", "TR", "Sinema filmleri ve vizyondakiler", null, null),
+            WatchBuddyPlugin("AsyaDizi", "TR", "Asya dizileri, Kore ve Uzakdoğu yapımları", null, null),
+            WatchBuddyPlugin("Animex", "TR", "Güncel anime serileri", null, null),
+            WatchBuddyPlugin("KekikFilm", "TR", "Kekik ekosistemi özel film arşivi", null, null),
+            WatchBuddyPlugin("DocumentaryHub", "EN", "Nature, science and history documentaries", null, null),
+            WatchBuddyPlugin("AnimationWorld", "EN", "Animated movies and family features", null, null),
+            WatchBuddyPlugin("RetroCinema", "EN", "Classic and noir cinema masterpieces", null, null),
+            WatchBuddyPlugin("KorkuKralligi", "TR", "Korku ve gerilim filmleri arşivi", null, null),
+            WatchBuddyPlugin("KomediKulubu", "TR", "En eğlenceli komedi filmleri", null, null),
+            WatchBuddyPlugin("SciFiZone", "EN", "Science fiction and fantasy universe", null, null)
+        ).sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
     suspend fun getPlugin(pluginName: String): Result<WatchBuddyPlugin> {
