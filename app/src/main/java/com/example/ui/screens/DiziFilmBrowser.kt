@@ -66,11 +66,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.annotation.SuppressLint
+import android.net.Uri
+import android.net.http.SslError
+import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.DeletedPluginRecord
 import com.example.data.WatchBuddyCategory
+import com.example.data.WatchBuddyClient
+import com.example.data.WatchBuddyCookieJar
 import com.example.data.WatchBuddyMediaItem
 import com.example.data.WatchBuddyPlugin
+import com.example.data.WatchBuddyStreamResolver
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CoralPrimaryContainer
@@ -96,6 +116,14 @@ fun DiziFilmTabContent(
 ) {
     LaunchedEffect(controller) {
         controller.ensureLoaded()
+    }
+
+    if (controller.showVerificationDialog) {
+        WatchBuddyVerificationDialog(
+            baseUrl = WatchBuddyStreamResolver.BASE_URL,
+            onDismiss = { controller.dismissVerificationDialog() },
+            onVerified = { controller.onVerificationCompleted() }
+        )
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -379,7 +407,10 @@ private fun ActivePluginsSection(controller: DiziFilmController) {
             controller.pluginsError != null && controller.activePlugins.isEmpty() -> {
                 ErrorRetryCard(
                     message = controller.pluginsError ?: "Bağlantı hatası.",
-                    onRetry = { controller.loadPlugins(forceRefresh = true) }
+                    onRetry = { controller.loadPlugins(forceRefresh = true) },
+                    onVerify = if (controller.pluginsNeedsVerification) {
+                        { controller.openVerificationDialog() }
+                    } else null
                 )
             }
             controller.filteredActivePlugins.isEmpty() -> {
@@ -660,12 +691,25 @@ private fun GlobalSearchResultsSection(controller: DiziFilmController) {
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ErrorRed,
-                    modifier = Modifier.padding(10.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ErrorRed,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (controller.pluginsNeedsVerification) {
+                        TextButton(onClick = { controller.openVerificationDialog() }) {
+                            Text("Doğrula", color = TealSync, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         }
 
@@ -826,7 +870,10 @@ private fun PluginCatalogView(
                     controller.pluginSearchError != null -> {
                         ErrorRetryCard(
                             message = controller.pluginSearchError ?: "Arama hatası",
-                            onRetry = { controller.runPluginSearch(plugin.name) }
+                            onRetry = { controller.runPluginSearch(plugin.name) },
+                            onVerify = if (controller.pluginSearchNeedsVerification) {
+                                { controller.openVerificationDialog() }
+                            } else null
                         )
                     }
                     controller.pluginSearchResults.isEmpty() -> {
@@ -1079,7 +1126,7 @@ internal fun MediaPosterCard(
         Box(modifier = Modifier.fillMaxSize()) {
             if (!item.poster.isNullOrBlank()) {
                 AsyncImage(
-                    model = item.poster,
+                    model = rememberWatchBuddyImageRequest(item.poster),
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1139,6 +1186,30 @@ internal fun MediaPosterCard(
 }
 
 @Composable
+internal fun rememberWatchBuddyImageRequest(url: String?): ImageRequest? {
+    val context = LocalContext.current
+    return remember(context, url) {
+        val clean = WatchBuddyStreamResolver.normalizeAssetUrl(url) ?: return@remember null
+        val origin = runCatching {
+            val u = Uri.parse(clean)
+            if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/" else null
+        }.getOrNull() ?: "${WatchBuddyStreamResolver.BASE_URL}/"
+        val cookie = WatchBuddyCookieJar.getCookieHeader(clean)
+        ImageRequest.Builder(context)
+            .data(clean)
+            .addHeader("User-Agent", WatchBuddyClient.ANDROID_CHROME_UA)
+            .addHeader("Referer", origin)
+            .apply {
+                if (!cookie.isNullOrBlank()) {
+                    addHeader("Cookie", cookie)
+                }
+            }
+            .crossfade(true)
+            .build()
+    }
+}
+
+@Composable
 internal fun PluginFavicon(favicon: String?, size: androidx.compose.ui.unit.Dp) {
     Surface(
         color = ObsidianBg,
@@ -1148,7 +1219,7 @@ internal fun PluginFavicon(favicon: String?, size: androidx.compose.ui.unit.Dp) 
     ) {
         if (!favicon.isNullOrBlank()) {
             AsyncImage(
-                model = favicon,
+                model = rememberWatchBuddyImageRequest(favicon),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -1164,7 +1235,11 @@ internal fun PluginFavicon(favicon: String?, size: androidx.compose.ui.unit.Dp) 
 }
 
 @Composable
-internal fun ErrorRetryCard(message: String, onRetry: () -> Unit) {
+internal fun ErrorRetryCard(
+    message: String,
+    onRetry: () -> Unit,
+    onVerify: (() -> Unit)? = null
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1187,12 +1262,158 @@ internal fun ErrorRetryCard(message: String, onRetry: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextPrimary
                 )
-                Button(
-                    onClick = onRetry,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Tekrar Dene", fontWeight = FontWeight.Bold)
+                    if (onVerify != null) {
+                        OutlinedButton(
+                            onClick = onVerify,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, TealSync.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("watchbuddy_verify_button")
+                        ) {
+                            Text("Erişimi Doğrula", color = TealSync, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Button(
+                        onClick = onRetry,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("watchbuddy_retry_button")
+                    ) {
+                        Text("Tekrar Dene", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun WatchBuddyVerificationDialog(
+    baseUrl: String,
+    onDismiss: () -> Unit,
+    onVerified: () -> Unit
+) {
+    val allowedHost = remember(baseUrl) {
+        runCatching { Uri.parse(baseUrl).host?.lowercase() }.getOrNull().orEmpty()
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = ObsidianCard,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, BorderSubtle),
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .fillMaxHeight(0.82f)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Erişim Doğrulaması",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "Sayfa açıldığında aşağıdaki Devam Et butonuna dokun.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Kapat", tint = TextSecondary)
+                    }
+                }
+
+                HorizontalDivider(color = BorderSubtle)
+
+                AndroidView(
+                    factory = { ctx ->
+                        val cm = runCatching { CookieManager.getInstance() }.getOrNull()
+                        cm?.setAcceptCookie(true)
+                        WebView(ctx).apply {
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = false
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            }
+                            cm?.setAcceptThirdPartyCookies(this, true)
+                            webChromeClient = WebChromeClient()
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                    val host = request?.url?.host?.lowercase().orEmpty()
+                                    return allowedHost.isNotEmpty() &&
+                                        host != allowedHost &&
+                                        !host.endsWith(".cloudflare.com") &&
+                                        !host.endsWith(".challenges.cloudflare.com")
+                                }
+
+                                override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                                    handler?.cancel()
+                                }
+                            }
+                            loadUrl("${baseUrl.trimEnd('/')}/")
+                        }
+                    },
+                    onRelease = { view ->
+                        runCatching { CookieManager.getInstance()?.flush() }
+                        view.destroy()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+
+                HorizontalDivider(color = BorderSubtle)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Text("Vazgeç", color = TextSecondary)
+                    }
+                    Button(
+                        onClick = {
+                            runCatching { CookieManager.getInstance()?.flush() }
+                            onVerified()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("watchbuddy_verification_done_button")
+                    ) {
+                        Text("Tamamladım, Devam Et", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

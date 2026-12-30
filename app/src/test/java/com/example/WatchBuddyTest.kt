@@ -134,4 +134,108 @@ class WatchBuddyTest {
         assertEquals(1, detail.episodes.first().episode)
         assertEquals("Başlangıç", detail.episodes.first().title)
     }
+
+    @Test
+    fun clientDoesNotSendManualAcceptEncodingAndFallsBackToPluginNames() {
+        val capturedRequests = mutableListOf<okhttp3.Request>()
+        val fakeClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                capturedRequests.add(req)
+                val bodyJson = when {
+                    req.url.encodedPath.endsWith("/get_all_plugins") -> """{"result": []}"""
+                    req.url.encodedPath.endsWith("/get_plugin_names") -> """{"result": ["HDFilmCehennemi", "DiziPal"]}"""
+                    else -> """{"result": []}"""
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(okhttp3.ResponseBody.create(null, bodyJson))
+                    .build()
+            }
+            .build()
+
+        val client = WatchBuddyClient(baseUrl = "https://stream.watchbuddy.tv", httpClient = fakeClient)
+        val result = kotlinx.coroutines.runBlocking { client.getAllPlugins(forceRefresh = true) }
+        assertTrue(result.isSuccess)
+        val names = result.getOrThrow().map { it.name }
+        assertEquals(listOf("DiziPal", "HDFilmCehennemi"), names)
+        assertTrue(capturedRequests.isNotEmpty())
+        capturedRequests.forEach { req ->
+            assertEquals(null, req.header("Accept-Encoding"))
+            assertTrue(req.header("Accept")?.contains("application/json") == true)
+            assertEquals(null, req.header("Sec-Ch-Ua"))
+        }
+    }
+
+    @Test
+    fun clientSurfacesCloudflare403ChallengeInsteadOfEmptyList() {
+        val fakeClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(403)
+                    .header("cf-mitigated", "challenge")
+                    .message("Forbidden")
+                    .body(okhttp3.ResponseBody.create(null, "<html><title>Just a moment...</title></html>"))
+                    .build()
+            }
+            .build()
+
+        val client = WatchBuddyClient(baseUrl = "https://stream.watchbuddy.tv", httpClient = fakeClient)
+        val result = kotlinx.coroutines.runBlocking { client.getAllPlugins(forceRefresh = true) }
+        assertTrue(result.isFailure)
+        val ex = result.exceptionOrNull() as? com.example.data.WatchBuddyRateLimitException
+        assertNotNull(ex)
+        assertEquals(403, ex!!.statusCode)
+        assertTrue(ex.requiresVerification)
+    }
+
+    @Test
+    fun streamResolverExtractsHeadersForExoPlayerDirectFallback() {
+        val link = WatchBuddyVideoLink(
+            name = "1080p",
+            url = "https://cdn.example.org/hls/index.m3u8",
+            referer = "https://player.example.org/embed/1",
+            userAgent = "CustomUA/1.0",
+            extraHeaders = mapOf("X-Custom" to "val123")
+        )
+        val proxied = WatchBuddyStreamResolver.buildPlayableRoomUrl(link)
+        val extracted = WatchBuddyStreamResolver.extractStreamHeaders(proxied)
+        assertEquals("https://cdn.example.org/hls/index.m3u8", extracted.targetUrl)
+        assertEquals("https://player.example.org/embed/1", extracted.referer)
+        assertEquals("https://player.example.org", extracted.origin)
+        assertEquals("CustomUA/1.0", extracted.userAgent)
+        assertEquals("val123", extracted.extraHeaders["X-Custom"])
+    }
+
+    @Test
+    fun cloudflareChallengeDetectionAndAlternatePluginShape() {
+        assertTrue(com.example.data.WatchBuddyWebBridge.isCloudflareChallengeBody("<html><head><title>Just a moment...</title></head></html>"))
+        assertFalse(com.example.data.WatchBuddyWebBridge.isCloudflareChallengeBody("""{"result":[{"name":"HDFilmCehennemi"}]}"""))
+
+        val client = WatchBuddyClient()
+        val altJson = JSONObject(
+            """
+            {
+              "name": "AltPlugin",
+              "language": "tr",
+              "icon": "//cdn.example.com/logo.png",
+              "url": "https://alt.example.com",
+              "main_page": [
+                {"url": "https://alt.example.com/filmler", "name": "Son+Filmler"}
+              ]
+            }
+            """.trimIndent()
+        )
+        val parsed = client.parsePlugin(altJson)
+        assertNotNull(parsed)
+        assertEquals("https://cdn.example.com/logo.png", parsed!!.favicon)
+        assertEquals("https://alt.example.com", parsed.mainUrl)
+        assertEquals("Son Filmler", parsed.mainPage.first().displayName)
+    }
 }
+

@@ -189,4 +189,92 @@ object WatchBuddyStreamResolver {
 
         return streamUrl.take(2000)
     }
+
+    data class StreamRequestHeaders(
+        val targetUrl: String,
+        val userAgent: String?,
+        val referer: String?,
+        val origin: String?,
+        val extraHeaders: Map<String, String>
+    ) {
+        fun toRequestPropertyMap(cookieHeader: String? = null): Map<String, String> {
+            val map = linkedMapOf<String, String>()
+            if (!referer.isNullOrBlank()) map["Referer"] = referer
+            if (!origin.isNullOrBlank()) map["Origin"] = origin
+            extraHeaders.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank() && !k.equals("User-Agent", ignoreCase = true)) {
+                    map[k] = v
+                }
+            }
+            if (!cookieHeader.isNullOrBlank()) {
+                map["Cookie"] = cookieHeader
+            }
+            return map
+        }
+    }
+
+    /**
+     * Extracts inner stream URL and forwarding headers from a WatchBuddy /proxy/video URL
+     * so ExoPlayer can attach exact headers on both direct fallback and segment requests.
+     */
+    fun extractStreamHeaders(rawVideoUrl: String): StreamRequestHeaders {
+        val trimmed = rawVideoUrl.trim()
+        val parsed = runCatching { Uri.parse(trimmed) }.getOrNull()
+        val isProxy = trimmed.contains("/proxy/video")
+        if (parsed == null || !isProxy) {
+            return StreamRequestHeaders(
+                targetUrl = trimmed,
+                userAgent = null,
+                referer = null,
+                origin = null,
+                extraHeaders = emptyMap()
+            )
+        }
+
+        val innerUrl = parsed.getQueryParameter("url")?.trim().takeUnless { it.isNullOrBlank() } ?: trimmed
+        val ua = parsed.getQueryParameter("user_agent")?.trim().takeUnless { it.isNullOrBlank() }
+        val referer = parsed.getQueryParameter("referer")?.trim().takeUnless { it.isNullOrBlank() }
+        val origin = referer?.let { ref ->
+            runCatching {
+                val u = Uri.parse(ref)
+                if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}" else null
+            }.getOrNull()
+        }
+        val extraMap = linkedMapOf<String, String>()
+        parsed.getQueryParameter("extra_headers")?.trim()?.takeIf { it.startsWith("{") }?.let { rawJson ->
+            runCatching {
+                val obj = org.json.JSONObject(rawJson)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optString(k, "").trim()
+                    if (v.isNotEmpty()) extraMap[k] = v
+                }
+            }
+        }
+        val effectiveOrigin = extraMap.entries.firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value ?: origin
+        return StreamRequestHeaders(
+            targetUrl = innerUrl,
+            userAgent = ua,
+            referer = referer,
+            origin = effectiveOrigin,
+            extraHeaders = extraMap
+        )
+    }
+
+    /**
+     * Normalizes protocol-relative URLs (//example.com/...) and relative paths against baseUrl.
+     */
+    fun normalizeAssetUrl(raw: String?, baseUrl: String = BASE_URL): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed == "null") return null
+        return when {
+            trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("/") -> "${baseUrl.trimEnd('/')}$trimmed"
+            else -> trimmed
+        }
+    }
 }
+

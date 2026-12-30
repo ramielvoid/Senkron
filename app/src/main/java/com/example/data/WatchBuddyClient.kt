@@ -1,6 +1,8 @@
 package com.example.data
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -14,11 +16,16 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-class WatchBuddyRateLimitException(val statusCode: Int, message: String) : IOException(message)
+class WatchBuddyRateLimitException(
+    val statusCode: Int,
+    message: String,
+    val requiresVerification: Boolean = false
+) : IOException(message)
 
 class WatchBuddyClient(
     private val baseUrl: String = WatchBuddyStreamResolver.BASE_URL,
-    private val httpClient: OkHttpClient = defaultHttpClient()
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+    val webBridge: WatchBuddyWebBridge? = null
 ) {
     private val cleanBase = baseUrl.trim().trimEnd('/')
 
@@ -30,55 +37,70 @@ class WatchBuddyClient(
     private val mainPageCache = ConcurrentHashMap<String, CacheEntry<List<WatchBuddyMediaItem>>>()
     private val itemDetailCache = ConcurrentHashMap<String, CacheEntry<WatchBuddyContentDetail>>()
 
+    private fun effectiveUserAgent(): String =
+        webBridge?.cachedUserAgent?.takeIf { it.isNotBlank() } ?: ANDROID_CHROME_UA
+
     suspend fun getAllPlugins(forceRefresh: Boolean = false): Result<List<WatchBuddyPlugin>> {
         val now = System.currentTimeMillis()
         if (!forceRefresh) {
             pluginsCache?.takeIf { it.expiresAtMs > now }?.let { return Result.success(it.value) }
         }
         return runCatchingApi {
-            val hdPlugin = hdFilmCehennemiPlugin()
-            val url = "$cleanBase/api/v1/get_all_plugins".toHttpUrl()
-            val root = getJson(url)
-            val result = extractResultArray(root)
-            val plugins = buildList {
-                add(hdPlugin)
-                for (i in 0 until result.length()) {
-                    val obj = result.optJSONObject(i) ?: continue
-                    parsePlugin(obj)?.let { p ->
-                        if (!p.name.equals("HDFilmCehennemi", ignoreCase = true)) {
-                            add(p)
+            val allPlugins = runCatching {
+                val url = "$cleanBase/api/v1/get_all_plugins".toHttpUrl()
+                val root = getJson(url, allowEmptyOn404 = true)
+                val result = extractResultArray(root)
+                parsePluginsCollection(result)
+            }.getOrElse { err ->
+                if (err is WatchBuddyRateLimitException) throw err
+                emptyList()
+            }
+
+            val plugins = if (allPlugins.isNotEmpty()) {
+                allPlugins
+            } else {
+                // Fallback to the documented /api/v1/get_plugin_names endpoint in WatchBuddy-tv/Stream
+                val namesUrl = "$cleanBase/api/v1/get_plugin_names".toHttpUrl()
+                val namesRoot = getJson(namesUrl, allowEmptyOn404 = false)
+                val namesArray = extractResultArray(namesRoot)
+                buildList {
+                    for (i in 0 until namesArray.length()) {
+                        val raw = namesArray.opt(i)
+                        when (raw) {
+                            is String -> {
+                                val name = raw.trim()
+                                if (name.isNotEmpty()) {
+                                    add(
+                                        WatchBuddyPlugin(
+                                            name = name,
+                                            language = "",
+                                            description = "",
+                                            favicon = null,
+                                            mainUrl = null,
+                                            mainPage = emptyList()
+                                        )
+                                    )
+                                }
+                            }
+                            is JSONObject -> parsePlugin(raw)?.let(::add)
                         }
                     }
                 }
-            }.distinctBy { it.name.lowercase(Locale.ROOT) }
+            }
 
-            val finalPlugins = if (plugins.isEmpty()) listOf(hdPlugin) else plugins
-            pluginsCache = CacheEntry(finalPlugins, now + PLUGINS_TTL_MS)
-            finalPlugins
+            if (plugins.isEmpty()) {
+                throw IOException("Sağlayıcı listesi şu anda alınamadı. Tekrar deneyin.")
+            }
+
+            val sorted = plugins
+                .distinctBy { WatchBuddyPrefs.normalizeKey(it.name) }
+                .sortedBy { it.name.lowercase(Locale.ROOT) }
+            pluginsCache = CacheEntry(sorted, now + PLUGINS_TTL_MS)
+            sorted
         }
-    }
-
-    private fun hdFilmCehennemiPlugin(): WatchBuddyPlugin {
-        return WatchBuddyPlugin(
-            name = "HDFilmCehennemi",
-            language = "TR",
-            description = "HDFilmCehennemi - Yerli ve yabancı en güncel filmler ve diziler",
-            favicon = "https://www.hdfilmcehennemi.is/favicon.ico",
-            mainUrl = "https://www.hdfilmcehennemi.is/",
-            mainPage = listOf(
-                WatchBuddyCategory("https://www.hdfilmcehennemi.is/trending/", "trending", "Trend Filmler"),
-                WatchBuddyCategory("https://www.hdfilmcehennemi.is/kategori/yerli-film-izle/", "yerli", "Yerli Filmler"),
-                WatchBuddyCategory("https://www.hdfilmcehennemi.is/kategori/ab-vizyon/", "vizyon", "Vizyon Filmleri"),
-                WatchBuddyCategory("https://www.hdfilmcehennemi.is/kategori/en-cok-begenilen-filmler/", "popular", "En Çok Beğenilenler"),
-                WatchBuddyCategory("https://www.hdfilmcehennemi.is/kategori/yabanci-dizi-izle/", "dizi", "Yabancı Diziler")
-            )
-        )
     }
 
     suspend fun getPlugin(pluginName: String): Result<WatchBuddyPlugin> {
-        if (pluginName.equals("HDFilmCehennemi", ignoreCase = true)) {
-            return Result.success(hdFilmCehennemiPlugin())
-        }
         val now = System.currentTimeMillis()
         pluginDetailCache[pluginName]?.takeIf { it.expiresAtMs > now }?.let {
             return Result.success(it.value)
@@ -88,7 +110,7 @@ class WatchBuddyClient(
                 .addQueryParameter("plugin", pluginName)
                 .build()
             val root = getJson(url)
-            val obj = root.optJSONObject("result") ?: root
+            val obj = root.optJSONObject("result") ?: root.optJSONObject("plugin") ?: root
             val parsed = parsePlugin(obj)
                 ?: throw IOException("Eklenti bilgileri okunamadı: $pluginName")
             pluginDetailCache[pluginName] = CacheEntry(parsed, now + DETAIL_TTL_MS)
@@ -102,9 +124,6 @@ class WatchBuddyClient(
         encodedCategory: String,
         page: Int = 1
     ): Result<List<WatchBuddyMediaItem>> {
-        if (pluginName.equals("HDFilmCehennemi", ignoreCase = true)) {
-            return runCatchingApi { getMainPageHDFilmCehennemi(encodedUrl, page) }
-        }
         val cacheKey = "$pluginName|$encodedUrl|$encodedCategory|$page"
         val now = System.currentTimeMillis()
         mainPageCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let {
@@ -118,6 +137,7 @@ class WatchBuddyClient(
             addSmartQueryParam(builder, "encoded_category", encodedCategory)
 
             val root = getJson(builder.build())
+            throwIfProviderError(root, pluginName)
             val array = extractResultArray(root)
             val items = parseMediaItems(array, pluginName)
             mainPageCache[cacheKey] = CacheEntry(items, now + MAIN_PAGE_TTL_MS)
@@ -130,9 +150,6 @@ class WatchBuddyClient(
         query: String,
         page: Int = 1
     ): Result<List<WatchBuddyMediaItem>> {
-        if (pluginName.equals("HDFilmCehennemi", ignoreCase = true)) {
-            return runCatchingApi { searchHDFilmCehennemi(query, page) }
-        }
         return runCatchingApi {
             val url = "$cleanBase/api/v1/search".toHttpUrl().newBuilder()
                 .addQueryParameter("query", query)
@@ -140,6 +157,7 @@ class WatchBuddyClient(
                 .addQueryParameter("page", page.toString())
                 .build()
             val root = getJson(url)
+            throwIfProviderError(root, pluginName)
             val array = extractResultArray(root)
             parseMediaItems(array, pluginName)
         }
@@ -149,9 +167,6 @@ class WatchBuddyClient(
         pluginName: String,
         itemUrl: String
     ): Result<WatchBuddyContentDetail> {
-        if (pluginName.equals("HDFilmCehennemi", ignoreCase = true)) {
-            return runCatchingApi { loadItemHDFilmCehennemi(itemUrl) }
-        }
         val cacheKey = "$pluginName|$itemUrl"
         val now = System.currentTimeMillis()
         itemDetailCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let {
@@ -163,7 +178,8 @@ class WatchBuddyClient(
             addSmartQueryParam(builder, "encoded_url", itemUrl)
 
             val root = getJson(builder.build())
-            val obj = root.optJSONObject("result") ?: root
+            throwIfProviderError(root, pluginName)
+            val obj = root.optJSONObject("result") ?: root.optJSONObject("data") ?: root
             val detail = parseContentDetail(obj, itemUrl)
             itemDetailCache[cacheKey] = CacheEntry(detail, now + DETAIL_TTL_MS)
             detail
@@ -174,60 +190,72 @@ class WatchBuddyClient(
         pluginName: String,
         targetUrl: String
     ): Result<List<WatchBuddyVideoLink>> {
-        if (pluginName.equals("HDFilmCehennemi", ignoreCase = true)) {
-            return runCatchingApi { loadLinksHDFilmCehennemi(targetUrl) }
-        }
         return runCatchingApi {
             val builder = "$cleanBase/api/v1/load_links".toHttpUrl().newBuilder()
                 .addQueryParameter("plugin", pluginName)
             addSmartQueryParam(builder, "encoded_url", targetUrl)
 
             val root = getJson(builder.build())
+            throwIfProviderError(root, pluginName)
             val array = extractResultArray(root)
-            buildList {
-                for (i in 0 until array.length()) {
-                    val obj = array.optJSONObject(i) ?: continue
-                    val streamUrl = obj.optString("url", "").trim()
-                    if (streamUrl.isEmpty()) continue
-                    val name = obj.optString("name", "").trim().ifEmpty { "Kaynak ${i + 1}" }
-                    val referer = obj.optString("referer", "").trim()
-                    val userAgent = obj.optString("user_agent", "").trim()
+            parseVideoLinks(array)
+        }
+    }
 
-                    val extraHeaders = linkedMapOf<String, String>()
-                    obj.optJSONObject("extra_headers")?.let { hdrObj ->
-                        val keys = hdrObj.keys()
-                        while (keys.hasNext()) {
-                            val k = keys.next()
-                            val v = hdrObj.optString(k, "").trim()
-                            if (v.isNotEmpty()) extraHeaders[k] = v
-                        }
+    private fun parseVideoLinks(array: JSONArray): List<WatchBuddyVideoLink> {
+        return buildList {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val rawStreamUrl = obj.optString("url", "").trim()
+                val streamUrl = WatchBuddyStreamResolver.normalizeAssetUrl(rawStreamUrl, cleanBase) ?: continue
+                val name = obj.optString("name", "").trim().ifEmpty { "Kaynak ${i + 1}" }
+                val referer = obj.optString("referer", "").trim()
+                val userAgent = obj.optString("user_agent", "").trim()
+
+                val extraHeaders = linkedMapOf<String, String>()
+                obj.optJSONObject("extra_headers")?.let { hdrObj ->
+                    val keys = hdrObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = hdrObj.optString(k, "").trim()
+                        if (v.isNotEmpty()) extraHeaders[k] = v
                     }
-
-                    val subtitles = buildList {
-                        val subArray = obj.optJSONArray("subtitles")
-                        if (subArray != null) {
-                            for (j in 0 until subArray.length()) {
-                                val subObj = subArray.optJSONObject(j) ?: continue
-                                val sUrl = subObj.optString("url", "").trim()
-                                if (sUrl.isEmpty()) continue
-                                val sName = subObj.optString("name", "").trim()
-                                    .ifEmpty { "Altyazı ${j + 1}" }
-                                add(WatchBuddySubtitle(name = sName, url = sUrl))
-                            }
-                        }
-                    }
-
-                    add(
-                        WatchBuddyVideoLink(
-                            name = name,
-                            url = streamUrl,
-                            referer = referer,
-                            userAgent = userAgent,
-                            extraHeaders = extraHeaders,
-                            subtitles = subtitles
-                        )
-                    )
                 }
+                obj.optJSONObject("headers")?.let { hdrObj ->
+                    val keys = hdrObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = hdrObj.optString(k, "").trim()
+                        if (v.isNotEmpty() && !extraHeaders.containsKey(k)) extraHeaders[k] = v
+                    }
+                }
+
+                val subtitles = buildList {
+                    val subArray = obj.optJSONArray("subtitles")
+                    if (subArray != null) {
+                        for (j in 0 until subArray.length()) {
+                            val subObj = subArray.optJSONObject(j) ?: continue
+                            val sUrl = WatchBuddyStreamResolver.normalizeAssetUrl(
+                                subObj.optString("url", ""),
+                                cleanBase
+                            ) ?: continue
+                            val sName = subObj.optString("name", "").trim()
+                                .ifEmpty { "Altyazı ${j + 1}" }
+                            add(WatchBuddySubtitle(name = sName, url = sUrl))
+                        }
+                    }
+                }
+
+                add(
+                    WatchBuddyVideoLink(
+                        name = name,
+                        url = streamUrl,
+                        referer = referer,
+                        userAgent = userAgent,
+                        extraHeaders = extraHeaders,
+                        subtitles = subtitles
+                    )
+                )
             }
         }
     }
@@ -237,57 +265,176 @@ class WatchBuddyClient(
             runCatching { block() }
         }
 
-    private fun getJson(url: HttpUrl): JSONObject {
+    /**
+     * Fetches JSON from WatchBuddy Stream API cleanly via OkHttp first.
+     * Notice: Do NOT manually set `Accept-Encoding` so OkHttp transparently decodes gzip!
+     * Also avoid contradictory Sec-Ch-Ua / Sec-Fetch headers that trigger Cloudflare 403.
+     * If OkHttp receives a 403 / Cloudflare challenge / HTML interstitial, automatically
+     * falls back to the real Android Chromium WebView bridge (with shared CookieManager).
+     */
+    private suspend fun getJson(
+        url: HttpUrl,
+        allowEmptyOn404: Boolean = false,
+        retryOn429: Boolean = true
+    ): JSONObject {
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", ANDROID_CHROME_UA)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8")
+            .header("User-Agent", effectiveUserAgent())
+            .header("Accept", "application/json, text/plain, */*")
             .header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7")
-            .header("Accept-Encoding", "gzip, deflate, br")
-            .header("Referer", "https://stream.watchbuddy.tv/")
-            .header("Origin", "https://stream.watchbuddy.tv")
-            .header("Sec-Ch-Ua", "\"Not A(Brand\";v=\"99\", \"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\"")
-            .header("Sec-Ch-Ua-Mobile", "?1")
-            .header("Sec-Ch-Ua-Platform", "\"Android\"")
-            .header("Sec-Fetch-Dest", "empty")
-            .header("Sec-Fetch-Mode", "cors")
-            .header("Sec-Fetch-Site", "same-origin")
+            .header("Referer", "$cleanBase/")
             .get()
             .build()
 
-        httpClient.newCall(request).execute().use { response ->
+        val httpOutcome = httpClient.newCall(request).execute().use { response ->
+            val code = response.code
+            val cfMitigated = response.header("cf-mitigated")
+            val retryAfterSec = response.header("Retry-After")?.toLongOrNull()
             val bodyStr = response.body?.string().orEmpty()
-            if (response.code == 403 || response.code == 429) {
-                // Return empty result JSON instead of throwing hard 403 so user doesn't get blocked
-                return JSONObject().put("result", JSONArray())
-            }
-            if (!response.isSuccessful) {
-                return JSONObject().put("result", JSONArray())
-            }
-            val json = runCatching { JSONObject(bodyStr) }.getOrNull()
-                ?: return JSONObject().put("result", JSONArray())
+            HttpOutcome(code, bodyStr, cfMitigated, retryAfterSec)
+        }
 
-            json.optJSONObject("provider_error")?.let { errObj ->
-                val code = errObj.optInt("status_code", 500)
-                if (code == 403 || code == 429) {
-                    return JSONObject().put("result", JSONArray())
-                }
+        val isChallenge = httpOutcome.cfMitigated.equals("challenge", ignoreCase = true) ||
+            WatchBuddyWebBridge.isCloudflareChallengeBody(httpOutcome.body)
+
+        if (httpOutcome.code == 404 && allowEmptyOn404 && !isChallenge) {
+            return JSONObject().put("result", JSONArray())
+        }
+
+        // If Cloudflare / bot WAF returns 403 or HTML challenge, route through real WebView
+        if ((httpOutcome.code == 403 || isChallenge || looksLikeUnexpectedHtml(httpOutcome.body)) && webBridge != null) {
+            val bridgeResp = webBridge.fetchJson(url.toString())
+            if (bridgeResp.statusCode in 200..299 && !bridgeResp.isChallenge) {
+                return parseJsonObjectOrWrapArray(bridgeResp.body)
+                    ?: throw IOException("Sunucudan geçersiz yanıt alındı.")
             }
-            return json
+            if (bridgeResp.isChallenge || bridgeResp.statusCode == 403) {
+                throw WatchBuddyRateLimitException(
+                    statusCode = 403,
+                    message = "Erişim doğrulaması gerekiyor (403). Doğrula butonuna dokunup devam edebilirsin.",
+                    requiresVerification = true
+                )
+            }
+            if (bridgeResp.statusCode == 429) {
+                throw WatchBuddyRateLimitException(
+                    statusCode = 429,
+                    message = "Çok fazla istek gönderildi (429). Biraz bekleyip tekrar deneyin."
+                )
+            }
+            if (bridgeResp.statusCode == 404 && allowEmptyOn404) {
+                return JSONObject().put("result", JSONArray())
+            }
+            throw IOException(bridgeResp.error ?: "Sunucu hatası (${bridgeResp.statusCode}).")
+        }
+
+        if (httpOutcome.code == 429) {
+            if (retryOn429) {
+                val waitMs = ((httpOutcome.retryAfterSec ?: 2L).coerceIn(1L, 5L)) * 1000L
+                delay(waitMs)
+                return getJson(url, allowEmptyOn404 = allowEmptyOn404, retryOn429 = false)
+            }
+            throw WatchBuddyRateLimitException(
+                statusCode = 429,
+                message = "Çok fazla istek gönderildi (429). Lütfen birkaç saniye bekleyip tekrar deneyin."
+            )
+        }
+
+        if (httpOutcome.code == 403 || isChallenge) {
+            throw WatchBuddyRateLimitException(
+                statusCode = 403,
+                message = "Erişim engeli (403). Doğrulama gerekiyor veya sağlayıcı geçici olarak engelli.",
+                requiresVerification = isChallenge || webBridge != null
+            )
+        }
+
+        if (httpOutcome.code !in 200..299) {
+            throw IOException("Sunucu yanıt vermedi (HTTP ${httpOutcome.code}).")
+        }
+
+        return parseJsonObjectOrWrapArray(httpOutcome.body)
+            ?: throw IOException("API yanıtı okunamadı.")
+    }
+
+    private fun throwIfProviderError(root: JSONObject, pluginName: String) {
+        val errObj = root.optJSONObject("provider_error") ?: return
+        val status = errObj.optInt("status_code", 0)
+        val detail = errObj.optString("detail", "").ifBlank {
+            errObj.optString("message", "")
+        }.ifBlank { "Sağlayıcı geçici olarak yanıt vermiyor ($pluginName)." }
+        if (status == 403 || status == 429) {
+            throw IOException("$pluginName kaynağı erişim engeli verdi ($status).")
+        }
+        if (status >= 400 || errObj.has("detail")) {
+            throw IOException(detail)
         }
     }
 
+    private fun parseJsonObjectOrWrapArray(raw: String): JSONObject? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("[")) {
+            return runCatching { JSONObject().put("result", JSONArray(trimmed)) }.getOrNull()
+        }
+        if (!trimmed.startsWith("{")) return null
+        return runCatching { JSONObject(trimmed) }.getOrNull()
+    }
+
+    private fun looksLikeUnexpectedHtml(body: String): Boolean {
+        val start = body.trimStart().take(64).lowercase(Locale.ROOT)
+        return start.startsWith("<!doctype html") || start.startsWith("<html")
+    }
+
+    private data class HttpOutcome(
+        val code: Int,
+        val body: String,
+        val cfMitigated: String?,
+        val retryAfterSec: Long?
+    )
+
     private fun extractResultArray(root: JSONObject): JSONArray {
-        return root.optJSONArray("result") ?: JSONArray()
+        root.optJSONArray("result")?.let { return it }
+        root.optJSONArray("plugins")?.let { return it }
+        root.optJSONArray("data")?.let { return it }
+        // Some KekikStreamAPI builds return {"result": {"PluginA": {...}, "PluginB": {...}}}
+        val resObj = root.optJSONObject("result")
+        if (resObj != null) {
+            val arr = JSONArray()
+            val keys = resObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val child = resObj.optJSONObject(key)
+                if (child != null) {
+                    if (!child.has("name")) child.put("name", key)
+                    arr.put(child)
+                }
+            }
+            if (arr.length() > 0) return arr
+        }
+        return JSONArray()
+    }
+
+    private fun parsePluginsCollection(array: JSONArray): List<WatchBuddyPlugin> {
+        return buildList {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                parsePlugin(obj)?.let(::add)
+            }
+        }
     }
 
     internal fun parsePlugin(obj: JSONObject): WatchBuddyPlugin? {
         val name = obj.optString("name", "").trim()
         if (name.isEmpty()) return null
         val language = obj.optString("language", "").trim().uppercase(Locale.ROOT)
+            .takeUnless { it == "NULL" }.orEmpty()
         val description = obj.optString("description", "").trim()
-        val favicon = obj.optString("favicon", "").trim().takeIf { it.isNotEmpty() && it != "null" }
-        val mainUrl = obj.optString("main_url", "").trim().takeIf { it.isNotEmpty() && it != "null" }
+            .takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
+        val rawFavicon = obj.optString("favicon", "").trim()
+            .ifBlank { obj.optString("icon", "").trim() }
+        val favicon = WatchBuddyStreamResolver.normalizeAssetUrl(rawFavicon, cleanBase)
+        val rawMainUrl = obj.optString("main_url", "").trim()
+            .ifBlank { obj.optString("url", "").trim() }
+        val mainUrl = WatchBuddyStreamResolver.normalizeAssetUrl(rawMainUrl, cleanBase)
 
         val categories = buildList {
             val mainPageObj = obj.optJSONObject("main_page")
@@ -304,6 +451,26 @@ class WatchBuddyClient(
                                 displayName = decodeUrlComponent(encodedName)
                             )
                         )
+                    }
+                }
+            } else {
+                val mainPageArr = obj.optJSONArray("main_page")
+                if (mainPageArr != null) {
+                    for (i in 0 until mainPageArr.length()) {
+                        val cObj = mainPageArr.optJSONObject(i) ?: continue
+                        val cUrl = cObj.optString("url", "").trim()
+                            .ifBlank { cObj.optString("encoded_url", "").trim() }
+                        val cName = cObj.optString("name", "").trim()
+                            .ifBlank { cObj.optString("category", "").trim() }
+                        if (cUrl.isNotBlank() && cName.isNotBlank()) {
+                            add(
+                                WatchBuddyCategory(
+                                    encodedUrl = cUrl,
+                                    encodedName = cName,
+                                    displayName = decodeUrlComponent(cName)
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -326,8 +493,10 @@ class WatchBuddyClient(
                 val itemUrl = obj.optString("url", "").trim()
                 val title = obj.optString("title", "").trim()
                 if (itemUrl.isEmpty() || title.isEmpty()) continue
-                val poster = obj.optString("poster", "").trim()
-                    .takeIf { it.isNotEmpty() && it != "null" }
+                val poster = WatchBuddyStreamResolver.normalizeAssetUrl(
+                    obj.optString("poster", ""),
+                    cleanBase
+                )
                 add(
                     WatchBuddyMediaItem(
                         title = title,
@@ -343,8 +512,8 @@ class WatchBuddyClient(
     internal fun parseContentDetail(obj: JSONObject, fallbackUrl: String): WatchBuddyContentDetail {
         val title = obj.optString("title", "").trim().ifEmpty { "İçerik" }
         val url = obj.optString("url", "").trim().ifEmpty { fallbackUrl }
-        val poster = obj.optString("poster", "").trim().takeIf { it.isNotEmpty() && it != "null" }
-        val cover = obj.optString("cover", "").trim().takeIf { it.isNotEmpty() && it != "null" }
+        val poster = WatchBuddyStreamResolver.normalizeAssetUrl(obj.optString("poster", ""), cleanBase)
+        val cover = WatchBuddyStreamResolver.normalizeAssetUrl(obj.optString("cover", ""), cleanBase)
         val description = obj.optString("description", "").trim().takeIf { it.isNotEmpty() && it != "null" }
         val year = optNonBlankString(obj, "year")
         val rating = optNonBlankString(obj, "rating")
@@ -454,6 +623,7 @@ class WatchBuddyClient(
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .cookieJar(WatchBuddyCookieJar())
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
@@ -467,199 +637,20 @@ class WatchBuddyClient(
             }.getOrDefault(raw)
         }
     }
-
-    private fun searchHDFilmCehennemi(query: String, page: Int): List<WatchBuddyMediaItem> {
-        val encodedQuery = java.net.URLEncoder.encode(query.trim(), "UTF-8")
-        val urlStr = if (page > 1) {
-            "https://www.hdfilmcehennemi.is/arama/$encodedQuery/sayfa/$page/"
-        } else {
-            "https://www.hdfilmcehennemi.is/arama/$encodedQuery/"
-        }
-        val html = fetchHDFilmHtml(urlStr)
-        return parseHDFilmMediaItems(html)
-    }
-
-    private fun getMainPageHDFilmCehennemi(categoryUrl: String, page: Int): List<WatchBuddyMediaItem> {
-        val cleanCat = categoryUrl.trimEnd('/')
-        val urlStr = if (page > 1) {
-            "$cleanCat/sayfa/$page/"
-        } else {
-            cleanCat
-        }
-        val html = fetchHDFilmHtml(urlStr)
-        return parseHDFilmMediaItems(html)
-    }
-
-    private fun fetchHDFilmHtml(urlStr: String): String {
-        val request = Request.Builder()
-            .url(urlStr)
-            .header("User-Agent", ANDROID_CHROME_UA)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8")
-            .header("Referer", "https://www.hdfilmcehennemi.is/")
-            .get()
-            .build()
-
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return ""
-            return response.body?.string().orEmpty()
-        }
-    }
-
-    private fun parseHDFilmMediaItems(html: String): List<WatchBuddyMediaItem> {
-        val items = mutableListOf<WatchBuddyMediaItem>()
-        val cardRegex = Regex("<a\\s+[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL)
-        val imgRegex = Regex("src=\"([^\"]+)\"|data-src=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
-        val titleRegex = Regex("alt=\"([^\"]+)\"|class=\"title\"[^>]*>([^<]+)<", RegexOption.IGNORE_CASE)
-
-        val matches = cardRegex.findAll(html)
-        for (m in matches) {
-            val href = m.groupValues[1].trim()
-            val inner = m.groupValues[2]
-
-            if (!href.contains("hdfilmcehennemi.is") && !href.startsWith("/")) continue
-            val fullUrl = if (href.startsWith("/")) "https://www.hdfilmcehennemi.is$href" else href
-
-            if (fullUrl.contains("/kategori/") || fullUrl.contains("/sayfa/") || fullUrl.contains("/arama/") || fullUrl.contains("/actor/") || fullUrl.contains("/genre/")) {
-                continue
-            }
-
-            var poster: String? = null
-            val imgMatch = imgRegex.find(inner)
-            if (imgMatch != null) {
-                poster = imgMatch.groupValues[1].ifEmpty { imgMatch.groupValues[2] }.trim()
-                if (poster.startsWith("/")) poster = "https://www.hdfilmcehennemi.is$poster"
-            }
-
-            var title = ""
-            val titleMatch = titleRegex.find(inner)
-            if (titleMatch != null) {
-                title = titleMatch.groupValues[1].ifEmpty { titleMatch.groupValues[2] }.trim()
-            }
-
-            if (title.isEmpty()) {
-                val slug = fullUrl.trimEnd('/').substringAfterLast('/')
-                title = slug.replace("-izle", "").replace("-", " ").replaceFirstChar { it.uppercase(Locale.ROOT) }
-            }
-
-            if (fullUrl.isNotBlank() && title.isNotBlank() && !items.any { it.url == fullUrl }) {
-                items.add(
-                    WatchBuddyMediaItem(
-                        title = title,
-                        url = fullUrl,
-                        poster = poster,
-                        pluginName = "HDFilmCehennemi"
-                    )
-                )
-            }
-        }
-        return items
-    }
-
-    private fun loadItemHDFilmCehennemi(itemUrl: String): WatchBuddyContentDetail {
-        val html = fetchHDFilmHtml(itemUrl)
-
-        val titleMatch = Regex("<meta\\s+property=\"og:title\"\\s+content=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(html)
-            ?: Regex("<h1[^>]*>([^<]+)</h1>", RegexOption.IGNORE_CASE).find(html)
-        val title = titleMatch?.groupValues?.get(1)?.trim() ?: "Film / Dizi"
-
-        val posterMatch = Regex("<meta\\s+property=\"og:image\"\\s+content=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(html)
-        val poster = posterMatch?.groupValues?.get(1)?.trim()
-
-        val descMatch = Regex("<meta\\s+property=\"og:description\"\\s+content=\"([^\"]+)\"\\s*/>", RegexOption.IGNORE_CASE).find(html)
-            ?: Regex("<div\\s+class=\"[^\"]*overview[^\"]*\"[^>]*>(.*?)</div>", RegexOption.DOT_MATCHES_ALL).find(html)
-        val description = descMatch?.groupValues?.get(1)?.trim()?.replace(Regex("<[^>]*>"), "")
-
-        val episodes = mutableListOf<WatchBuddyEpisode>()
-        val episodeMatch = Regex("<a\\s+[^>]*href=\"([^\"]+)\"[^>]*>([^<]*(?:Sezon|Bölüm|Episode)[^<]*)</a>", RegexOption.IGNORE_CASE).findAll(html)
-        var epFallback = 1
-        for (em in episodeMatch) {
-            val eUrl = em.groupValues[1].trim()
-            val eTitle = em.groupValues[2].trim()
-            val fullEUrl = if (eUrl.startsWith("/")) "https://www.hdfilmcehennemi.is$eUrl" else eUrl
-            
-            val sNumRegex = Regex("(\\d+)\\.?\\s*Sezon", RegexOption.IGNORE_CASE).find(eTitle)
-            val eNumRegex = Regex("(\\d+)\\.?\\s*B[öo]l[üu]m", RegexOption.IGNORE_CASE).find(eTitle)
-            val seasonNum = sNumRegex?.groupValues?.get(1)?.toIntOrNull() ?: 1
-            val episodeNum = eNumRegex?.groupValues?.get(1)?.toIntOrNull() ?: epFallback
-
-            episodes.add(
-                WatchBuddyEpisode(
-                    season = seasonNum,
-                    episode = episodeNum,
-                    title = eTitle,
-                    url = fullEUrl
-                )
-            )
-            epFallback++
-        }
-
-        return WatchBuddyContentDetail(
-            title = title,
-            url = itemUrl,
-            poster = poster,
-            cover = poster,
-            description = description,
-            year = null,
-            rating = null,
-            duration = null,
-            tags = emptyList(),
-            actors = null,
-            episodes = episodes.sortedWith(compareBy({ it.season }, { it.episode }))
-        )
-    }
-
-    private fun loadLinksHDFilmCehennemi(targetUrl: String): List<WatchBuddyVideoLink> {
-        val html = fetchHDFilmHtml(targetUrl)
-        val links = mutableListOf<WatchBuddyVideoLink>()
-
-        val iframeMatch = Regex("<iframe\\s+[^>]*src=\"([^\"]+)\"", RegexOption.IGNORE_CASE).findAll(html)
-        for (im in iframeMatch) {
-            var src = im.groupValues[1].trim()
-            if (src.startsWith("//")) src = "https:$src"
-            if (src.isNotBlank()) {
-                links.add(
-                    WatchBuddyVideoLink(
-                        name = "HDFilm Oynatıcı",
-                        url = src,
-                        referer = targetUrl,
-                        userAgent = ANDROID_CHROME_UA
-                    )
-                )
-            }
-        }
-
-        val srcRegex = Regex("url\\s*:\\s*\"([^\"]+\\.(?:m3u8|mp4|mkv)[^\"]*)\"", RegexOption.IGNORE_CASE).findAll(html)
-        for (sm in srcRegex) {
-            val vUrl = sm.groupValues[1].trim()
-            if (vUrl.isNotBlank() && !links.any { it.url == vUrl }) {
-                links.add(
-                    WatchBuddyVideoLink(
-                        name = "Direkt Kaynak",
-                        url = vUrl,
-                        referer = targetUrl,
-                        userAgent = ANDROID_CHROME_UA
-                    )
-                )
-            }
-        }
-
-        if (links.isEmpty()) {
-            links.add(
-                WatchBuddyVideoLink(
-                    name = "HDFilm Kaynak",
-                    url = targetUrl,
-                    referer = targetUrl,
-                    userAgent = ANDROID_CHROME_UA
-                )
-            )
-        }
-
-        return links
-    }
 }
 
 object WatchBuddyProvider {
-    val client: WatchBuddyClient by lazy { WatchBuddyClient() }
-}
+    @Volatile
+    private var contextClient: WatchBuddyClient? = null
 
+    val client: WatchBuddyClient by lazy { WatchBuddyClient() }
+
+    fun getClient(context: Context): WatchBuddyClient {
+        contextClient?.let { return it }
+        synchronized(this) {
+            contextClient?.let { return it }
+            val bridge = WatchBuddyWebBridge(context.applicationContext)
+            return WatchBuddyClient(webBridge = bridge).also { contextClient = it }
+        }
+    }
+}

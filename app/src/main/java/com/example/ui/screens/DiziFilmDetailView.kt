@@ -128,7 +128,10 @@ fun ContentDetailView(
             controller.contentError != null -> {
                 ErrorRetryCard(
                     message = controller.contentError ?: "Detay yüklenemedi.",
-                    onRetry = { controller.openContent(plugin, item) }
+                    onRetry = { controller.openContentRetry(plugin, item) },
+                    onVerify = if (controller.contentNeedsVerification) {
+                        { controller.openVerificationDialog() }
+                    } else null
                 )
             }
             controller.contentDetail != null -> {
@@ -177,7 +180,7 @@ private fun ContentDetailBody(
         ) {
             if (!backdropUrl.isNullOrBlank()) {
                 AsyncImage(
-                    model = backdropUrl,
+                    model = rememberWatchBuddyImageRequest(backdropUrl),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -212,7 +215,7 @@ private fun ContentDetailBody(
                 ) {
                     if (!posterUrl.isNullOrBlank()) {
                         AsyncImage(
-                            model = posterUrl,
+                            model = rememberWatchBuddyImageRequest(posterUrl),
                             contentDescription = detail.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -454,19 +457,21 @@ private fun SourcePickerAndActions(
                 }
             }
             controller.linksError != null -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = controller.linksError ?: "Kaynak bulunamadı.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                        modifier = Modifier.weight(1f)
+                        color = TextSecondary
                     )
-                    TextButton(onClick = { controller.retryFetchLinks(pluginName) }) {
-                        Text("Tekrar Dene", color = CoralPrimary, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (controller.linksNeedsVerification) {
+                            TextButton(onClick = { controller.openVerificationDialog() }) {
+                                Text("Erişimi Doğrula", color = TealSync, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        TextButton(onClick = { controller.retryFetchLinks(pluginName) }) {
+                            Text("Tekrar Dene", color = CoralPrimary, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
