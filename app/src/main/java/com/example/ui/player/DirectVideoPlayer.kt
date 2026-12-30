@@ -66,17 +66,24 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.example.R
 import com.example.data.MediaUrlParser
 import com.example.data.Room
+import com.example.data.WatchBuddyClient
+import com.example.data.WatchBuddyStreamResolver
+import java.net.URLDecoder
 import com.example.ui.components.SenkronSeekBar
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.ObsidianBg
@@ -120,9 +127,17 @@ fun DirectVideoPlayer(
     val latestRoom by rememberUpdatedState(room)
 
     val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = false
-        }
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(25_000)
+            .setUserAgent(WatchBuddyClient.ANDROID_CHROME_UA)
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .build()
+            .apply {
+                playWhenReady = false
+            }
     }
 
     DisposableEffect(exoPlayer, lifecycleOwner) {
@@ -185,7 +200,8 @@ fun DirectVideoPlayer(
         delay(1200L)
         isBuffering = true
         playbackError = null
-        exoPlayer.setMediaItem(MediaItem.fromUri(lastLoadedUrl), lastValidPosMs.coerceAtLeast(0L))
+        val resolvedAttemptUrl = resolveFallbackUrlForRetry(lastLoadedUrl, retryCount)
+        exoPlayer.setMediaItem(buildSenkronMediaItem(resolvedAttemptUrl), lastValidPosMs.coerceAtLeast(0L))
         exoPlayer.prepare()
         exoPlayer.setPlaybackSpeed(latestRoom.playbackRate.toFloat().coerceIn(0.25f, 4f))
         exoPlayer.playWhenReady = latestRoom.playing
@@ -204,7 +220,7 @@ fun DirectVideoPlayer(
             isVideoEnded = false
             playbackError = null
             isBuffering = true
-            val mediaItem = MediaItem.fromUri(nextUrl)
+            val mediaItem = buildSenkronMediaItem(nextUrl)
             exoPlayer.setMediaItem(mediaItem)
             exoPlayer.prepare()
             val targetPos = room.estimatedPositionMs()
@@ -332,7 +348,7 @@ fun DirectVideoPlayer(
                                 isVideoEnded = false
                                 isBuffering = true
                                 exoPlayer.setMediaItem(
-                                    MediaItem.fromUri(lastLoadedUrl.ifBlank { room.mediaUrl }),
+                                    buildSenkronMediaItem(lastLoadedUrl.ifBlank { room.mediaUrl }),
                                     lastValidPosMs.coerceAtLeast(room.estimatedPositionMs())
                                 )
                                 exoPlayer.prepare()
@@ -654,3 +670,48 @@ private fun DirectBottomControlBar(
         }
     }
 }
+
+private fun buildSenkronMediaItem(rawUrl: String): MediaItem {
+    val trimmed = rawUrl.trim()
+    val fragmentMarker = "#${WatchBuddyStreamResolver.SUBTITLE_FRAGMENT_KEY}"
+    val markerIdx = trimmed.indexOf(fragmentMarker)
+    val videoUrl = if (markerIdx >= 0) trimmed.substring(0, markerIdx) else trimmed
+    val subtitleUrl = if (markerIdx >= 0) {
+        val encoded = trimmed.substring(markerIdx + fragmentMarker.length)
+        runCatching { URLDecoder.decode(encoded, "UTF-8") }.getOrNull()?.takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
+
+    val builder = MediaItem.Builder().setUri(videoUrl)
+    if (subtitleUrl != null) {
+        val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
+            .setMimeType(MimeTypes.TEXT_VTT)
+            .setLanguage("tr")
+            .setLabel("Türkçe")
+            .build()
+        builder.setSubtitleConfigurations(listOf(subConfig))
+    }
+    return builder.build()
+}
+
+private fun resolveFallbackUrlForRetry(rawUrl: String, attempt: Int): String {
+    val fragmentMarker = "#${WatchBuddyStreamResolver.SUBTITLE_FRAGMENT_KEY}"
+    val markerIdx = rawUrl.indexOf(fragmentMarker)
+    val basePart = if (markerIdx >= 0) rawUrl.substring(0, markerIdx) else rawUrl
+    val suffixPart = if (markerIdx >= 0) rawUrl.substring(markerIdx) else ""
+
+    if (!basePart.contains("/proxy/video")) return rawUrl
+    if (attempt == 2 && !basePart.contains("force_proxy=1")) {
+        val sep = if (basePart.contains("?")) "&" else "?"
+        return "$basePart${sep}force_proxy=1$suffixPart"
+    }
+    if (attempt >= 3) {
+        val innerUrl = runCatching { Uri.parse(basePart).getQueryParameter("url") }.getOrNull()
+        if (!innerUrl.isNullOrBlank()) {
+            return "$innerUrl$suffixPart"
+        }
+    }
+    return rawUrl
+}
+

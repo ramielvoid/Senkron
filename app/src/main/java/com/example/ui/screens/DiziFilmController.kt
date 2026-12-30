@@ -1,0 +1,557 @@
+package com.example.ui.screens
+
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.example.data.DeletedPluginRecord
+import com.example.data.WatchBuddyCategory
+import com.example.data.WatchBuddyClient
+import com.example.data.WatchBuddyContentDetail
+import com.example.data.WatchBuddyEpisode
+import com.example.data.WatchBuddyMediaItem
+import com.example.data.WatchBuddyPlugin
+import com.example.data.WatchBuddyPrefs
+import com.example.data.WatchBuddyRateLimitException
+import com.example.data.WatchBuddyStreamResolver
+import com.example.data.WatchBuddyVideoLink
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.Locale
+
+sealed interface DiziFilmRoute {
+    data object Home : DiziFilmRoute
+    data object Deleted : DiziFilmRoute
+    data class PluginCatalog(val plugin: WatchBuddyPlugin) : DiziFilmRoute
+    data class CategoryGrid(val plugin: WatchBuddyPlugin, val category: WatchBuddyCategory) : DiziFilmRoute
+    data class ContentDetail(val plugin: WatchBuddyPlugin, val item: WatchBuddyMediaItem) : DiziFilmRoute
+}
+
+sealed interface CategoryRowState {
+    data object Idle : CategoryRowState
+    data object Loading : CategoryRowState
+    data class Ready(val items: List<WatchBuddyMediaItem>) : CategoryRowState
+    data class Error(val message: String) : CategoryRowState
+}
+
+@Stable
+class DiziFilmController(
+    private val client: WatchBuddyClient,
+    private val prefs: WatchBuddyPrefs,
+    private val scope: CoroutineScope
+) {
+    var backStack by mutableStateOf<List<DiziFilmRoute>>(listOf(DiziFilmRoute.Home))
+        private set
+
+    val currentRoute: DiziFilmRoute get() = backStack.last()
+    val canNavigateBack: Boolean get() = backStack.size > 1
+
+    // Plugins & Deletion state
+    private var remotePlugins by mutableStateOf<List<WatchBuddyPlugin>>(emptyList())
+    var activePlugins by mutableStateOf<List<WatchBuddyPlugin>>(emptyList())
+        private set
+    var deletedPlugins by mutableStateOf<List<DeletedPluginRecord>>(prefs.getDeletedPlugins())
+        private set
+    var isLoadingPlugins by mutableStateOf(false)
+        private set
+    var pluginsError by mutableStateOf<String?>(null)
+        private set
+    var lastDeletedPlugin by mutableStateOf<WatchBuddyPlugin?>(null)
+        private set
+
+    // Home filters & Global search
+    var pluginNameQuery by mutableStateOf("")
+    var selectedLanguage by mutableStateOf<String?>(null)
+    var globalSearchInput by mutableStateOf("")
+    var activeGlobalQuery by mutableStateOf<String?>(null)
+        private set
+    var isGlobalSearching by mutableStateOf(false)
+        private set
+    var globalSearchCompleted by mutableIntStateOf(0)
+        private set
+    var globalSearchTotal by mutableIntStateOf(0)
+        private set
+    var globalSearchError by mutableStateOf<String?>(null)
+        private set
+    var globalResults by mutableStateOf<List<WatchBuddyMediaItem>>(emptyList())
+        private set
+    var globalSelectedPluginFilter by mutableStateOf<String?>(null)
+
+    // Plugin Catalog & In-plugin search
+    var activePluginDetail by mutableStateOf<WatchBuddyPlugin?>(null)
+        private set
+    var isLoadingPluginDetail by mutableStateOf(false)
+        private set
+    var pluginSearchInput by mutableStateOf("")
+    var activePluginSearchQuery by mutableStateOf<String?>(null)
+        private set
+    var isPluginSearching by mutableStateOf(false)
+        private set
+    var pluginSearchResults by mutableStateOf<List<WatchBuddyMediaItem>>(emptyList())
+        private set
+    var pluginSearchError by mutableStateOf<String?>(null)
+        private set
+    val categoryRows = mutableStateMapOf<String, CategoryRowState>()
+
+    // Category Grid pagination
+    var gridItems by mutableStateOf<List<WatchBuddyMediaItem>>(emptyList())
+        private set
+    var gridPage by mutableIntStateOf(1)
+        private set
+    var isGridLoading by mutableStateOf(false)
+        private set
+    var gridHasMore by mutableStateOf(true)
+        private set
+    var gridError by mutableStateOf<String?>(null)
+        private set
+
+    // Content Detail & Stream Links
+    var contentDetail by mutableStateOf<WatchBuddyContentDetail?>(null)
+        private set
+    var isLoadingContent by mutableStateOf(false)
+        private set
+    var contentError by mutableStateOf<String?>(null)
+        private set
+    var selectedSeason by mutableIntStateOf(1)
+
+    var selectedEpisode by mutableStateOf<WatchBuddyEpisode?>(null)
+        private set
+    var videoLinks by mutableStateOf<List<WatchBuddyVideoLink>>(emptyList())
+        private set
+    var selectedLinkIndex by mutableIntStateOf(0)
+    var isLoadingLinks by mutableStateOf(false)
+        private set
+    var linksError by mutableStateOf<String?>(null)
+        private set
+
+    private var globalSearchJob: Job? = null
+    private var pluginSearchJob: Job? = null
+    private var detailJob: Job? = null
+    private var linksJob: Job? = null
+
+    val availableLanguages: List<String>
+        get() {
+            val priority = listOf("TR", "EN")
+            val langs = activePlugins
+                .map { it.language.trim().uppercase(Locale.ROOT) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            val prioritized = priority.filter { it in langs }
+            val rest = langs.filterNot { it in priority }.sorted()
+            return prioritized + rest
+        }
+
+    val filteredActivePlugins: List<WatchBuddyPlugin>
+        get() {
+            val q = pluginNameQuery.trim().lowercase(Locale.ROOT)
+            val lang = selectedLanguage
+            return activePlugins.filter { plugin ->
+                val matchesLang = lang == null || plugin.language.equals(lang, ignoreCase = true)
+                val matchesName = q.isEmpty() ||
+                    plugin.name.lowercase(Locale.ROOT).contains(q) ||
+                    plugin.description.lowercase(Locale.ROOT).contains(q)
+                matchesLang && matchesName
+            }
+        }
+
+    val filteredGlobalResults: List<WatchBuddyMediaItem>
+        get() {
+            val filterPlugin = globalSelectedPluginFilter ?: return globalResults
+            return globalResults.filter { it.pluginName == filterPlugin }
+        }
+
+    val globalResultPluginCounts: List<Pair<String, Int>>
+        get() = globalResults
+            .groupingBy { it.pluginName }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key to it.value }
+
+    fun ensureLoaded() {
+        if (remotePlugins.isEmpty() && !isLoadingPlugins) {
+            loadPlugins(forceRefresh = false)
+        }
+    }
+
+    fun loadPlugins(forceRefresh: Boolean = false) {
+        scope.launch {
+            isLoadingPlugins = true
+            pluginsError = null
+            val result = client.getAllPlugins(forceRefresh = forceRefresh)
+            isLoadingPlugins = false
+            result.onSuccess { list ->
+                remotePlugins = list
+                syncPluginLists()
+            }.onFailure { err ->
+                pluginsError = err.message ?: "Eklentiler yüklenemedi."
+            }
+        }
+    }
+
+    private fun syncPluginLists() {
+        activePlugins = prefs.filterActivePlugins(remotePlugins)
+        deletedPlugins = prefs.buildDeletedListWithRemoteMetadata(remotePlugins)
+        val sel = selectedLanguage
+        if (sel != null && activePlugins.none { it.language.equals(sel, ignoreCase = true) }) {
+            selectedLanguage = null
+        }
+    }
+
+    fun deletePlugin(plugin: WatchBuddyPlugin) {
+        prefs.deletePlugin(plugin)
+        lastDeletedPlugin = plugin
+        syncPluginLists()
+        if (activeGlobalQuery != null) {
+            globalResults = globalResults.filterNot {
+                WatchBuddyPrefs.normalizeKey(it.pluginName) == WatchBuddyPrefs.normalizeKey(plugin.name)
+            }
+            if (globalSelectedPluginFilter != null &&
+                WatchBuddyPrefs.normalizeKey(globalSelectedPluginFilter!!) == WatchBuddyPrefs.normalizeKey(plugin.name)
+            ) {
+                globalSelectedPluginFilter = null
+            }
+        }
+    }
+
+    fun undoLastDelete() {
+        val last = lastDeletedPlugin ?: return
+        restorePlugin(last.name)
+        lastDeletedPlugin = null
+    }
+
+    fun dismissUndoBanner() {
+        lastDeletedPlugin = null
+    }
+
+    fun restorePlugin(pluginName: String) {
+        prefs.restorePlugin(pluginName)
+        syncPluginLists()
+    }
+
+    fun restoreAllDeleted() {
+        prefs.restoreAll()
+        syncPluginLists()
+    }
+
+    fun openDeletedView() {
+        backStack = backStack + DiziFilmRoute.Deleted
+    }
+
+    fun navigateBack(): Boolean {
+        if (backStack.size <= 1) return false
+        val popped = backStack.last()
+        backStack = backStack.dropLast(1)
+        when (popped) {
+            is DiziFilmRoute.ContentDetail -> {
+                detailJob?.cancel()
+                linksJob?.cancel()
+                contentDetail = null
+                videoLinks = emptyList()
+                selectedEpisode = null
+            }
+            is DiziFilmRoute.PluginCatalog -> {
+                pluginSearchJob?.cancel()
+                activePluginSearchQuery = null
+                pluginSearchInput = ""
+                pluginSearchResults = emptyList()
+            }
+            else -> Unit
+        }
+        return true
+    }
+
+    fun runGlobalSearch(rawQuery: String = globalSearchInput) {
+        val query = rawQuery.trim()
+        if (query.length < 2) {
+            globalSearchError = "Arama için en az 2 karakter girin."
+            return
+        }
+        globalSearchJob?.cancel()
+        activeGlobalQuery = query
+        globalSelectedPluginFilter = null
+        globalResults = emptyList()
+        globalSearchError = null
+
+        val targets = filteredActivePlugins.ifEmpty { activePlugins }
+        if (targets.isEmpty()) {
+            isGlobalSearching = false
+            globalSearchError = "Aranacak aktif eklenti yok."
+            return
+        }
+
+        globalSearchCompleted = 0
+        globalSearchTotal = targets.size
+        isGlobalSearching = true
+
+        globalSearchJob = scope.launch {
+            val semaphore = Semaphore(4)
+            val accumulated = mutableListOf<WatchBuddyMediaItem>()
+            var rateLimitedMessage: String? = null
+
+            targets.map { plugin ->
+                async {
+                    if (rateLimitedMessage != null) return@async
+                    semaphore.withPermit {
+                        if (rateLimitedMessage != null) return@withPermit
+                        val res = client.searchInPlugin(plugin.name, query, page = 1)
+                        res.onSuccess { items ->
+                            if (items.isNotEmpty()) {
+                                accumulated.addAll(items)
+                                globalResults = rankResults(accumulated, query)
+                            }
+                        }.onFailure { err ->
+                            if (err is WatchBuddyRateLimitException) {
+                                rateLimitedMessage = err.message
+                            }
+                        }
+                        globalSearchCompleted += 1
+                    }
+                }
+            }.awaitAll()
+
+            isGlobalSearching = false
+            if (rateLimitedMessage != null) {
+                globalSearchError = rateLimitedMessage
+            }
+        }
+    }
+
+    fun clearGlobalSearch() {
+        globalSearchJob?.cancel()
+        activeGlobalQuery = null
+        globalSearchInput = ""
+        globalResults = emptyList()
+        globalSelectedPluginFilter = null
+        globalSearchError = null
+        isGlobalSearching = false
+    }
+
+    fun openPlugin(plugin: WatchBuddyPlugin) {
+        pluginSearchJob?.cancel()
+        pluginSearchInput = ""
+        activePluginSearchQuery = null
+        pluginSearchResults = emptyList()
+        pluginSearchError = null
+        categoryRows.clear()
+        activePluginDetail = plugin
+        backStack = backStack + DiziFilmRoute.PluginCatalog(plugin)
+
+        if (plugin.mainPage.isEmpty()) {
+            scope.launch {
+                isLoadingPluginDetail = true
+                client.getPlugin(plugin.name).onSuccess { full ->
+                    activePluginDetail = full
+                }
+                isLoadingPluginDetail = false
+            }
+        }
+    }
+
+    fun ensureCategoryRowLoaded(pluginName: String, category: WatchBuddyCategory) {
+        val key = categoryKey(pluginName, category)
+        val existing = categoryRows[key]
+        if (existing != null && existing !is CategoryRowState.Idle) return
+        categoryRows[key] = CategoryRowState.Loading
+        scope.launch {
+            val res = client.getMainPage(
+                pluginName = pluginName,
+                encodedUrl = category.encodedUrl,
+                encodedCategory = category.encodedName,
+                page = 1
+            )
+            categoryRows[key] = res.fold(
+                onSuccess = { CategoryRowState.Ready(it) },
+                onFailure = { CategoryRowState.Error(it.message ?: "Yüklenemedi") }
+            )
+        }
+    }
+
+    fun retryCategoryRow(pluginName: String, category: WatchBuddyCategory) {
+        categoryRows[categoryKey(pluginName, category)] = CategoryRowState.Idle
+        ensureCategoryRowLoaded(pluginName, category)
+    }
+
+    fun runPluginSearch(pluginName: String, rawQuery: String = pluginSearchInput) {
+        val query = rawQuery.trim()
+        if (query.length < 2) {
+            pluginSearchError = "En az 2 karakter girin."
+            return
+        }
+        pluginSearchJob?.cancel()
+        activePluginSearchQuery = query
+        isPluginSearching = true
+        pluginSearchError = null
+        pluginSearchResults = emptyList()
+
+        pluginSearchJob = scope.launch {
+            val res = client.searchInPlugin(pluginName, query, page = 1)
+            isPluginSearching = false
+            res.onSuccess { items ->
+                pluginSearchResults = rankResults(items, query)
+            }.onFailure { err ->
+                pluginSearchError = err.message ?: "Arama başarısız."
+            }
+        }
+    }
+
+    fun clearPluginSearch() {
+        pluginSearchJob?.cancel()
+        pluginSearchInput = ""
+        activePluginSearchQuery = null
+        pluginSearchResults = emptyList()
+        pluginSearchError = null
+        isPluginSearching = false
+    }
+
+    fun openCategoryGrid(plugin: WatchBuddyPlugin, category: WatchBuddyCategory) {
+        val cached = (categoryRows[categoryKey(plugin.name, category)] as? CategoryRowState.Ready)?.items
+        gridItems = cached ?: emptyList()
+        gridPage = 1
+        gridHasMore = cached == null || cached.size >= 12
+        gridError = null
+        isGridLoading = false
+        backStack = backStack + DiziFilmRoute.CategoryGrid(plugin, category)
+        if (cached == null) {
+            loadNextGridPage(plugin.name, category, page = 1)
+        }
+    }
+
+    fun loadNextGridPage(pluginName: String, category: WatchBuddyCategory, page: Int = gridPage + 1) {
+        if (isGridLoading) return
+        scope.launch {
+            isGridLoading = true
+            gridError = null
+            val res = client.getMainPage(
+                pluginName = pluginName,
+                encodedUrl = category.encodedUrl,
+                encodedCategory = category.encodedName,
+                page = page
+            )
+            isGridLoading = false
+            res.onSuccess { items ->
+                if (page == 1) {
+                    gridItems = items
+                } else {
+                    val existingUrls = gridItems.mapTo(hashSetOf()) { it.url }
+                    gridItems = gridItems + items.filterNot { it.url in existingUrls }
+                }
+                gridPage = page
+                gridHasMore = items.size >= 12
+            }.onFailure { err ->
+                gridError = err.message ?: "Sayfa yüklenemedi."
+            }
+        }
+    }
+
+    fun openContent(plugin: WatchBuddyPlugin, item: WatchBuddyMediaItem) {
+        detailJob?.cancel()
+        linksJob?.cancel()
+        contentDetail = null
+        contentError = null
+        selectedEpisode = null
+        videoLinks = emptyList()
+        selectedLinkIndex = 0
+        linksError = null
+        isLoadingContent = true
+        backStack = backStack + DiziFilmRoute.ContentDetail(plugin, item)
+
+        detailJob = scope.launch {
+            val res = client.loadItem(plugin.name, item.url)
+            isLoadingContent = false
+            res.onSuccess { detail ->
+                contentDetail = detail
+                if (detail.episodes.isNotEmpty()) {
+                    val firstSeason = detail.episodes.minOf { it.season }
+                    selectedSeason = firstSeason
+                } else {
+                    fetchLinks(plugin.name, detail.url, episode = null)
+                }
+            }.onFailure { err ->
+                contentError = err.message ?: "İçerik detayı alınamadı."
+            }
+        }
+    }
+
+    fun selectEpisodeAndFetchLinks(pluginName: String, episode: WatchBuddyEpisode) {
+        selectedEpisode = episode
+        fetchLinks(pluginName, episode.url, episode = episode)
+    }
+
+    fun retryFetchLinks(pluginName: String) {
+        val ep = selectedEpisode
+        val targetUrl = ep?.url ?: contentDetail?.url ?: return
+        fetchLinks(pluginName, targetUrl, episode = ep)
+    }
+
+    private fun fetchLinks(pluginName: String, targetUrl: String, episode: WatchBuddyEpisode?) {
+        linksJob?.cancel()
+        selectedEpisode = episode
+        videoLinks = emptyList()
+        selectedLinkIndex = 0
+        linksError = null
+        isLoadingLinks = true
+
+        linksJob = scope.launch {
+            val res = client.loadLinks(pluginName, targetUrl)
+            isLoadingLinks = false
+            res.onSuccess { links ->
+                videoLinks = links
+                if (links.isEmpty()) {
+                    linksError = "Bu içerik için oynatılabilir kaynak bulunamadı."
+                }
+            }.onFailure { err ->
+                linksError = err.message ?: "Video kaynakları alınamadı."
+            }
+        }
+    }
+
+    fun buildSelectionPayload(): Pair<String, String>? {
+        val link = videoLinks.getOrNull(selectedLinkIndex) ?: videoLinks.firstOrNull() ?: return null
+        val playableUrl = WatchBuddyStreamResolver.buildPlayableRoomUrl(link)
+        if (playableUrl.isBlank()) return null
+
+        val detailTitle = contentDetail?.title?.trim().orEmpty().ifBlank { "Video" }
+        val ep = selectedEpisode
+        val title = if (ep != null) {
+            val base = "$detailTitle • S${ep.season} B${ep.episode}"
+            val epName = ep.title.trim()
+            if (epName.isNotEmpty() && !epName.contains("${ep.season}. Sezon", ignoreCase = true)) {
+                "$base - $epName".take(160)
+            } else {
+                base.take(160)
+            }
+        } else {
+            detailTitle.take(160)
+        }
+        return playableUrl to title
+    }
+
+    private fun categoryKey(pluginName: String, category: WatchBuddyCategory): String =
+        "$pluginName|${category.encodedUrl}"
+
+    private fun rankResults(items: List<WatchBuddyMediaItem>, query: String): List<WatchBuddyMediaItem> {
+        val q = query.trim().lowercase(Locale.ROOT)
+        return items.sortedWith(
+            compareBy<WatchBuddyMediaItem>(
+                {
+                    val t = it.title.lowercase(Locale.ROOT)
+                    when {
+                        t == q -> 0
+                        t.startsWith(q) -> 1
+                        t.contains(q) -> 2
+                        else -> 3
+                    }
+                },
+                { it.title.lowercase(Locale.ROOT) }
+            )
+        )
+    }
+}

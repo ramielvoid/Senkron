@@ -1,11 +1,16 @@
 package com.example.ui.screens
 
+import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -17,9 +22,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
@@ -40,10 +47,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -55,16 +65,26 @@ import com.example.data.MediaUrlParser
 import com.example.data.MemberRole
 import com.example.data.Room
 import com.example.data.RoomMember
+import com.example.data.WatchBuddyPrefs
+import com.example.data.WatchBuddyProvider
 import com.example.ui.components.SourceTypeBadge
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CoralPrimaryContainer
+import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianCard
 import com.example.ui.theme.ObsidianElevated
 import com.example.ui.theme.TealSync
 import com.example.ui.theme.TealSyncContainer
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VioletRoom
+
+private enum class AddVideoTab(val label: String) {
+    LINK_EKLE("Link Ekle"),
+    DIZI_FILM("Dizi Film")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,9 +95,28 @@ fun AddVideoSheet(
     onPlayNow: (url: String, title: String) -> Unit,
     onAddToQueue: (url: String, title: String) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selectedTab by remember { mutableStateOf(AddVideoTab.LINK_EKLE) }
     var url by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
+
+    val watchBuddyPrefs = remember(context) {
+        WatchBuddyPrefs(
+            context.applicationContext.getSharedPreferences(
+                WatchBuddyPrefs.PREFS_NAME,
+                Context.MODE_PRIVATE
+            )
+        )
+    }
+    val diziFilmController = remember(watchBuddyPrefs, scope) {
+        DiziFilmController(
+            client = WatchBuddyProvider.client,
+            prefs = watchBuddyPrefs,
+            scope = scope
+        )
+    }
 
     val parsed = remember(url, title) {
         if (url.isBlank()) null else MediaUrlParser.parse(url, title).getOrNull()
@@ -89,127 +128,208 @@ fun AddVideoSheet(
         containerColor = ObsidianCard,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
+        if (selectedTab == AddVideoTab.DIZI_FILM && diziFilmController.canNavigateBack) {
+            BackHandler {
+                diziFilmController.navigateBack()
+            }
+        }
+
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
+            modifier = if (selectedTab == AddVideoTab.DIZI_FILM) {
+                Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.92f)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 28.dp)
+            }
         ) {
-            Text(
-                text = "Link Ekle",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "İzlemek istediğin video bağlantısını yapıştır.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            OutlinedTextField(
-                value = url,
-                onValueChange = { url = it },
-                label = { Text("Link") },
-                placeholder = { Text("https://...") },
-                singleLine = true,
+            // Top segmented tab switcher: Link Ekle | Dizi Film
+            Surface(
+                color = ObsidianBg,
                 shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, BorderSubtle),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("video_url_input")
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            OutlinedTextField(
-                value = title,
-                onValueChange = { if (it.length <= 160) title = it },
-                label = { Text("Başlık (isteğe bağlı)") },
-                placeholder = { Text("İsteğe bağlı isim") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("video_title_input")
-            )
-
-            if (parsed != null) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SourceTypeBadge(parsed.sourceType)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = parsed.title,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TealSync,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 12.dp)
             ) {
-                OutlinedButton(
-                    onClick = { onAddToQueue(url, title) },
-                    enabled = !isBusy && parsed != null,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, TealSync.copy(alpha = 0.6f)),
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
-                        .testTag("add_to_queue_button")
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlaylistAdd,
-                        contentDescription = null,
-                        tint = TealSync,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.action_add_queue),
-                        color = TealSync,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Button(
-                    onClick = { onPlayNow(url, title) },
-                    enabled = !isBusy && parsed != null && canPlayImmediately,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
-                        .testTag("play_now_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.action_play_now),
-                        fontWeight = FontWeight.Bold
-                    )
+                    AddVideoTab.entries.forEach { tab ->
+                        val active = tab == selectedTab
+                        val tabIcon = if (tab == AddVideoTab.LINK_EKLE) Icons.Rounded.Link else Icons.Rounded.Movie
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) CoralPrimary else Color.Transparent)
+                                .clickable { selectedTab = tab }
+                                .testTag("add_video_tab_${tab.name.lowercase()}")
+                            ,
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = tabIcon,
+                                    contentDescription = null,
+                                    tint = if (active) Color.White else TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = if (active) Color.White else TextPrimary
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            if (!canPlayImmediately) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Not: Bu odada hemen oynatma yetkisi kurucu ve moderatörlere ait. Bağlantıyı sıraya ekleyebilirsin.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            if (selectedTab == AddVideoTab.LINK_EKLE) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                ) {
+                    Text(
+                        text = "Link Ekle",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "İzlemek istediğin video bağlantısını yapıştır.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text("Link") },
+                        placeholder = { Text("https://...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("video_url_input")
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { if (it.length <= 160) title = it },
+                        label = { Text("Başlık (isteğe bağlı)") },
+                        placeholder = { Text("İsteğe bağlı isim") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("video_title_input")
+                    )
+
+                    if (parsed != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SourceTypeBadge(parsed.sourceType)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = parsed.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TealSync,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onAddToQueue(url, title) },
+                            enabled = !isBusy && parsed != null,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, TealSync.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("add_to_queue_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlaylistAdd,
+                                contentDescription = null,
+                                tint = TealSync,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.action_add_queue),
+                                color = TealSync,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Button(
+                            onClick = { onPlayNow(url, title) },
+                            enabled = !isBusy && parsed != null && canPlayImmediately,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("play_now_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.action_play_now),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (!canPlayImmediately) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Not: Bu odada hemen oynatma yetkisi kurucu ve moderatörlere ait. Bağlantıyı sıraya ekleyebilirsin.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                DiziFilmTabContent(
+                    controller = diziFilmController,
+                    canPlayImmediately = canPlayImmediately,
+                    isBusy = isBusy,
+                    onPlayNow = onPlayNow,
+                    onAddToQueue = onAddToQueue,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
                 )
             }
         }
