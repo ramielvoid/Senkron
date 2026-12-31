@@ -6,7 +6,10 @@ import com.metrolist.innertubex.InnerTube
 import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.PlayableStream
+import io.ktor.client.statement.bodyAsText
+import kotlinx.serialization.json.Json
 import com.metrolist.innertubex.extraction.potoken.WebViewTokenProvider
+import com.example.ui.player.SabrSession
 import com.metrolist.innertubex.models.YouTubeLocale
 import com.metrolist.innertubex.youtube.YouTubeSearchFilter
 import com.metrolist.innertubex.youtube.YouTubePages
@@ -112,16 +115,47 @@ object YouTubeClient {
     }
 
     private suspend fun trendingPage(): com.metrolist.innertubex.youtube.FeedPage {
-        var last: Throwable? = null
-        for (locale in listOf(primaryLocale, fallbackLocale)) {
-            try {
+        val outerClass = Class.forName("com.metrolist.innertubex.models.YouTubeClient")
+        val companion = outerClass.getDeclaredField("Companion").apply { isAccessible = true }.get(null)
+        val companionClass = companion.javaClass
+        val webClient = companionClass.getMethod("getWEB").invoke(companion) as com.metrolist.innertubex.models.YouTubeClient
+        val mwebClient = companionClass.getMethod("getMWEB").invoke(companion) as com.metrolist.innertubex.models.YouTubeClient
+
+        val attempts = listOf(
+            Triple(webClient, "FEtrending", "4gIOGgxtb3N0X3BvcHVsYXI%3D"),
+            Triple(mwebClient, "FEtrending", "4gIOGgxtb3N0X3BvcHVsYXI%3D"),
+            Triple(webClient, "UC4R8DWoMoI7CAwX8_LjQHig", "EgdsaXZldGFikgEDCKEK"),
+            Triple(mwebClient, "UC4R8DWoMoI7CAwX8_LjQHig", "EgdsaXZldGFikgEDCKEK"),
+            Triple(webClient, "UCOpNcN46UbXVtpKMrmU4Abg", "Egh0cmVuZGluZw%3D%3D"),
+            Triple(mwebClient, "UCOpNcN46UbXVtpKMrmU4Abg", "Egh0cmVuZGluZw%3D%3D")
+        )
+
+        val errors = mutableListOf<String>()
+        for ((client, browseId, params) in attempts) {
+            for (locale in listOf(primaryLocale, fallbackLocale)) {
                 innerTube.locale = locale
-                return youtubePages.home()
-            } catch (e: Throwable) {
-                last = e
+                try {
+                    val response = innerTube.browse(
+                        client = client,
+                        browseId = browseId,
+                        params = params,
+                        setLogin = false
+                    )
+                    val json = Json.parseToJsonElement(response.bodyAsText())
+                    val feedParserClass = Class.forName("com.metrolist.innertubex.youtube.FeedParser")
+                    val feedParser = feedParserClass.getDeclaredField("INSTANCE").apply { isAccessible = true }.get(null)
+                    val page = feedParserClass.getMethod("parse", kotlinx.serialization.json.JsonElement::class.java)
+                        .invoke(feedParser, json) as com.metrolist.innertubex.youtube.FeedPage
+                    if (page.items.filterIsInstance<com.metrolist.innertubex.youtube.VideoItem>().isNotEmpty()) {
+                        return page
+                    }
+                    errors += "${browseId}: boş sayfa (params=$params)"
+                } catch (e: Throwable) {
+                    errors += "${browseId}: ${e.message} (params=$params)"
+                }
             }
         }
-        throw last ?: IllegalStateException("Trend videolar yüklenemedi.")
+        throw IllegalStateException("Trend videolar yüklenemedi: ${errors.joinToString("; ")}")
     }
 
     suspend fun resolve(
@@ -134,17 +168,24 @@ object YouTubeClient {
             if (!MediaUrlParser.isSafeYouTubeId(videoId)) {
                 throw IllegalArgumentException("Geçersiz YouTube video kimliği.")
             }
-            var playable = streams.resolve(
-                videoId = videoId,
-                hints = ContentHints(wantVideo = true, sabrFirst = false)
+            val sabrHints = ContentHints(wantVideo = true, sabrFirst = true).withStreamCapabilities(
+                true,
+                true,
+                true,
+                true,
+                true
             )
-            if (playable is PlayableStream.Sabr) {
-                val retry = streams.resolve(
-                    videoId = videoId,
-                    hints = ContentHints(wantVideo = true, sabrFirst = false),
-                    excludedClients = setOf(playable.stream.profileId)
+            val playable = try {
+                streams.resolve(videoId = videoId, hints = sabrHints)
+            } catch (e: Throwable) {
+                val directHints = ContentHints(wantVideo = true, sabrFirst = false).withStreamCapabilities(
+                    true,
+                    false,
+                    true,
+                    true,
+                    true
                 )
-                playable = retry
+                streams.resolve(videoId = videoId, hints = directHints)
             }
             when (playable) {
                 is PlayableStream.Direct -> {
@@ -192,7 +233,29 @@ object YouTubeClient {
                     )
                 }
 
-                is PlayableStream.Sabr -> throw IllegalStateException("SABR akışı bu sürümde desteklenmiyor.")
+                is PlayableStream.Sabr -> {
+                    val session = SabrSession(playable)
+                    val headers = playable.stream.headers
+                    val subtitlePath = writeSubtitleFile(context, videoId)
+                    return@runCatching YouTubePlayback(
+                        videoId = videoId,
+                        title = FALLBACK_VIDEO_TITLE,
+                        durationMs = playable.bootstrap.durationMs,
+                        expiresAtMs = System.currentTimeMillis() + 3600_000L,
+                        userAgent = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: USER_AGENT,
+                        height = playable.bootstrap.selectedVideoHeight?.takeIf { it > 0 } ?: 1080,
+                        mpdPath = null,
+                        fallbackUrl = null,
+                        fallbackMime = null,
+                        audioUrl = null,
+                        subtitlePath = subtitlePath,
+                        subtitleLanguage = "tr",
+                        subtitleLabel = "Türkçe",
+                        mediaHeaders = headers,
+                        isLive = false,
+                        sabrSession = session
+                    )
+                }
             }
         }
     }

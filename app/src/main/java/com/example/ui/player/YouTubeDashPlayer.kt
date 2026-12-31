@@ -84,6 +84,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -265,6 +266,7 @@ fun YouTubeDashPlayer(
             isVideoEnded = false
             playbackExpiredFlag = false
             playbackError = null
+            currentPlayback?.sabrSession?.close()
             currentPlayback = null
             currentHeight = 0
             localPosMs = 0L
@@ -409,6 +411,7 @@ fun YouTubeDashPlayer(
                 lastSavedPos = pos
                 PlaybackProgressStore.savePosition(context, progressKey, pos, effectiveDur)
             }
+            currentPlayback?.sabrSession?.updatePosition(pos)
             onProgress(pos, effectiveDur)
             delay(500L)
         }
@@ -693,6 +696,35 @@ private const val EXPIRY_SAFETY_MS = 60_000L
 
 @OptIn(UnstableApi::class)
 private fun buildYouTubeMediaSource(context: android.content.Context, playback: YouTubePlayback): MediaSource {
+    val session = playback.sabrSession
+    if (session != null) {
+        val durationUs = if (session.durationMs > 0L) session.durationMs * 1000L else C.TIME_UNSET
+        val extractors = SabrSeekPosition.extractors(durationUs)
+        val audioFactory = SabrExoPlayerDataSource.Factory(session.audioBuffer, session.videoBuffer) { _, pos -> session.seek(pos) }.setAudio(true)
+        val videoFactory = SabrExoPlayerDataSource.Factory(session.audioBuffer, session.videoBuffer) { _, pos -> session.seek(pos) }.setAudio(false)
+        val audioUri = Uri.parse("sabr://${playback.videoId}/audio")
+        val videoUri = Uri.parse("sabr://${playback.videoId}/video")
+        val audioItem = MediaItem.Builder()
+            .setUri(audioUri)
+            .setMimeType(MimeTypes.AUDIO_MP4)
+            .build()
+        val videoBuilder = MediaItem.Builder()
+            .setUri(videoUri)
+            .setMimeType(MimeTypes.VIDEO_MP4)
+        playback.subtitlePath?.let { path ->
+            val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(File(path)))
+                .setMimeType(MimeTypes.TEXT_VTT)
+                .setLanguage(playback.subtitleLanguage ?: "tr")
+                .setLabel(playback.subtitleLabel ?: "Türkçe")
+                .build()
+            videoBuilder.setSubtitleConfigurations(listOf(subConfig))
+        }
+        val videoItem = videoBuilder.build()
+        val audioSource = ProgressiveMediaSource.Factory(audioFactory, extractors).createMediaSource(audioItem)
+        val videoSource = ProgressiveMediaSource.Factory(videoFactory, extractors).createMediaSource(videoItem)
+        return MergingMediaSource(true, true, videoSource, audioSource)
+    }
+
     val headers = mutableMapOf<String, String>()
     headers["Referer"] = "https://www.youtube.com/"
     headers["Origin"] = "https://www.youtube.com"
