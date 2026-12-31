@@ -75,6 +75,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -155,7 +160,20 @@ fun YouTubeDashPlayer(
     }
 
     val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply { playWhenReady = false }
+        // Buffer aggressively ahead (seek target + ~90s) but start playback after ~1s of media.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 24_000,
+                /* maxBufferMs = */ 90_000,
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .build()
+            .apply { playWhenReady = false }
     }
 
     DisposableEffect(exoPlayer, lifecycleOwner) {
@@ -615,13 +633,39 @@ fun YouTubeDashPlayer(
 
 private const val MAX_AUTO_RETRIES = 2
 private const val EXPIRY_SAFETY_MS = 60_000L
+private const val MEDIA_CACHE_MAX_BYTES = 160L * 1024L * 1024L
+
+/**
+ * Process-wide Media3 disk cache for DASH segments/progressive streams. Keeping it here means
+ * returning to an already watched video (and re-watching after a seek) is served from disk.
+ */
+private object YouTubeMediaCache {
+    @Volatile
+    private var instance: SimpleCache? = null
+
+    fun get(context: android.content.Context): SimpleCache {
+        instance?.let { return it }
+        synchronized(this) {
+            instance?.let { return it }
+            val appContext = context.applicationContext
+            val dir = File(appContext.cacheDir, "youtube_media").apply { mkdirs() }
+            val cache = SimpleCache(
+                dir,
+                LeastRecentlyUsedCacheEvictor(MEDIA_CACHE_MAX_BYTES),
+                StandaloneDatabaseProvider(appContext)
+            )
+            instance = cache
+            return cache
+        }
+    }
+}
 
 @OptIn(UnstableApi::class)
 private fun buildYouTubeMediaSource(context: android.content.Context, playback: YouTubePlayback): MediaSource {
     val httpFactory = DefaultHttpDataSource.Factory()
         .setAllowCrossProtocolRedirects(true)
-        .setConnectTimeoutMs(15_000)
-        .setReadTimeoutMs(25_000)
+        .setConnectTimeoutMs(10_000)
+        .setReadTimeoutMs(15_000)
         .setUserAgent(playback.userAgent.ifBlank { YouTubeClient.USER_AGENT })
         .setDefaultRequestProperties(
             mapOf(
@@ -630,7 +674,11 @@ private fun buildYouTubeMediaSource(context: android.content.Context, playback: 
                 "Accept-Language" to "tr-TR,tr;q=0.9,en;q=0.8"
             )
         )
-    val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+    val cacheFactory = CacheDataSource.Factory()
+        .setCache(YouTubeMediaCache.get(context))
+        .setUpstreamDataSourceFactory(httpFactory)
+        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    val dataSourceFactory = DefaultDataSource.Factory(context, cacheFactory)
     val builder = MediaItem.Builder()
         .setMediaId(playback.videoId)
         .setMediaMetadata(

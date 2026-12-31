@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -277,10 +277,10 @@ private fun YouTubeSearchView(controller: YouTubeSearchController) {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(
+                    itemsIndexed(
                         items = controller.results,
-                        key = { it.videoId }
-                    ) { item ->
+                        key = { index, item -> "${item.videoId}_$index" }
+                    ) { _, item ->
                         YouTubeResultCard(item = item, onClick = { controller.select(item) })
                     }
                 }
@@ -348,7 +348,7 @@ private fun YouTubeResultCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = item.title,
+                    text = item.title.trim().ifBlank { "YouTube videosu" },
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.onSurface,
                     maxLines = 2,
@@ -370,6 +370,7 @@ private fun YouTubeDetailView(
     onAddToQueue: (url: String, title: String) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val displayTitle = item.title.trim().ifBlank { "YouTube videosu" }
     Column(modifier = Modifier.fillMaxSize()) {
         // Top bar: back arrow + title
         Row(
@@ -382,7 +383,7 @@ private fun YouTubeDetailView(
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Geri", tint = colors.onSurface)
             }
             Text(
-                text = item.title,
+                text = displayTitle,
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.onSurface,
                 maxLines = 1,
@@ -434,7 +435,7 @@ private fun YouTubeDetailView(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = item.title,
+                    text = displayTitle,
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.onSurface
                 )
@@ -466,7 +467,7 @@ private fun YouTubeDetailView(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { onAddToQueue(item.url, item.title) },
+                        onClick = { onAddToQueue(item.url, displayTitle) },
                         enabled = !isBusy,
                         shape = AddVideoPillShape,
                         border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
@@ -491,7 +492,7 @@ private fun YouTubeDetailView(
                     }
 
                     Button(
-                        onClick = { onPlayNow(item.url, item.title) },
+                        onClick = { onPlayNow(item.url, displayTitle) },
                         enabled = canPlayImmediately && !isBusy,
                         shape = AddVideoPillShape,
                         colors = ButtonDefaults.buttonColors(

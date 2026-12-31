@@ -7,7 +7,9 @@ data class ParsedMedia(
     val sourceType: VideoSourceType,
     val canonicalUrl: String,
     val title: String,
-    val youtubeId: String? = null
+    val youtubeId: String? = null,
+    val channel: String? = null,
+    val durationSeconds: Long = 0L
 )
 
 object MediaUrlParser {
@@ -56,7 +58,7 @@ object MediaUrlParser {
 
         val ytId = extractYouTubeId(trimmed)
         if (ytId != null) {
-            val safeTitle = customTitle.trim().ifBlank { "YouTube Videosu ($ytId)" }.take(160)
+            val safeTitle = customTitle.trim().ifBlank { "YouTube videosu" }.take(160)
             return Result.success(
                 ParsedMedia(
                     sourceType = VideoSourceType.YOUTUBE,

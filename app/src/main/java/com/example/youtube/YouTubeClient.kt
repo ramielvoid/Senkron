@@ -1,6 +1,7 @@
 package com.example.youtube
 
 import com.example.data.MediaUrlParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -25,8 +26,10 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.SubtitlesStream
 import org.schabi.newpipe.extractor.stream.VideoStream
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -53,6 +56,10 @@ object YouTubeClient {
     private var newPipeInitialized = false
     private val initLock = Any()
     private val stores = ConcurrentHashMap<String, YouTubeCacheStore>()
+    private val linkPreviewCache = ConcurrentHashMap<String, YouTubeSearchResult>()
+
+    internal const val MAX_SEARCH_RESULTS = 40
+    internal const val FALLBACK_VIDEO_TITLE = "YouTube videosu"
 
     // YouTube search must ask YouTube for Turkish UI/content; the service default is en-GB.
     private val SEARCH_LOCALIZATION = Localization("tr", "TR")
@@ -170,9 +177,11 @@ object YouTubeClient {
     }
 
     suspend fun search(query: String): Result<List<YouTubeSearchResult>> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val cleaned = query.trim()
-            if (cleaned.isEmpty()) throw IllegalArgumentException("Arama sorgusu boş.")
+            if (cleaned.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("Arama sorgusu boş."))
+            }
             ensureNewPipe()
             val qh = try {
                 ServiceList.YouTube.searchQHFactory.fromQuery(cleaned)
@@ -188,25 +197,130 @@ object YouTubeClient {
             } catch (e: ExtractionException) {
                 throw IOException(e.message ?: "YouTube araması başarısız.", e)
             }
-            info.relatedItems.orEmpty()
+            val mapped = info.relatedItems.orEmpty()
                 .filterIsInstance<StreamInfoItem>()
                 .mapNotNull { item ->
-                    val videoId = MediaUrlParser.extractYouTubeId(item.url) ?: return@mapNotNull null
-                    if (!MediaUrlParser.isSafeYouTubeId(videoId)) return@mapNotNull null
-                    YouTubeSearchResult(
-                        videoId = videoId,
-                        title = item.name.orEmpty(),
-                        channel = item.uploaderName.orEmpty(),
-                        durationSeconds = item.duration,
-                        thumbnailUrl = item.thumbnails.orEmpty()
-                            .maxByOrNull { it.width.toLong() * it.height.toLong() }
-                            ?.url,
-                        url = "https://www.youtube.com/watch?v=$videoId"
-                    )
+                    // One malformed item must never break the whole result list.
+                    runCatching {
+                        buildSearchResult(
+                            rawUrl = item.url,
+                            rawTitle = item.name,
+                            rawChannel = item.uploaderName,
+                            durationSeconds = item.duration,
+                            thumbnailUrl = item.thumbnails.orEmpty()
+                                .maxByOrNull { it.width.toLong() * it.height.toLong() }
+                                ?.url
+                        )
+                    }.getOrNull()
                 }
                 .distinctBy { it.videoId }
+                .take(MAX_SEARCH_RESULTS)
+            Result.success(mapped)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // Search must degrade into an error message, never crash the app.
+            Result.failure(e)
         }
     }
+
+    /**
+     * Builds one search result from possibly missing/invalid NewPipe fields. Returns null when the
+     * URL does not contain a safe YouTube video id.
+     */
+    internal fun buildSearchResult(
+        rawUrl: String?,
+        rawTitle: String?,
+        rawChannel: String?,
+        durationSeconds: Long,
+        thumbnailUrl: String?
+    ): YouTubeSearchResult? {
+        val videoId = MediaUrlParser.extractYouTubeId(rawUrl.orEmpty()) ?: return null
+        if (!MediaUrlParser.isSafeYouTubeId(videoId)) return null
+        return YouTubeSearchResult(
+            videoId = videoId,
+            title = rawTitle.orEmpty().trim().ifBlank { FALLBACK_VIDEO_TITLE }.take(160),
+            channel = rawChannel.orEmpty().trim().take(100),
+            durationSeconds = durationSeconds.coerceAtLeast(0L),
+            thumbnailUrl = thumbnailUrl?.trim()?.takeIf { it.isNotBlank() },
+            url = "https://www.youtube.com/watch?v=$videoId"
+        )
+    }
+
+    /**
+     * Resolves title/channel/duration/thumbnail for a pasted YouTube link so Link Ekle can show a
+     * real result card instead of the old placeholder title. NewPipe stream info is tried first,
+     * then YouTube oEmbed as a lightweight fallback.
+     */
+    suspend fun fetchLinkPreview(videoId: String): Result<YouTubeSearchResult> = withContext(Dispatchers.IO) {
+        if (!MediaUrlParser.isSafeYouTubeId(videoId)) {
+            return@withContext Result.failure(IllegalArgumentException("Geçersiz YouTube video kimliği."))
+        }
+        linkPreviewCache[videoId]?.let { cached ->
+            return@withContext Result.success(cached)
+        }
+        try {
+            ensureNewPipe()
+            val info = try {
+                StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$videoId")
+            } catch (e: ExtractionException) {
+                throw IOException(e.message ?: "YouTube bilgisi alınamadı.", e)
+            }
+            val title = info.name.orEmpty().trim().ifBlank { FALLBACK_VIDEO_TITLE }.take(160)
+            val channel = info.uploaderName.orEmpty().trim().take(100)
+            val thumbnail = info.thumbnails.orEmpty()
+                .maxByOrNull { it.width.toLong() * it.height.toLong() }
+                ?.url
+                ?.takeIf { it.isNotBlank() }
+                ?: MediaUrlParser.youtubeThumbnailUrl(videoId)
+            val result = YouTubeSearchResult(
+                videoId = videoId,
+                title = title,
+                channel = channel,
+                durationSeconds = info.duration.coerceAtLeast(0L),
+                thumbnailUrl = thumbnail,
+                url = "https://www.youtube.com/watch?v=$videoId"
+            )
+            linkPreviewCache[videoId] = result
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val fallback = fetchOEmbedPreview(videoId)
+            if (fallback != null) {
+                linkPreviewCache[videoId] = fallback
+                Result.success(fallback)
+            } else {
+                Result.failure(e)
+            }
+        }
+    }
+
+    private fun fetchOEmbedPreview(videoId: String): YouTubeSearchResult? = runCatching {
+        val encoded = URLEncoder.encode("https://www.youtube.com/watch?v=$videoId", "UTF-8")
+        val url = "https://www.youtube.com/oembed?url=$encoded&format=json"
+        val request = OkRequest.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept-Language", "tr-TR,tr;q=0.9,en;q=0.8")
+            .build()
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@runCatching null
+            val json = JSONObject(response.body?.string().orEmpty())
+            val title = json.optString("title").trim().ifBlank { FALLBACK_VIDEO_TITLE }.take(160)
+            val channel = json.optString("author_name").trim().take(100)
+            val thumbnail = json.optString("thumbnail_url").trim().takeIf { it.isNotBlank() }
+                ?: MediaUrlParser.youtubeThumbnailUrl(videoId)
+            YouTubeSearchResult(
+                videoId = videoId,
+                title = title,
+                channel = channel,
+                durationSeconds = 0L,
+                thumbnailUrl = thumbnail,
+                url = "https://www.youtube.com/watch?v=$videoId"
+            )
+        }
+    }.getOrNull()
 
     private data class SubtitlePick(
         val languageCode: String,
