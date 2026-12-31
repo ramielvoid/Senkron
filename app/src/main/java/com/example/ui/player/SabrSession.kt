@@ -7,6 +7,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 
@@ -40,14 +43,17 @@ class SabrSession(
     }
 
     private suspend fun collect(startMs: Long) {
+        var completedNormally = false
         try {
+            val audioGeneration = audioBuffer.currentGeneration()
+            val videoGeneration = videoBuffer.currentGeneration()
             coroutineScope {
                 launch {
                     playable.audio(
                         startMs = startMs,
                         playbackPositionMs = { playheadMs.get() },
                         partialSegments = true,
-                    ).collect { audioBuffer.appendSegment(it.data) }
+                    ).collect { audioBuffer.appendSegment(it.data, audioGeneration) }
                 }
                 launch {
                     playable.video(
@@ -55,21 +61,26 @@ class SabrSession(
                         startMs = startMs,
                         playbackPositionMs = { playheadMs.get() },
                         partialSegments = true,
-                    ).collect { videoBuffer.appendSegment(it.data) }
+                    ).collect { videoBuffer.appendSegment(it.data, videoGeneration) }
                 }
             }
+            completedNormally = true
         } finally {
-            audioBuffer.signalEndOfStream()
-            videoBuffer.signalEndOfStream()
+            if (completedNormally) {
+                audioBuffer.signalEndOfStream()
+                videoBuffer.signalEndOfStream()
+            }
         }
     }
 
     fun seek(timeMs: Long) {
         playheadMs.set(timeMs)
-        job?.cancel()
-        audioBuffer.reset()
-        videoBuffer.reset()
-        job = scope.launch { collect(timeMs) }
+        runBlocking {
+            job?.cancelAndJoin()
+            audioBuffer.reset()
+            videoBuffer.reset()
+            job = scope.launch { collect(timeMs) }
+        }
     }
 
     fun updatePosition(timeMs: Long) {
