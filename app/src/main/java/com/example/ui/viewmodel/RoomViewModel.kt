@@ -14,6 +14,11 @@ import com.example.data.RoomMember
 import com.example.data.SenkronRepository
 import com.example.data.UiState
 import com.example.data.VideoSourceType
+import com.example.nuvio.NuvioLanguageFilter
+import com.example.nuvio.NuvioLanguageTier
+import com.example.nuvio.NuvioScraper
+import com.example.nuvio.NuvioStream
+import com.example.ui.screens.FilmSourceCache
 import com.example.data.friendlyFirestoreMessage
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -62,6 +67,25 @@ class RoomViewModel(
     private var lastChatIdSeen: String? = null
     private var wasMemberInRoom = false
     private var kickedTriggered = false
+
+    data class FilmSourceOption(
+        val url: String,
+        val languageLabel: String,
+        val scraperName: String,
+        val quality: Int = 0
+    )
+
+    private val _filmSources = MutableStateFlow<List<FilmSourceOption>>(emptyList())
+    val filmSources: StateFlow<List<FilmSourceOption>> = _filmSources.asStateFlow()
+
+    private val _currentFilmSourceUrl = MutableStateFlow("")
+    val currentFilmSourceUrl: StateFlow<String> = _currentFilmSourceUrl.asStateFlow()
+
+    private val _filmBaseTitle = MutableStateFlow("")
+    val filmBaseTitle: StateFlow<String> = _filmBaseTitle.asStateFlow()
+
+    private val _sourceStatusMessage = MutableStateFlow<String?>(null)
+    val sourceStatusMessage: StateFlow<String?> = _sourceStatusMessage.asStateFlow()
 
     val roomState: StateFlow<UiState<Room?>> = repository.observeRoom(currentUserId, roomId)
         .map<Room?, UiState<Room?>> { room ->
@@ -353,6 +377,98 @@ class RoomViewModel(
                 _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
             }
         }
+    }
+
+    fun setFilmSources(entries: List<Pair<NuvioScraper, NuvioStream>>, currentUrl: String, baseTitle: String) {
+        val sorted = entries.mapNotNull { (scraper, stream) ->
+            val tier = NuvioLanguageFilter.classify(stream) ?: return@mapNotNull null
+            val label = when (tier) {
+                NuvioLanguageTier.TURKCE_ALTYAZI -> "Alt Yazılı"
+                else -> tier.label
+            }
+            FilmSourceOption(
+                url = stream.url,
+                languageLabel = label,
+                scraperName = scraper.name,
+                quality = NuvioLanguageFilter.qualityScore(stream)
+            )
+        }.sortedWith(
+            compareBy<FilmSourceOption>(
+                { labelOrdinal(it.languageLabel) },
+                { -it.quality }
+            )
+        )
+        _filmSources.value = sorted
+        _currentFilmSourceUrl.value = currentUrl
+        _filmBaseTitle.value = baseTitle.ifBlank { _filmBaseTitle.value }
+        _sourceStatusMessage.value = null
+    }
+
+    private fun labelOrdinal(label: String): Int = when (label) {
+        "Türkçe Dublaj" -> 0
+        "Çift Ses" -> 1
+        "Alt Yazılı" -> 2
+        else -> 3
+    }
+
+    private fun qualityFromUrl(url: String): Int = 0
+
+    fun selectFilmSource(option: FilmSourceOption) {
+        val room = currentRoom() ?: return
+        if (!room.canControl(currentUserId)) {
+            _events.tryEmit(RoomEvent.ShowMessage("Kaynak değiştirme yetkisi kurucu ve moderatörlere açık.", isError = true))
+            return
+        }
+        val base = _filmBaseTitle.value.ifBlank { room.mediaTitle.substringBefore(" - ").trim() }
+        val title = if (base.isNotBlank()) "$base - ${option.languageLabel}" else room.mediaTitle
+        _sourceStatusMessage.value = null
+        _currentFilmSourceUrl.value = option.url
+        setMediaAndPlay(room, option.url, title)
+    }
+
+    private fun setMediaAndPlay(room: Room, url: String, title: String) {
+        val parsed = com.example.data.ParsedMedia(
+            sourceType = com.example.data.VideoSourceType.DIRECT,
+            canonicalUrl = url,
+            title = title
+        )
+        // Reuse existing setParsedMedia via reflection? call repository directly.
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.changeMedia(room, parsed, userDisplayName, autoPlay = true)
+            _isBusy.value = false
+            result.onSuccess {
+                _localPositionMs.value = 0L
+                _localDurationMs.value = 0L
+                _events.tryEmit(RoomEvent.ShowMessage("Oynatılıyor: $title"))
+            }.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(com.example.data.friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun tryNextFilmSource() {
+        val sources = _filmSources.value
+        if (sources.isEmpty()) return
+        val currentUrl = _currentFilmSourceUrl.value
+        val currentIndex = sources.indexOfFirst { it.url == currentUrl }
+        val nextIndex = if (currentIndex < 0) 0 else currentIndex + 1
+        if (nextIndex >= sources.size) {
+            _sourceStatusMessage.value = null
+            _events.tryEmit(RoomEvent.ShowMessage("Bu içerik için açık kaynak bulunamadı.", isError = true))
+            return
+        }
+        val next = sources[nextIndex]
+        _sourceStatusMessage.value = "farklı bir kaynak deneniyor..."
+        _currentFilmSourceUrl.value = next.url
+        val room = currentRoom() ?: return
+        val base = _filmBaseTitle.value.ifBlank { room.mediaTitle.substringBefore(" - ").trim() }
+        val title = if (base.isNotBlank()) "$base - ${next.languageLabel}" else room.mediaTitle
+        setMediaAndPlay(room, next.url, title)
+    }
+
+    fun clearSourceStatus() {
+        _sourceStatusMessage.value = null
     }
 
     fun addVideoToQueue(rawUrl: String, customTitle: String) {

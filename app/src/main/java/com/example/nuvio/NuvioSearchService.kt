@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -24,7 +25,16 @@ class NuvioSearchService(
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
+    private val genreMap = mutableMapOf<Int, String>()
+    private val languageNames = mapOf(
+        "tr" to "Türkçe", "en" to "İngilizce", "fr" to "Fransızca", "de" to "Almanca",
+        "es" to "İspanyolca", "it" to "İtalyanca", "ja" to "Japonca", "ko" to "Korece",
+        "zh" to "Çince", "ru" to "Rusça", "pt" to "Portekizce", "ar" to "Arapça",
+        "hi" to "Hintçe", "nl" to "Felemenkçe"
+    )
+
     suspend fun search(query: String, filter: String = "all"): List<TmdbSearchItem> {
+        ensureGenreMap()
         val encoded = URLEncoder.encode(query, "UTF-8")
         val url = if (filter == "movie") {
             "https://api.themoviedb.org/3/search/movie?api_key=$tmdbKey&query=$encoded&language=tr-TR&page=1"
@@ -46,6 +56,9 @@ class NuvioSearchService(
                 if (mediaType != "movie" && mediaType != "tv") continue
                 val title = if (mediaType == "tv") o.optString("name") else o.optString("title")
                 if (title.isBlank()) continue
+                val genreIds = (o.optJSONArray("genre_ids") ?: org.json.JSONArray()).let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optInt(it).takeIf { id -> id > 0 } }
+                }
                 out.add(
                     TmdbSearchItem(
                         id = o.optInt("id"),
@@ -56,7 +69,10 @@ class NuvioSearchService(
                         backdropPath = o.optString("backdrop_path").takeIf { it.isNotBlank() },
                         releaseDate = if (mediaType == "tv") o.optString("first_air_date") else o.optString("release_date"),
                         mediaType = mediaType,
-                        voteAverage = o.optDouble("vote_average", 0.0)
+                        voteAverage = o.optDouble("vote_average", 0.0),
+                        originalLanguage = o.optString("original_language").takeIf { it.isNotBlank() },
+                        genreIds = genreIds,
+                        genreNames = genreIds.mapNotNull { genreMap[it] }
                     )
                 )
             }
@@ -66,6 +82,7 @@ class NuvioSearchService(
 
     /** Trending movies from TMDB (tr-TR) shown when the Film & Dizi tab opens empty. */
     suspend fun trendingMovies(): List<TmdbSearchItem> {
+        ensureGenreMap()
         val url = "https://api.themoviedb.org/3/trending/movie/week?api_key=$tmdbKey&language=tr-TR&page=1"
         val req = okhttp3.Request.Builder().url(url).build()
         http.newCall(req).execute().use { resp ->
@@ -78,6 +95,9 @@ class NuvioSearchService(
                 val o = arr.optJSONObject(i) ?: continue
                 val title = o.optString("title")
                 if (title.isBlank()) continue
+                val genreIds = (o.optJSONArray("genre_ids") ?: org.json.JSONArray()).let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optInt(it).takeIf { id -> id > 0 } }
+                }
                 out.add(
                     TmdbSearchItem(
                         id = o.optInt("id"),
@@ -88,7 +108,10 @@ class NuvioSearchService(
                         backdropPath = o.optString("backdrop_path").takeIf { it.isNotBlank() },
                         releaseDate = o.optString("release_date"),
                         mediaType = "movie",
-                        voteAverage = o.optDouble("vote_average", 0.0)
+                        voteAverage = o.optDouble("vote_average", 0.0),
+                        originalLanguage = o.optString("original_language").takeIf { it.isNotBlank() },
+                        genreIds = genreIds,
+                        genreNames = genreIds.mapNotNull { genreMap[it] }
                     )
                 )
             }
@@ -234,4 +257,111 @@ class NuvioSearchService(
             }
         }
     }
+
+
+    private suspend fun ensureGenreMap() {
+        if (genreMap.isNotEmpty()) return
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            listOf("movie", "tv").forEach { type ->
+                try {
+                    val url = "https://api.themoviedb.org/3/genre/$type/list?api_key=$tmdbKey&language=tr-TR"
+                    val req = okhttp3.Request.Builder().url(url).build()
+                    http.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use
+                        val root = org.json.JSONObject(resp.body?.string() ?: return@use)
+                        val arr = root.optJSONArray("genres") ?: return@use
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val id = o.optInt("id", 0)
+                            val name = o.optString("name").trim()
+                            if (id > 0 && name.isNotEmpty() && !genreMap.containsKey(id)) genreMap[id] = name
+                        }
+                    }
+                } catch (e: Exception) {
+                }
+            }
+        }
+    }
+
+    suspend fun fetchDetails(item: TmdbSearchItem): TmdbDetail {
+        return withContext(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val url = "https://api.themoviedb.org/3/${item.mediaType}/${item.id}?api_key=$tmdbKey&language=tr-TR"
+                val req = okhttp3.Request.Builder().url(url).build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use TmdbDetail()
+                    val root = org.json.JSONObject(resp.body?.string() ?: return@use TmdbDetail())
+                    val genres = (root.optJSONArray("genres") ?: org.json.JSONArray()).let { arr ->
+                        (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("name")?.trim()?.takeIf { n -> n.isNotEmpty() } }
+                    }
+                    val spoken = (root.optJSONArray("spoken_languages") ?: org.json.JSONArray()).let { arr ->
+                        (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("iso_639_1")?.trim()?.takeIf { c -> c.isNotEmpty() } }
+                    }
+                    val runtimeText = if (item.mediaType == "movie") {
+                        val m = root.optInt("runtime", 0)
+                        if (m > 0) "${m} dk" else null
+                    } else {
+                        val runtimes = root.optJSONArray("episode_run_time")
+                        val ep = if (runtimes != null && runtimes.length() > 0) runtimes.optInt(0) else 0
+                        val count = root.optInt("number_of_episodes", 0)
+                        when {
+                            ep > 0 -> "${ep} dk / bölüm"
+                            count > 0 -> "$count bölüm"
+                            else -> null
+                        }
+                    }
+                    val langCode = if (spoken.any { it.equals("tr", true) }) "tr" else (root.optString("original_language").ifBlank { item.originalLanguage }.orEmpty())
+                    val language = languageNames[langCode] ?: langCode.takeIf { it.isNotBlank() }
+                    val trailerUrl = fetchTrailerUrl(item)
+                    TmdbDetail(runtimeText = runtimeText, language = language, genres = genres, trailerUrl = trailerUrl)
+                }
+            } catch (e: Exception) {
+                TmdbDetail()
+            }
+        }
+    }
+
+    suspend fun fetchTrailerUrl(item: TmdbSearchItem): String? {
+        return withContext(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val url = "https://api.themoviedb.org/3/${item.mediaType}/${item.id}/videos?api_key=$tmdbKey&language=tr-TR"
+                val req = okhttp3.Request.Builder().url(url).build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val root = org.json.JSONObject(resp.body?.string() ?: return@use null)
+                    val arr = root.optJSONArray("results") ?: return@use null
+                    val youtubeVideos = (0 until arr.length()).mapNotNull { i ->
+                        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                        if (o.optString("site") != "YouTube") return@mapNotNull null
+                        val key = o.optString("key")
+                        if (key.isBlank()) return@mapNotNull null
+                        Triple(o.optString("type"), o.optBoolean("official"), o.optString("iso_639_1"))
+                    }
+                    // priority: official Turkish trailer, official trailer, first youtube
+                    val chosenKey = run {
+                        val list = (0 until arr.length()).mapNotNull { i ->
+                            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                            if (o.optString("site") != "YouTube") return@mapNotNull null
+                            val key = o.optString("key")
+                            if (key.isBlank()) return@mapNotNull null
+                            mapOf(
+                                "key" to key,
+                                "type" to o.optString("type"),
+                                "official" to o.optBoolean("official").toString(),
+                                "lang" to o.optString("iso_639_1")
+                            )
+                        }
+                        val officialTr = list.firstOrNull { it["type"] == "Trailer" && it["official"] == "true" && it["lang"] == "tr" }
+                        val officialAny = list.firstOrNull { it["type"] == "Trailer" && it["official"] == "true" }
+                        val anyTrailer = list.firstOrNull { it["type"] == "Trailer" }
+                        (officialTr ?: officialAny ?: anyTrailer ?: list.firstOrNull())?.get("key")
+                    }
+                    chosenKey?.let { "https://www.youtube.com/watch?v=$it" }
+                }
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
+
 }

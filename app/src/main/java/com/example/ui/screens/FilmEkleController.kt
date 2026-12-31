@@ -64,12 +64,18 @@ class FilmEkleController(
     var selected by mutableStateOf<TmdbSearchItem?>(null)
         private set
     val selectedGenres = mutableStateListOf<String>()
+    var selectedRuntime by mutableStateOf<String?>(null)
+    var selectedLanguage by mutableStateOf<String?>(null)
+    var selectedTrailerUrl by mutableStateOf<String?>(null)
 
     // Series season/episode state. Only filled from reported metadata; never invented.
     val seasons = mutableStateListOf<NuvioSeason>()
     var selectedSeason by mutableStateOf<Int?>(null)
         private set
     val episodes = mutableStateListOf<NuvioEpisode>()
+
+    // All Turkish-language sources found for the last auto-pick; exposed for the player source panel.
+    val availableSources = mutableStateListOf<Pair<NuvioScraper, NuvioStream>>()
     var selectedEpisode by mutableStateOf<NuvioEpisode?>(null)
         private set
     var isLoadingEpisodes by mutableStateOf(false)
@@ -224,6 +230,7 @@ class FilmEkleController(
         selected = null
         selectedGenres.clear()
         lastAction = null
+        availableSources.clear()
     }
 
     fun select(item: TmdbSearchItem) {
@@ -232,18 +239,26 @@ class FilmEkleController(
         selected = item
         sourceError = null
         lastAction = null
+        availableSources.clear()
         selectedGenres.clear()
-        probeLanguageTags(item)
+        selectedRuntime = null
+        selectedLanguage = null
+        selectedTrailerUrl = null
         genresJob?.cancel()
         genresJob = scope.launch {
-            val genres = try {
-                withContext(Dispatchers.IO) { searchService.fetchGenres(item) }
+            try {
+                val details = withContext(Dispatchers.IO) { searchService.fetchDetails(item) }
+                if (selected == item) {
+                    selectedGenres.clear()
+                    selectedGenres.addAll(details.genres)
+                    selectedRuntime = details.runtimeText
+                    selectedLanguage = details.language
+                    selectedTrailerUrl = details.trailerUrl
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                emptyList()
             }
-            if (selected == item) selectedGenres.addAll(genres)
         }
         if (item.mediaType == "tv") {
             loadSeasons(item)
@@ -253,6 +268,9 @@ class FilmEkleController(
     fun clearSelection() {
         selected = null
         selectedGenres.clear()
+        selectedRuntime = null
+        selectedLanguage = null
+        selectedTrailerUrl = null
         genresJob?.cancel()
         cancelEpisodes()
         lastAction = null
@@ -490,7 +508,34 @@ class FilmEkleController(
             } else {
                 item.title
             }
-            val title = stream.title ?: stream.name ?: fallbackTitle
+            val baseTitle = if (targetEpisode != null) fallbackTitle else item.title
+            val tier = NuvioLanguageFilter.classify(stream)
+            val languageLabel = when (tier) {
+                NuvioLanguageTier.TURKCE_ALTYAZI -> "Alt Yazılı"
+                else -> tier?.label ?: ""
+            }
+            val title = if (languageLabel.isNotBlank()) {
+                "$baseTitle - $languageLabel"
+            } else {
+                stream.title ?: stream.name ?: baseTitle
+            }
+            // Publish the full sorted source list for the player source panel.
+            val sortedSources = synchronized(collected) {
+                collected.toList()
+            }.filter { NuvioLanguageFilter.classify(it.second) != null }
+                .sortedWith(
+                    compareBy<Pair<NuvioScraper, NuvioStream>>(
+                        { NuvioLanguageFilter.classify(it.second)?.ordinal ?: Int.MAX_VALUE },
+                        { -NuvioLanguageFilter.qualityScore(it.second) },
+                        { it.first.name.lowercase(java.util.Locale.ROOT) }
+                    )
+                )
+            availableSources.clear()
+            availableSources.addAll(sortedSources)
+            FilmSourceCache.sources.clear()
+            FilmSourceCache.sources.addAll(sortedSources)
+            FilmSourceCache.currentUrl = stream.url
+            FilmSourceCache.baseTitle = baseTitle
             if (targetEpisode != null) {
                 progressPrefs.edit()
                     .putInt(progressKey(item.id, "season"), targetEpisode.season)
@@ -563,5 +608,19 @@ class FilmEkleController(
         isFindingSource = false
         sourceError = null
         synchronized(collected) { collected.clear() }
+        availableSources.clear()
+        FilmSourceCache.clear()
+    }
+}
+
+object FilmSourceCache {
+    val sources = mutableListOf<Pair<NuvioScraper, NuvioStream>>()
+    var currentUrl: String = ""
+    var baseTitle: String = ""
+
+    fun clear() {
+        sources.clear()
+        currentUrl = ""
+        baseTitle = ""
     }
 }

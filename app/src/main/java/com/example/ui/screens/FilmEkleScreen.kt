@@ -33,6 +33,8 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -265,59 +267,43 @@ private fun FilmGridCard(
                 }
             }
 
-            // Year + rating on the poster.
-            if (year != null || rating != null) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color(0xCC0B0E14))
-                            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color(0xCC0B0E14))
                         )
-                        .padding(horizontal = 7.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (year != null) {
-                        PosterMetaPill(text = year)
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val subtitleParts = buildList {
+                        year?.let { add(it) }
+                        rating?.let { add("★ $it") }
+                        item.genreNames.firstOrNull()?.let { add(it) }
+                        languageLabel(item.originalLanguage)?.let { add(it) }
                     }
-                    if (rating != null) {
-                        Surface(
-                            color = Color(0xCC0B0E14),
-                            shape = AddVideoPillShape
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Star,
-                                    contentDescription = null,
-                                    tint = CoralPrimary,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Text(
-                                    text = rating,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White
-                                )
-                            }
-                        }
+                    if (subtitleParts.isNotEmpty()) {
+                        Text(
+                            text = subtitleParts.joinToString(" • "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
         }
-        Spacer(modifier = Modifier.height(7.dp))
-        Text(
-            text = item.title,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
@@ -432,6 +418,12 @@ private fun FilmDetailView(
                                 tint = colors.primary
                             )
                         }
+                        controller.selectedRuntime?.let { rt ->
+                            MetaBadge(icon = Icons.Rounded.Schedule, text = rt, tint = colors.secondary)
+                        }
+                        controller.selectedLanguage?.let { lang ->
+                            MetaBadge(icon = Icons.Rounded.Language, text = lang, tint = colors.secondary)
+                        }
                     }
 
                     if (controller.selectedGenres.isNotEmpty()) {
@@ -502,6 +494,18 @@ private fun FilmDetailView(
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+
+                    controller.selectedTrailerUrl?.let { trailer ->
+                        OutlinedButton(
+                            onClick = { onPlayNow(trailer, "${item.title} Fragman") },
+                            shape = AddVideoPillShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Fragman", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        }
                     }
 
                     val hasSeriesEpisode = item.mediaType != "tv" || controller.selectedEpisode != null
@@ -797,4 +801,23 @@ private fun GenreChip(text: String) {
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }
+}
+
+
+private fun languageLabel(code: String?): String? = when (code?.lowercase()) {
+    "tr" -> "Türkçe"
+    "en" -> "İngilizce"
+    "fr" -> "Fransızca"
+    "de" -> "Almanca"
+    "es" -> "İspanyolca"
+    "it" -> "İtalyanca"
+    "ja" -> "Japonca"
+    "ko" -> "Korece"
+    "zh" -> "Çince"
+    "ru" -> "Rusça"
+    "pt" -> "Portekizce"
+    "ar" -> "Arapça"
+    "hi" -> "Hintçe"
+    "nl" -> "Felemenkçe"
+    else -> code?.uppercase()
 }

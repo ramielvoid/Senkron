@@ -110,6 +110,8 @@ fun DirectVideoPlayer(
     onTogglePlayPause: (positionMs: Long) -> Unit,
     onSeekTo: (positionMs: Long) -> Unit,
     onProgress: (positionMs: Long, durationMs: Long) -> Unit,
+    onOpenSources: (() -> Unit)? = null,
+    onPlaybackFailed: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -199,6 +201,7 @@ fun DirectVideoPlayer(
                         429 -> "Kaynak yoğun (429). Biraz bekleyip tekrar deneyin."
                         else -> "Video akışı açılamadı. Başka bir kaynak veya bağlantıyı deneyin."
                     }
+                    onPlaybackFailed?.invoke()
                 }
             }
         }
@@ -488,6 +491,24 @@ fun DirectVideoPlayer(
                         )
                     )
             ) {
+                if (onOpenSources != null) {
+                    Surface(
+                        color = Color(0xAA161B26),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onOpenSources() }
+                    ) {
+                        Text(
+                            text = "Kaynak",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
                 // Top-right badge: DIRECT (hidden in fullscreen to keep top-right buttons unobstructed)
                 if (!isFullscreen) {
                     Surface(
