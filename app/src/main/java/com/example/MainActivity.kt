@@ -92,6 +92,9 @@ class MainActivity : ComponentActivity() {
         if (!isInPictureInPictureMode) {
             PipController.inPip.value = false
             PipController.enteringPip = false
+            if (isFinishing) {
+                PipController.stopPlayback?.invoke()
+            }
         }
     }
 
@@ -143,11 +146,18 @@ class MainActivity : ComponentActivity() {
         return builder.build()
     }
 
+    fun updatePipParams() {
+        if (PipController.hasActiveVideo && !isInPictureInPictureMode) {
+            runCatching { setPictureInPictureParams(buildPipParams()) }
+        }
+    }
+
     private fun pipToggleAction(): RemoteAction {
         val intent = Intent(ACTION_PIP_TOGGLE).setPackage(packageName)
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val pendingIntent = PendingIntent.getBroadcast(this, PIP_REQUEST_CODE, intent, flags)
-        val icon = Icon.createWithResource(this, android.R.drawable.ic_media_play)
+        val iconRes = if (PipController.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val icon = Icon.createWithResource(this, iconRes)
         return RemoteAction(icon, "Oynat / Duraklat", "Oynat / Duraklat", pendingIntent)
     }
 

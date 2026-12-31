@@ -7,7 +7,6 @@ import java.util.Locale
 enum class LiveTvCategory(val label: String, val slug: String) {
     ALL("Tüm Kanallar", "tum"),
     ULUSAL("Ulusal", "ulusal"),
-    YEREL("Yerel", "yerel"),
     SPOR("Spor", "spor"),
     BELGESEL("Belgesel", "belgesel"),
     HABER("Haber", "haber"),
@@ -78,9 +77,6 @@ object LiveTvCategories {
     private val aliases: Map<LiveTvCategory, Set<String>> = mapOf(
         LiveTvCategory.ULUSAL to setOf(
             "ulusal", "national", "genel"
-        ),
-        LiveTvCategory.YEREL to setOf(
-            "yerel", "local", "bolgesel", "sehir", "il", "ilce"
         ),
         LiveTvCategory.SPOR to setOf(
             "spor", "sport", "sports", "futbol", "basketbol"

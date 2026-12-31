@@ -488,8 +488,12 @@ fun RoomScreen(
                     DisposableEffect(room.id, room.mediaUrl.isNotBlank(), activity) {
                         val active = room.mediaUrl.isNotBlank()
                         PipController.hasActiveVideo = active
+                        PipController.isPlaying = room.playing
                         PipController.togglePlayPause = if (active) {
                             { viewModel.togglePlayPause(viewModel.localPositionMs.value) }
+                        } else null
+                        PipController.stopPlayback = if (active) {
+                            { if (room.playing) viewModel.togglePlayPause(viewModel.localPositionMs.value) }
                         } else null
                         (activity as? MainActivity)?.updatePipAvailability(active)
                         onDispose {
@@ -497,6 +501,11 @@ fun RoomScreen(
                             PipController.togglePlayPause = null
                             (activity as? MainActivity)?.updatePipAvailability(false)
                         }
+                    }
+
+                    LaunchedEffect(room.playing) {
+                        PipController.isPlaying = room.playing
+                        (activity as? MainActivity)?.updatePipParams()
                     }
 
                     Box(

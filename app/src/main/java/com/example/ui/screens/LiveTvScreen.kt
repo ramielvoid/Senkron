@@ -384,11 +384,6 @@ private fun LiveChannelCard(
                     )
                 }
             }
-            LiveBadge(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(4.dp)
-            )
         }
         Spacer(modifier = Modifier.height(5.dp))
         Text(
