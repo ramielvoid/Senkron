@@ -77,11 +77,13 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -95,7 +97,6 @@ import com.example.ui.theme.ObsidianOverlay
 import com.example.ui.theme.TealSync
 import com.example.youtube.YouTubeClient
 import com.example.youtube.YouTubePlayback
-import com.example.youtube.YouTubeRangeHttpDataSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.io.File
@@ -287,7 +288,7 @@ fun YouTubeDashPlayer(
 
         val result = YouTubeClient.resolve(
             videoId = safeVideoId,
-            cacheDir = context.cacheDir,
+            context = context,
             forceRefresh = force
         )
         if (safeVideoId != lastLoadedVideoId) return@LaunchedEffect
@@ -692,19 +693,16 @@ private const val EXPIRY_SAFETY_MS = 60_000L
 
 @OptIn(UnstableApi::class)
 private fun buildYouTubeMediaSource(context: android.content.Context, playback: YouTubePlayback): MediaSource {
-    // No SimpleCache here: every YouTube read goes straight to the network, so a seek to an
-    // uncached byte offset cannot be slowed down or replayed from cache bookkeeping. The custom
-    // factory rewrites each DataSpec with an exact googlevideo range=start-end parameter in
-    // addition to the HTTP Range header (see YouTubeRangeHttpDataSource).
-    val httpFactory = YouTubeRangeHttpDataSource.Factory(
-        userAgent = playback.userAgent.ifBlank { YouTubeClient.USER_AGENT },
-        defaultRequestProperties = mapOf(
-            "Referer" to "https://www.youtube.com/",
-            "Origin" to "https://www.youtube.com",
-            "Accept-Language" to "tr-TR,tr;q=0.9,en;q=0.8"
-        )
-    )
+    val headers = mutableMapOf<String, String>()
+    headers["Referer"] = "https://www.youtube.com/"
+    headers["Origin"] = "https://www.youtube.com"
+    headers["Accept-Language"] = "tr-TR,tr;q=0.9,en;q=0.8"
+    playback.mediaHeaders.forEach { (k, v) -> headers[k] = v }
+    val httpFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(playback.userAgent.ifBlank { YouTubeClient.USER_AGENT })
+        .setDefaultRequestProperties(headers)
     val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+
     val builder = MediaItem.Builder()
         .setMediaId(playback.videoId)
         .setMediaMetadata(
@@ -722,22 +720,37 @@ private fun buildYouTubeMediaSource(context: android.content.Context, playback: 
         builder.setSubtitleConfigurations(listOf(subConfig))
     }
 
-    if (playback.mpdPath != null) {
-        builder.setUri(Uri.fromFile(File(playback.mpdPath)))
-            .setMimeType(MimeTypes.APPLICATION_MPD)
+    val videoUrl = playback.fallbackUrl
+        ?: throw IllegalStateException("YouTube akışı bulunamadı.")
+    val isHls = playback.fallbackMime == "application/x-mpegURL" || videoUrl.contains(".m3u8", ignoreCase = true)
+    val mediaItem = if (isHls) {
+        builder.setUri(videoUrl).build()
     } else {
-        val fallbackUrl = playback.fallbackUrl
-            ?: throw IllegalStateException("YouTube akışı bulunamadı.")
-        builder.setUri(fallbackUrl)
+        builder.setUri(videoUrl)
             .setMimeType(
                 when (playback.fallbackMime) {
                     "video/webm" -> MimeTypes.VIDEO_WEBM
+                    "audio/mp4" -> MimeTypes.AUDIO_MP4
                     else -> MimeTypes.VIDEO_MP4
                 }
             )
+            .build()
     }
-    return DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(builder.build())
+
+    val videoSource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
+    val audioUrl = playback.audioUrl
+    return if (!audioUrl.isNullOrBlank() && audioUrl != videoUrl && !isHls) {
+        val audioItem = MediaItem.Builder()
+            .setUri(audioUrl)
+            .setMimeType(MimeTypes.AUDIO_MP4)
+            .build()
+        val audioSource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(audioItem)
+        MergingMediaSource(true, videoSource, audioSource)
+    } else {
+        videoSource
+    }
 }
+
 
 @OptIn(UnstableApi::class)
 @Composable

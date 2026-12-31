@@ -43,10 +43,13 @@ data class YouTubePlayback(
     val fallbackMime: String?,
     val subtitlePath: String?,
     val subtitleLanguage: String?,
-    val subtitleLabel: String?
+    val subtitleLabel: String?,
+    val audioUrl: String? = null,
+    val mediaHeaders: Map<String, String> = emptyMap(),
+    val isLive: Boolean = false
 ) {
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
-        YouTubeDashManifest.isExpired(expiresAtMs, nowMs)
+        expiresAtMs <= nowMs
 }
 
 data class YouTubeCacheMeta(

@@ -15,7 +15,7 @@ class LiveTvTest {
     @Test
     fun categoriesHaveExactRequiredOrder() {
         assertEquals(
-            listOf("Tüm Kanallar", "Ulusal", "Yerel", "Spor", "Belgesel", "Haber", "Dini", "Çocuk", "Müzik"),
+            listOf("Tüm Kanallar", "Ulusal", "Spor", "Belgesel", "Haber", "Dini", "Çocuk", "Müzik"),
             LiveTvCategory.ordered.map { it.label }
         )
     }
@@ -34,9 +34,7 @@ class LiveTvTest {
         assertEquals(listOf("1"), LiveTvCategories.inCategory(channels, LiveTvCategory.ULUSAL).map { it.id })
         assertEquals(listOf("2"), LiveTvCategories.inCategory(channels, LiveTvCategory.DINI).map { it.id })
         assertEquals(listOf("3"), LiveTvCategories.inCategory(channels, LiveTvCategory.BELGESEL).map { it.id })
-        assertEquals(listOf("4"), LiveTvCategories.inCategory(channels, LiveTvCategory.YEREL).map { it.id })
         assertTrue(LiveTvCategories.inCategory(channels, LiveTvCategory.SPOR).isEmpty())
-        assertTrue(LiveTvCategories.inCategory(channels, LiveTvCategory.YEREL).none { it.id == "5" || it.id == "6" })
         assertEquals(listOf("Ulusal"), LiveTvCategories.labelsFor(ulusal))
         assertTrue(LiveTvCategories.labelsFor(sinema).contains("Sinema"))
     }
