@@ -6,7 +6,8 @@ data class YouTubeSearchResult(
     val channel: String,
     val durationSeconds: Long,
     val thumbnailUrl: String?,
-    val url: String
+    val url: String,
+    val description: String = ""
 ) {
     val durationLabel: String
         get() {

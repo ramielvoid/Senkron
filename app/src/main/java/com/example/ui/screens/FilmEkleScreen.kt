@@ -18,9 +18,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -121,68 +120,20 @@ fun FilmEkleTabContent(
 private fun FilmSearchView(controller: FilmEkleController) {
     val colors = MaterialTheme.colorScheme
     Column(modifier = Modifier.fillMaxSize()) {
-        // Search input + orange "Ara" button
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = controller.query,
-                onValueChange = { controller.query = it },
-                placeholder = { Text("Film veya dizi ara...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.primary) },
-                trailingIcon = {
-                    if (controller.query.isNotEmpty()) {
-                        IconButton(onClick = { controller.query = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Aramayı temizle", tint = colors.onSurfaceVariant)
-                        }
-                    }
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { controller.search() }),
-                shape = AddVideoPillShape,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.primary,
-                    unfocusedBorderColor = colors.primary,
-                    focusedContainerColor = colors.surfaceContainerLowest,
-                    unfocusedContainerColor = colors.surfaceContainerLowest,
-                    focusedTextColor = colors.onSurface,
-                    unfocusedTextColor = colors.onSurface,
-                    focusedPlaceholderColor = colors.onSurfaceVariant,
-                    unfocusedPlaceholderColor = colors.onSurfaceVariant
-                ),
-                modifier = Modifier.weight(1f)
-            )
-            Button(
-                onClick = { controller.search() },
-                enabled = !controller.isSearching,
-                shape = AddVideoPillShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = colors.onPrimary
-                ),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
-                modifier = Modifier.height(52.dp)
-            ) {
-                Text("Ara", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            }
-        }
+        AddVideoSearchRow(
+            value = controller.query,
+            onValueChange = { controller.query = it },
+            onClear = { controller.onQueryCleared() },
+            placeholder = "Film veya dizi ara...",
+            testTagInput = "film_search_input",
+            testTagButton = "film_search_button",
+            searchEnabled = !controller.isSearching,
+            onSearch = { controller.search() }
+        )
 
         when {
             controller.isSearching -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(color = colors.primary)
-                        Text("Aranıyor...", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
+                AddVideoLoadingBox(if (controller.isTrending) "Trend filmler yükleniyor..." else "Aranıyor...")
             }
 
             controller.searchError != null -> {
@@ -204,7 +155,7 @@ private fun FilmSearchView(controller: FilmEkleController) {
                             textAlign = TextAlign.Center
                         )
                         Surface(color = colors.secondaryContainer, shape = AddVideoPillShape) {
-                            TextButton(onClick = { controller.search() }) {
+                            TextButton(onClick = { controller.refresh() }) {
                                 Text("Tekrar Dene", color = colors.secondary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                             }
                         }
@@ -233,129 +184,40 @@ private fun FilmSearchView(controller: FilmEkleController) {
             }
 
             else -> {
-                // Results header: fire icon, title, count badge, refresh
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.LocalFireDepartment,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Text(
-                        text = "Arama Sonuçları",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Surface(
-                        color = colors.secondaryContainer,
-                        shape = AddVideoPillShape
-                    ) {
-                        Text(
-                            text = "${controller.searchResults.size}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                    IconButton(onClick = { controller.search() }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Yenile", tint = colors.onSurfaceVariant)
-                    }
-                }
+                AddVideoResultsHeader(
+                    title = if (controller.isTrending) "Trend Filmler" else "Arama Sonuçları",
+                    count = controller.searchResults.size,
+                    onRefresh = { controller.refresh() },
+                    refreshEnabled = !controller.isSearching
+                )
 
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                LazyColumn(
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     itemsIndexed(
                         items = controller.searchResults,
                         key = { index, item -> "${item.mediaType}_${item.id}_$index" }
                     ) { _, item ->
-                        SearchResultCard(item = item, onClick = { controller.select(item) })
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchResultCard(item: TmdbSearchItem, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        color = colors.surfaceContainerHigh,
-        shape = AddVideoCardShape,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(0.67f)
-            .clip(AddVideoCardShape)
-            .clickable(onClick = onClick)
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (!item.posterPath.isNullOrBlank()) {
-                AsyncImage(
-                    model = "https://image.tmdb.org/t/p/w342${item.posterPath}",
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Movie, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(40.dp))
-                }
-            }
-
-            // Dark gradient at the bottom with title + year/type
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                colors.surfaceContainerLowest.copy(alpha = 0.7f),
-                                colors.surfaceContainerLowest.copy(alpha = 0.95f)
-                            )
+                        val year = item.releaseDate?.take(4)?.takeIf { it.length == 4 }
+                        val rating = if (item.voteAverage > 0.0) {
+                            String.format(java.util.Locale.ROOT, "%.1f", item.voteAverage)
+                        } else {
+                            null
+                        }
+                        val meta = listOfNotNull(year, rating).joinToString(" • ")
+                        AddVideoMediaRow(
+                            title = item.title,
+                            meta = meta,
+                            thumbnailModel = item.posterPath?.let { "https://image.tmdb.org/t/p/w342$it" },
+                            fallbackIcon = Icons.Rounded.Movie,
+                            onClick = { controller.select(item) },
+                            testTag = "film_result_${item.id}",
+                            thumbnailWidth = 44.dp,
+                            thumbnailHeight = 62.dp
                         )
-                    )
-            )
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val year = item.releaseDate?.take(4)?.takeIf { it.length == 4 }
-                val meta = listOfNotNull(year, if (item.mediaType == "tv") "Dizi" else "Film")
-                if (meta.isNotEmpty()) {
-                    Text(
-                        text = meta.joinToString(" • "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    }
                 }
             }
         }
@@ -549,7 +411,7 @@ private fun FilmDetailView(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Hemen Oynat",
+                            text = "Oynat",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
                         )

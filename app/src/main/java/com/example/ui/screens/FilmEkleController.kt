@@ -82,6 +82,13 @@ class FilmEkleController(
 
     var mediaTypeFilter by mutableStateOf("all") // all, movie, tv
 
+    var isTrending by mutableStateOf(false)
+        private set
+
+    private var searchJob: Job? = null
+    private var searchToken = 0
+    private val trendingCache = mutableListOf<TmdbSearchItem>()
+
     private var autoPickJob: Job? = null
     private var autoPickToken = 0
     private var genresJob: Job? = null
@@ -98,6 +105,7 @@ class FilmEkleController(
 
     init {
         loadManifest()
+        loadTrending()
     }
 
     fun loadManifest(force: Boolean = false) {
@@ -134,26 +142,78 @@ class FilmEkleController(
 
     fun search() {
         val q = query.trim()
-        if (q.isBlank()) return
-        scope.launch {
-            isSearching = true
-            searchError = null
-            searchResults.clear()
-            cancelAutoPick()
-            cancelEpisodes()
-            selected = null
-            selectedGenres.clear()
-            lastAction = null
+        if (q.isBlank()) {
+            loadTrending()
+            return
+        }
+        beginListLoad(isTrending = false)
+        val token = searchToken
+        searchJob = scope.launch {
             try {
                 val items = withContext(Dispatchers.IO) { searchService.search(q, mediaTypeFilter) }
+                if (token != searchToken) return@launch
                 searchResults.addAll(items)
                 if (items.isEmpty()) searchError = "Sonuç bulunamadı"
-            } catch (e: Exception) {
-                searchError = e.message ?: "Arama hatası"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (token == searchToken) searchError = e.message ?: "Arama hatası"
             } finally {
-                isSearching = false
+                if (token == searchToken) isSearching = false
             }
         }
+    }
+
+    /** Loads TMDB trending movies (tr-TR); uses the cached list unless [force] is true. */
+    fun loadTrending(force: Boolean = false) {
+        beginListLoad(isTrending = true)
+        if (!force && trendingCache.isNotEmpty()) {
+            searchResults.addAll(trendingCache)
+            isSearching = false
+            searchError = null
+            return
+        }
+        val token = searchToken
+        searchJob = scope.launch {
+            try {
+                val items = withContext(Dispatchers.IO) { searchService.trendingMovies() }
+                if (token != searchToken) return@launch
+                trendingCache.clear()
+                trendingCache.addAll(items)
+                searchResults.addAll(items)
+                if (items.isEmpty()) searchError = "Trend film bulunamadı"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (token == searchToken) searchError = e.message ?: "Trend filmler yüklenemedi"
+            } finally {
+                if (token == searchToken) isSearching = false
+            }
+        }
+    }
+
+    fun refresh() {
+        if (query.isBlank()) loadTrending(force = true) else search()
+    }
+
+    fun onQueryCleared() {
+        query = ""
+        loadTrending()
+    }
+
+    private fun beginListLoad(isTrending: Boolean) {
+        searchToken += 1
+        searchJob?.cancel()
+        searchJob = null
+        this.isTrending = isTrending
+        isSearching = true
+        searchError = null
+        searchResults.clear()
+        cancelAutoPick()
+        cancelEpisodes()
+        selected = null
+        selectedGenres.clear()
+        lastAction = null
     }
 
     fun select(item: TmdbSearchItem) {

@@ -1,8 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,34 +16,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,16 +41,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.data.MediaUrlParser
 import com.example.youtube.YouTubeSearchResult
 
 @Composable
@@ -95,80 +81,22 @@ fun YouTubeSearchTabContent(
 private fun YouTubeSearchView(controller: YouTubeSearchController) {
     val colors = MaterialTheme.colorScheme
     Column(modifier = Modifier.fillMaxSize()) {
-        // Search input + orange "Ara" button, same language as Film Ekle search
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = controller.query,
-                onValueChange = { controller.query = it },
-                placeholder = { Text("YouTube'da video ara...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.primary) },
-                trailingIcon = {
-                    if (controller.query.isNotEmpty()) {
-                        IconButton(onClick = { controller.query = "" }) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = "Aramayı temizle",
-                                tint = colors.onSurfaceVariant
-                            )
-                        }
-                    }
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { controller.search() }),
-                shape = AddVideoPillShape,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.primary,
-                    unfocusedBorderColor = colors.primary,
-                    focusedContainerColor = colors.surfaceContainerLowest,
-                    unfocusedContainerColor = colors.surfaceContainerLowest,
-                    focusedTextColor = colors.onSurface,
-                    unfocusedTextColor = colors.onSurface,
-                    focusedPlaceholderColor = colors.onSurfaceVariant,
-                    unfocusedPlaceholderColor = colors.onSurfaceVariant
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("youtube_search_input")
-            )
-            Button(
-                onClick = { controller.search() },
-                enabled = !controller.isSearching && controller.query.isNotBlank(),
-                shape = AddVideoPillShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = colors.onPrimary
-                ),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
-                modifier = Modifier
-                    .height(52.dp)
-                    .testTag("youtube_search_button")
-            ) {
-                Text("Ara", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            }
-        }
+        AddVideoSearchRow(
+            value = controller.query,
+            onValueChange = { controller.onQueryChanged(it) },
+            onClear = { controller.onQueryChanged("") },
+            placeholder = "YouTube'da video ara...",
+            testTagInput = "youtube_search_input",
+            testTagButton = "youtube_search_button",
+            searchEnabled = !controller.isSearching,
+            onSearch = { controller.search() }
+        )
 
         when {
             controller.isSearching -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(color = colors.primary)
-                        Text(
-                            "Aranıyor...",
-                            color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
+                AddVideoLoadingBox(
+                    if (controller.isTrending) "Trend videolar yükleniyor..." else "Aranıyor..."
+                )
             }
 
             controller.searchError != null -> {
@@ -195,7 +123,7 @@ private fun YouTubeSearchView(controller: YouTubeSearchController) {
                             textAlign = TextAlign.Center
                         )
                         Surface(color = colors.secondaryContainer, shape = AddVideoPillShape) {
-                            TextButton(onClick = { controller.search() }) {
+                            TextButton(onClick = { controller.refresh() }) {
                                 Text(
                                     "Tekrar Dene",
                                     color = colors.secondary,
@@ -229,131 +157,39 @@ private fun YouTubeSearchView(controller: YouTubeSearchController) {
             }
 
             else -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.LocalFireDepartment,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Text(
-                        text = "Arama Sonuçları",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Surface(
-                        color = colors.secondaryContainer,
-                        shape = AddVideoPillShape
-                    ) {
-                        Text(
-                            text = "${controller.results.size}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                    IconButton(onClick = { controller.search() }) {
-                        Icon(
-                            Icons.Rounded.Refresh,
-                            contentDescription = "Yenile",
-                            tint = colors.onSurfaceVariant
-                        )
-                    }
-                }
+                AddVideoResultsHeader(
+                    title = if (controller.isTrending) "Trend Videolar" else "Arama Sonuçları",
+                    count = controller.results.size,
+                    onRefresh = { controller.refresh() },
+                    refreshEnabled = !controller.isSearching
+                )
 
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                LazyColumn(
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     itemsIndexed(
                         items = controller.results,
                         key = { index, item -> "${item.videoId}_$index" }
                     ) { _, item ->
-                        YouTubeResultCard(item = item, onClick = { controller.select(item) })
+                        val title = item.title.trim().ifBlank { "YouTube videosu" }
+                        val channel = item.channel.trim().takeIf { it.isNotBlank() }
+                        val duration = if (item.durationSeconds > 0L) item.durationLabel else null
+                        val meta = listOfNotNull(channel, duration).joinToString(" • ")
+                        AddVideoMediaRow(
+                            title = title,
+                            meta = meta,
+                            thumbnailModel = item.thumbnailUrl?.takeIf { it.isNotBlank() }
+                                ?: MediaUrlParser.youtubeThumbnailUrl(item.videoId),
+                            fallbackIcon = Icons.Rounded.SmartDisplay,
+                            onClick = { controller.select(item) },
+                            testTag = "youtube_result_${item.videoId}",
+                            thumbnailWidth = 96.dp,
+                            thumbnailHeight = 56.dp
+                        )
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun YouTubeResultCard(
-    item: YouTubeSearchResult,
-    onClick: () -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        color = colors.surfaceContainerHigh,
-        shape = AddVideoCardShape,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(16f / 10f)
-            .clip(AddVideoCardShape)
-            .clickable(onClick = onClick)
-            .testTag("youtube_result_${item.videoId}")
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (!item.thumbnailUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = item.thumbnailUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Rounded.SmartDisplay,
-                        contentDescription = null,
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(40.dp)
-                    )
-                }
-            }
-
-            // Dark gradient at the bottom with the video name, same as Film Ekle cards
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                colors.surfaceContainerLowest.copy(alpha = 0.7f),
-                                colors.surfaceContainerLowest.copy(alpha = 0.95f)
-                            )
-                        )
-                    )
-            )
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = item.title.trim().ifBlank { "YouTube videosu" },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }
@@ -408,10 +244,12 @@ private fun YouTubeDetailView(
                     .aspectRatio(16f / 9f)
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    if (!item.thumbnailUrl.isNullOrBlank()) {
+                    val thumbnail = item.thumbnailUrl?.takeIf { it.isNotBlank() }
+                        ?: MediaUrlParser.youtubeThumbnailUrl(item.videoId)
+                    if (!thumbnail.isNullOrBlank()) {
                         AsyncImage(
-                            model = item.thumbnailUrl,
-                            contentDescription = item.title,
+                            model = thumbnail,
+                            contentDescription = displayTitle,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -458,6 +296,14 @@ private fun YouTubeDetailView(
                             tint = colors.primary
                         )
                     }
+                }
+
+                if (item.description.isNotBlank()) {
+                    Text(
+                        text = item.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))

@@ -191,21 +191,68 @@ class YouTubeSearchTest {
     }
 
     @Test
-    fun emptyQueryDoesNotStartSearch() = runTest {
+    fun emptyQueryLoadsTrendingInsteadOfSearch() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = CoroutineScope(dispatcher + SupervisorJob())
-        var calls = 0
-        val controller = YouTubeSearchController(scope) {
-            calls += 1
-            Result.success(emptyList())
-        }
+        var searchCalls = 0
+        var trendingCalls = 0
+        val controller = YouTubeSearchController(
+            scope = scope,
+            trendingProvider = {
+                trendingCalls += 1
+                Result.success(listOf(result("ccccccccccc", "Trend Video")))
+            },
+            searchProvider = {
+                searchCalls += 1
+                Result.success(emptyList())
+            }
+        )
         controller.query = "   "
         controller.search()
         advanceUntilIdle()
 
-        assertEquals(0, calls)
-        assertFalse(controller.isSearching)
+        assertEquals(0, searchCalls)
+        assertEquals(1, trendingCalls)
+        assertTrue(controller.isTrending)
+        assertEquals(listOf("ccccccccccc"), controller.results.map { it.videoId })
         assertNull(controller.searchError)
+        assertFalse(controller.isSearching)
+    }
+
+    @Test
+    fun ensureTrendingLoadedFetchesOnceAndSearchSwitchesToResults() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(dispatcher + SupervisorJob())
+        var trendingCalls = 0
+        val controller = YouTubeSearchController(
+            scope = scope,
+            trendingProvider = {
+                trendingCalls += 1
+                Result.success(listOf(result("ccccccccccc", "Trend Video")))
+            },
+            searchProvider = { Result.success(listOf(result("aaaaaaaaaaa", "Arama Sonucu"))) }
+        )
+        controller.ensureTrendingLoaded()
+        advanceUntilIdle()
+        assertTrue(controller.isTrending)
+        assertEquals(listOf("ccccccccccc"), controller.results.map { it.videoId })
+
+        controller.ensureTrendingLoaded()
+        advanceUntilIdle()
+        assertEquals(1, trendingCalls)
+
+        controller.query = "arama"
+        controller.search()
+        advanceUntilIdle()
+        assertFalse(controller.isTrending)
+        assertEquals(listOf("aaaaaaaaaaa"), controller.results.map { it.videoId })
+
+        // Clearing the query returns to the cached trending list without another request.
+        controller.onQueryChanged("")
+        advanceUntilIdle()
+        assertTrue(controller.isTrending)
+        assertEquals(listOf("ccccccccccc"), controller.results.map { it.videoId })
+        assertEquals(1, trendingCalls)
     }
 
     @Test

@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.content.Context
+import android.os.Build
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -24,9 +26,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -66,6 +67,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,12 +82,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.Friendship
@@ -114,7 +119,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private enum class AddVideoTab(val label: String) {
-    FILM_EKLE("Film izle"),
+    FILM_EKLE("Film & Dizi"),
     YOUTUBE("YouTube"),
     LINK_EKLE("Link Ekle")
 }
@@ -145,6 +150,12 @@ fun AddVideoSheet(
         YouTubeSearchController(scope = scope)
     }
 
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == AddVideoTab.YOUTUBE) {
+            youtubeSearchController.ensureTrendingLoaded()
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -153,6 +164,9 @@ fun AddVideoSheet(
         contentColor = MaterialTheme.colorScheme.onSurface,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
     ) {
+        // Keep the sheet window full-screen under the IME so the dark sheet surface reaches the
+        // bottom of the display; the content column pads itself above the keyboard.
+        SheetSoftInputFix()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -254,6 +268,24 @@ fun AddVideoSheet(
     }
 }
 
+@Composable
+private fun SheetSoftInputFix() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            var node: android.view.View? = view
+            while (node != null) {
+                if (node is DialogWindowProvider) {
+                    node.window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+                    break
+                }
+                node = node.parent as? android.view.View
+            }
+        }
+        onDispose { }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LinkEkleTabContent(
@@ -289,7 +321,7 @@ private fun LinkEkleTabContent(
         onUrlChange(newUrl)
     }
 
-    fun searchLink() {
+    fun searchLink(force: Boolean = false) {
         val cleaned = url.trim()
         if (cleaned.isEmpty()) return
         lookupToken += 1
@@ -312,11 +344,11 @@ private fun LinkEkleTabContent(
             isLoading = false
             return
         }
-        // Resolve real title/channel/duration for YouTube links (NewPipe, oEmbed fallback).
+        // Resolve real title/channel/duration/description for YouTube links (NewPipe, oEmbed fallback).
         isLoading = true
         lookupJob = scope.launch {
             val metadata = try {
-                YouTubeClient.fetchLinkPreview(youtubeId)
+                YouTubeClient.fetchLinkPreview(youtubeId, force = force)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -327,7 +359,8 @@ private fun LinkEkleTabContent(
                 result = parsed.copy(
                     title = meta.title,
                     channel = meta.channel.takeIf { it.isNotBlank() },
-                    durationSeconds = meta.durationSeconds
+                    durationSeconds = meta.durationSeconds,
+                    description = meta.description.takeIf { it.isNotBlank() }
                 )
                 searchError = null
             }.onFailure { err ->
@@ -344,76 +377,20 @@ private fun LinkEkleTabContent(
 
     Column(modifier = modifier.fillMaxSize()) {
         if (selected == null) {
-            // Orange-bordered link box + orange "Ara" button, same row as Film/YouTube tabs.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { updateUrl(it) },
-                    placeholder = { Text("Video bağlantısını yapıştır...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null, tint = colors.primary) },
-                    trailingIcon = {
-                        if (url.isNotEmpty()) {
-                            IconButton(onClick = { updateUrl("") }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Bağlantıyı temizle", tint = colors.onSurfaceVariant)
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { searchLink() }),
-                    shape = AddVideoPillShape,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.primary,
-                        unfocusedBorderColor = colors.primary,
-                        focusedContainerColor = colors.surfaceContainerLowest,
-                        unfocusedContainerColor = colors.surfaceContainerLowest,
-                        focusedTextColor = colors.onSurface,
-                        unfocusedTextColor = colors.onSurface,
-                        focusedPlaceholderColor = colors.onSurfaceVariant,
-                        unfocusedPlaceholderColor = colors.onSurfaceVariant
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("video_url_input")
-                )
-                Button(
-                    onClick = { searchLink() },
-                    enabled = !isLoading && url.isNotBlank(),
-                    shape = AddVideoPillShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primary,
-                        contentColor = colors.onPrimary
-                    ),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
-                    modifier = Modifier
-                        .height(52.dp)
-                        .testTag("link_search_button")
-                ) {
-                    Text("Ara", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                }
-            }
+            AddVideoSearchRow(
+                value = url,
+                onValueChange = { updateUrl(it) },
+                onClear = { updateUrl("") },
+                placeholder = "Video bağlantısını yapıştır...",
+                testTagInput = "video_url_input",
+                testTagButton = "link_search_button",
+                searchEnabled = !isLoading,
+                onSearch = { searchLink() }
+            )
 
             when {
                 isLoading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            CircularProgressIndicator(color = colors.primary)
-                            Text(
-                                "Video bilgileri alınıyor...",
-                                color = colors.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                    }
+                    AddVideoLoadingBox("Video bilgileri alınıyor...")
                 }
 
                 result == null -> {
@@ -455,6 +432,12 @@ private fun LinkEkleTabContent(
                 else -> {
                     val current = result
                     if (current != null) {
+                        AddVideoResultsHeader(
+                            title = "Arama Sonuçları",
+                            count = 1,
+                            onRefresh = { searchLink(force = true) },
+                            refreshEnabled = !isLoading
+                        )
                         if (searchError != null) {
                             Text(
                                 text = searchError ?: "",
@@ -463,20 +446,32 @@ private fun LinkEkleTabContent(
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                             )
                         }
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        LazyColumn(
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(
                                 items = listOf(current),
                                 key = { it.canonicalUrl }
                             ) { item ->
-                                LinkResultCard(
-                                    parsed = item,
-                                    onClick = { selectedUrl = item.canonicalUrl }
+                                val displayTitle = item.title.trim().ifBlank { "Video" }
+                                val channel = item.channel?.takeIf { it.isNotBlank() }
+                                val duration = if (item.youtubeId != null || item.durationSeconds > 0L) {
+                                    linkDurationLabel(item.durationSeconds)
+                                } else {
+                                    null
+                                }
+                                val meta = listOfNotNull(channel, duration).joinToString(" • ")
+                                AddVideoMediaRow(
+                                    title = displayTitle,
+                                    meta = meta,
+                                    thumbnailModel = MediaUrlParser.youtubeThumbnailUrl(item.youtubeId),
+                                    fallbackIcon = if (item.youtubeId != null) Icons.Rounded.SmartDisplay else Icons.Rounded.Movie,
+                                    onClick = { selectedUrl = item.canonicalUrl },
+                                    testTag = "link_result_card",
+                                    thumbnailWidth = 96.dp,
+                                    thumbnailHeight = 56.dp
                                 )
                             }
                         }
@@ -505,89 +500,6 @@ private fun linkDurationLabel(seconds: Long): String {
         String.format(java.util.Locale.ROOT, "%d:%02d:%02d", h, m, s)
     } else {
         String.format(java.util.Locale.ROOT, "%d:%02d", m, s)
-    }
-}
-
-@Composable
-private fun LinkResultCard(
-    parsed: ParsedMedia,
-    onClick: () -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    val thumbnail = MediaUrlParser.youtubeThumbnailUrl(parsed.youtubeId)
-    val displayTitle = parsed.title.trim().ifBlank { "Video" }
-    val channel = parsed.channel?.takeIf { it.isNotBlank() }
-    val duration = parsed.durationSeconds.takeIf { it > 0L }?.let { linkDurationLabel(it) }
-    Surface(
-        color = colors.surfaceContainerHigh,
-        shape = AddVideoCardShape,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(16f / 10f)
-            .clip(AddVideoCardShape)
-            .clickable(onClick = onClick)
-            .testTag("link_result_card")
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (!thumbnail.isNullOrBlank()) {
-                AsyncImage(
-                    model = thumbnail,
-                    contentDescription = displayTitle,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Rounded.Movie,
-                        contentDescription = null,
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(40.dp)
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                colors.surfaceContainerLowest.copy(alpha = 0.7f),
-                                colors.surfaceContainerLowest.copy(alpha = 0.95f)
-                            )
-                        )
-                    )
-            )
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = displayTitle,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val meta = listOfNotNull(channel, duration).joinToString(" • ")
-                if (meta.isNotBlank()) {
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -694,6 +606,15 @@ private fun LinkDetailView(
                             tint = colors.primary
                         )
                     }
+                }
+
+                val description = parsed.description?.takeIf { it.isNotBlank() }
+                if (description != null) {
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant
+                    )
                 }
 
                 SourceTypeBadge(parsed.sourceType)

@@ -14,12 +14,17 @@ import kotlinx.coroutines.launch
 @Stable
 class YouTubeSearchController(
     private val scope: CoroutineScope,
+    private val trendingProvider: suspend () -> Result<List<YouTubeSearchResult>> = {
+        YouTubeClient.trending()
+    },
     private val searchProvider: suspend (String) -> Result<List<YouTubeSearchResult>> = { q ->
         YouTubeClient.search(q)
     }
 ) {
     var query by mutableStateOf("")
     var isSearching by mutableStateOf(false)
+        private set
+    var isTrending by mutableStateOf(false)
         private set
     var searchError by mutableStateOf<String?>(null)
         private set
@@ -30,6 +35,8 @@ class YouTubeSearchController(
 
     private var searchJob: Job? = null
     private var searchToken = 0
+    private var trendingCache: List<YouTubeSearchResult> = emptyList()
+    private var trendingLoaded = false
 
     fun select(item: YouTubeSearchResult) {
         selected = item
@@ -39,14 +46,31 @@ class YouTubeSearchController(
         selected = null
     }
 
+    /** Loads trending videos the first time the YouTube tab is opened. */
+    fun ensureTrendingLoaded() {
+        if (isSearching || query.isNotBlank() || selected != null) return
+        if (trendingLoaded) {
+            showTrending()
+            return
+        }
+        loadTrending(force = false)
+    }
+
+    fun onQueryChanged(newQuery: String) {
+        query = newQuery
+        if (newQuery.isBlank() && selected == null) {
+            if (trendingLoaded) showTrending() else ensureTrendingLoaded()
+        }
+    }
+
     fun search() {
         val cleaned = query.trim()
-        if (cleaned.isEmpty()) return
-        val token = ++searchToken
-        searchJob?.cancel()
-        selected = null
-        isSearching = true
-        searchError = null
+        if (cleaned.isEmpty()) {
+            loadTrending(force = false)
+            return
+        }
+        branchStart(isTrending = false)
+        val token = searchToken
         searchJob = scope.launch {
             try {
                 val outcome = try {
@@ -70,7 +94,6 @@ class YouTubeSearchController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                // Any unexpected failure becomes a visible error state instead of a crash.
                 if (token == searchToken) {
                     results = emptyList()
                     searchError = e.message?.takeIf { it.isNotBlank() }
@@ -83,5 +106,80 @@ class YouTubeSearchController(
                 }
             }
         }
+    }
+
+    fun refresh() {
+        if (isTrending && query.isBlank()) loadTrending(force = true) else search()
+    }
+
+    fun loadTrending(force: Boolean = false) {
+        branchStart(isTrending = true)
+        if (!force && trendingLoaded) {
+            results = trendingCache
+            isSearching = false
+            searchError = if (trendingCache.isEmpty()) "Trend video bulunamadı." else null
+            return
+        }
+        val token = searchToken
+        searchJob = scope.launch {
+            try {
+                val outcome = try {
+                    trendingProvider()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Result.failure(e)
+                }
+                if (token != searchToken) return@launch
+                outcome
+                    .onSuccess { list ->
+                        val unique = list.distinctBy { it.videoId }
+                        trendingCache = unique
+                        trendingLoaded = true
+                        results = unique
+                        searchError = if (unique.isEmpty()) "Trend video bulunamadı." else null
+                    }
+                    .onFailure { err ->
+                        if (trendingCache.isNotEmpty()) {
+                            results = trendingCache
+                            searchError = null
+                        } else {
+                            results = emptyList()
+                            searchError = err.message?.takeIf { it.isNotBlank() }
+                                ?: "Trend videolar yüklenemedi."
+                        }
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (token == searchToken) {
+                    results = emptyList()
+                    searchError = e.message?.takeIf { it.isNotBlank() }
+                        ?: "Trend videolar yüklenemedi."
+                }
+            } finally {
+                if (token == searchToken) {
+                    isSearching = false
+                    searchJob = null
+                }
+            }
+        }
+    }
+
+    private fun showTrending() {
+        branchStart(isTrending = true)
+        results = trendingCache
+        isSearching = false
+        searchError = if (trendingCache.isEmpty()) "Trend video bulunamadı." else null
+    }
+
+    private fun branchStart(isTrending: Boolean) {
+        searchToken += 1
+        searchJob?.cancel()
+        searchJob = null
+        this.isTrending = isTrending
+        selected = null
+        isSearching = true
+        searchError = null
     }
 }

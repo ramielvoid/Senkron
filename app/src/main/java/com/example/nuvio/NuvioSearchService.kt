@@ -64,6 +64,38 @@ class NuvioSearchService(
         }
     }
 
+    /** Trending movies from TMDB (tr-TR) shown when the Film & Dizi tab opens empty. */
+    suspend fun trendingMovies(): List<TmdbSearchItem> {
+        val url = "https://api.themoviedb.org/3/trending/movie/week?api_key=$tmdbKey&language=tr-TR&page=1"
+        val req = okhttp3.Request.Builder().url(url).build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("TMDB HTTP ${resp.code}")
+            val body = resp.body?.string() ?: return emptyList()
+            val root = JSONObject(body)
+            val arr = root.optJSONArray("results") ?: JSONArray()
+            val out = mutableListOf<TmdbSearchItem>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val title = o.optString("title")
+                if (title.isBlank()) continue
+                out.add(
+                    TmdbSearchItem(
+                        id = o.optInt("id"),
+                        title = title,
+                        originalTitle = o.optString("original_title"),
+                        overview = o.optString("overview"),
+                        posterPath = o.optString("poster_path").takeIf { it.isNotBlank() },
+                        backdropPath = o.optString("backdrop_path").takeIf { it.isNotBlank() },
+                        releaseDate = o.optString("release_date"),
+                        mediaType = "movie",
+                        voteAverage = o.optDouble("vote_average", 0.0)
+                    )
+                )
+            }
+            return out
+        }
+    }
+
     suspend fun fetchGenres(item: TmdbSearchItem): List<String> {
         val url = "https://api.themoviedb.org/3/${item.mediaType}/${item.id}?api_key=$tmdbKey&language=tr-TR"
         val req = okhttp3.Request.Builder().url(url).build()

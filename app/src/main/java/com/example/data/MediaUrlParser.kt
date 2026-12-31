@@ -9,7 +9,8 @@ data class ParsedMedia(
     val title: String,
     val youtubeId: String? = null,
     val channel: String? = null,
-    val durationSeconds: Long = 0L
+    val durationSeconds: Long = 0L,
+    val description: String? = null
 )
 
 object MediaUrlParser {

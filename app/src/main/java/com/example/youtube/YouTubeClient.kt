@@ -209,7 +209,8 @@ object YouTubeClient {
                             durationSeconds = item.duration,
                             thumbnailUrl = item.thumbnails.orEmpty()
                                 .maxByOrNull { it.width.toLong() * it.height.toLong() }
-                                ?.url
+                                ?.url,
+                            description = item.shortDescription.orEmpty()
                         )
                     }.getOrNull()
                 }
@@ -233,7 +234,8 @@ object YouTubeClient {
         rawTitle: String?,
         rawChannel: String?,
         durationSeconds: Long,
-        thumbnailUrl: String?
+        thumbnailUrl: String?,
+        description: String = ""
     ): YouTubeSearchResult? {
         val videoId = MediaUrlParser.extractYouTubeId(rawUrl.orEmpty()) ?: return null
         if (!MediaUrlParser.isSafeYouTubeId(videoId)) return null
@@ -243,8 +245,72 @@ object YouTubeClient {
             channel = rawChannel.orEmpty().trim().take(100),
             durationSeconds = durationSeconds.coerceAtLeast(0L),
             thumbnailUrl = thumbnailUrl?.trim()?.takeIf { it.isNotBlank() },
-            url = "https://www.youtube.com/watch?v=$videoId"
+            url = "https://www.youtube.com/watch?v=$videoId",
+            description = cleanDescription(description)
         )
+    }
+
+    private fun cleanDescription(raw: String?): String {
+        val text = raw.orEmpty()
+            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("<[^>]*>"), " ")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace(Regex("[ \\t]+"), " ")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+        return text.take(600)
+    }
+
+    /**
+     * YouTube trending videos for the configured country/language (tr/TR by default).
+     */
+    suspend fun trending(): Result<List<YouTubeSearchResult>> = withContext(Dispatchers.IO) {
+        try {
+            ensureNewPipe()
+            val kioskList = ServiceList.YouTube.kioskList
+            kioskList.forceLocalization(SEARCH_LOCALIZATION)
+            kioskList.forceContentCountry(SEARCH_COUNTRY)
+            val extractor = try {
+                kioskList.defaultKioskExtractor
+            } catch (e: ExtractionException) {
+                throw IOException(e.message ?: "Trend videolar başlatılamadı.", e)
+            }
+            extractor.forceLocalization(SEARCH_LOCALIZATION)
+            extractor.forceContentCountry(SEARCH_COUNTRY)
+            val info = try {
+                extractor.fetchPage()
+                extractor.initialPage
+            } catch (e: ExtractionException) {
+                throw IOException(e.message ?: "Trend videolar alınamadı.", e)
+            }
+            val mapped = info.items.orEmpty()
+                .filterIsInstance<StreamInfoItem>()
+                .mapNotNull { item ->
+                    runCatching {
+                        buildSearchResult(
+                            rawUrl = item.url,
+                            rawTitle = item.name,
+                            rawChannel = item.uploaderName,
+                            durationSeconds = item.duration,
+                            thumbnailUrl = item.thumbnails.orEmpty()
+                                .maxByOrNull { it.width.toLong() * it.height.toLong() }
+                                ?.url,
+                            description = item.shortDescription.orEmpty()
+                        )
+                    }.getOrNull()
+                }
+                .distinctBy { it.videoId }
+                .take(MAX_SEARCH_RESULTS)
+            Result.success(mapped)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
     }
 
     /**
@@ -252,10 +318,11 @@ object YouTubeClient {
      * real result card instead of the old placeholder title. NewPipe stream info is tried first,
      * then YouTube oEmbed as a lightweight fallback.
      */
-    suspend fun fetchLinkPreview(videoId: String): Result<YouTubeSearchResult> = withContext(Dispatchers.IO) {
+    suspend fun fetchLinkPreview(videoId: String, force: Boolean = false): Result<YouTubeSearchResult> = withContext(Dispatchers.IO) {
         if (!MediaUrlParser.isSafeYouTubeId(videoId)) {
             return@withContext Result.failure(IllegalArgumentException("Geçersiz YouTube video kimliği."))
         }
+        if (force) linkPreviewCache.remove(videoId)
         linkPreviewCache[videoId]?.let { cached ->
             return@withContext Result.success(cached)
         }
@@ -279,7 +346,8 @@ object YouTubeClient {
                 channel = channel,
                 durationSeconds = info.duration.coerceAtLeast(0L),
                 thumbnailUrl = thumbnail,
-                url = "https://www.youtube.com/watch?v=$videoId"
+                url = "https://www.youtube.com/watch?v=$videoId",
+                description = cleanDescription(info.description?.content)
             )
             linkPreviewCache[videoId] = result
             Result.success(result)
