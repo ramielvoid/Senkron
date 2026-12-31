@@ -15,6 +15,8 @@ enum class NuvioLanguageTier(val label: String) {
  */
 object NuvioLanguageFilter {
 
+    private val QUALITY_REGEX = Regex("""(?<!\d)(2160|1440|1080|720|576|480|360)(?!\d)""")
+
     fun normalize(text: String): String {
         val lower = text.lowercase(Locale.ROOT)
         val sb = StringBuilder(lower.length)
@@ -68,6 +70,47 @@ object NuvioLanguageFilter {
         if (hasDub && hasTurkish) return NuvioLanguageTier.TURKCE_DUBLAJ
         if (hasSub && hasTurkish) return NuvioLanguageTier.TURKCE_ALTYAZI
         return null
+    }
+
+    /**
+     * Quality score extracted from the plugin's quality, title and description fields.
+     * Returns 0 when no resolution number is found (unknown quality, sorted last).
+     */
+    fun qualityScore(stream: NuvioStream): Int {
+        val sources = listOf(stream.quality, stream.title, stream.description)
+        for (source in sources) {
+            if (source.isNullOrBlank()) continue
+            val text = normalize(source)
+            if (text.contains("4k") || text.contains("uhd")) return 2160
+            val match = QUALITY_REGEX.find(text) ?: continue
+            return match.groupValues[1].toInt()
+        }
+        return 0
+    }
+
+    /**
+     * Picks the single best stream for automatic playback:
+     * category first (Türkçe Dublaj > Çift Ses > Türkçe Altyazı), then quality
+     * (2160 > 1440 > 1080 > 720 > 576 > 480 > 360 > unknown), then original order.
+     */
+    fun pickBest(entries: List<Pair<NuvioScraper, NuvioStream>>): Pair<NuvioScraper, NuvioStream>? {
+        data class Candidate(
+            val index: Int,
+            val entry: Pair<NuvioScraper, NuvioStream>,
+            val tier: NuvioLanguageTier,
+            val quality: Int
+        )
+        val candidates = entries.mapIndexedNotNull { index, entry ->
+            val tier = classify(entry.second) ?: return@mapIndexedNotNull null
+            Candidate(index, entry, tier, qualityScore(entry.second))
+        }
+        return candidates.minWithOrNull(
+            compareBy<Candidate>(
+                { it.tier.ordinal },
+                { -it.quality },
+                { it.index }
+            )
+        )?.entry
     }
 
     /**

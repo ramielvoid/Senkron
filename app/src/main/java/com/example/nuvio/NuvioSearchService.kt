@@ -64,6 +64,26 @@ class NuvioSearchService(
         }
     }
 
+    suspend fun fetchGenres(item: TmdbSearchItem): List<String> {
+        val url = "https://api.themoviedb.org/3/${item.mediaType}/${item.id}?api_key=$tmdbKey&language=tr-TR"
+        val req = okhttp3.Request.Builder().url(url).build()
+        return try {
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val root = JSONObject(resp.body?.string() ?: return emptyList())
+                val arr = root.optJSONArray("genres") ?: return emptyList()
+                val out = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val name = arr.optJSONObject(i)?.optString("name")?.trim().orEmpty()
+                    if (name.isNotEmpty()) out.add(name)
+                }
+                out
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
     /**
      * Runs all matching enabled scrapers in parallel and calls [onBatch] as soon as
      * any scraper returns streams. Each scraper has a short timeout and does not

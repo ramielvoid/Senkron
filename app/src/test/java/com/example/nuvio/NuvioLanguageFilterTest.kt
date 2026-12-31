@@ -136,4 +136,81 @@ class NuvioLanguageFilterTest {
         )
         assertTrue(NuvioLanguageFilter.filterAndSort(entries).isEmpty())
     }
+
+    @Test
+    fun pickBestOrdersCategoryThenQuality() {
+        val sub1080 = scraper("sub1080") to stream(quality = "1080p • Türkçe Altyazı")
+        val sub720 = scraper("sub720") to stream(quality = "720p • Türkçe Altyazı")
+        val dual1080 = scraper("dual1080") to stream(quality = "1080p • Çift Ses")
+        val dual720 = scraper("dual720") to stream(quality = "720p • Çift Ses")
+        val dub1080 = scraper("dub1080") to stream(quality = "1080p • Türkçe Dublaj")
+        val dub720 = scraper("dub720") to stream(quality = "720p • Türkçe Dublaj")
+        val dub480 = scraper("dub480") to stream(quality = "480p • Türkçe Dublaj")
+
+        // Category is checked before quality: low-quality dublaj beats 1080p altyazı.
+        assertEquals(
+            "dub1080",
+            NuvioLanguageFilter.pickBest(listOf(sub1080, sub720, dual1080, dual720, dub1080, dub720, dub480))?.first?.id
+        )
+        assertEquals(
+            "dub720",
+            NuvioLanguageFilter.pickBest(listOf(sub1080, sub720, dual1080, dual720, dub720, dub480))?.first?.id
+        )
+        assertEquals(
+            "dub480",
+            NuvioLanguageFilter.pickBest(listOf(sub1080, sub720, dual1080, dual720, dub480))?.first?.id
+        )
+        assertEquals(
+            "dual1080",
+            NuvioLanguageFilter.pickBest(listOf(sub1080, sub720, dual1080, dual720))?.first?.id
+        )
+        assertEquals(
+            "dual720",
+            NuvioLanguageFilter.pickBest(listOf(sub1080, sub720, dual720))?.first?.id
+        )
+        assertEquals(
+            "sub1080",
+            NuvioLanguageFilter.pickBest(listOf(sub720, sub1080))?.first?.id
+        )
+        assertEquals("sub720", NuvioLanguageFilter.pickBest(listOf(sub720))?.first?.id)
+    }
+
+    @Test
+    fun pickBestReadsQualityFromTitleAndDescription() {
+        val byTitle = scraper("title1080") to stream(title = "Film • 1080p • Türkçe Dublaj", quality = "auto")
+        val byDescription = scraper("desc2160") to stream(description = "4K 2160p • Türkçe Dublaj", quality = "auto")
+        val byQuality = scraper("q720") to stream(quality = "720p • Türkçe Dublaj")
+
+        assertEquals("title1080", NuvioLanguageFilter.pickBest(listOf(byQuality, byTitle))?.first?.id)
+        assertEquals("desc2160", NuvioLanguageFilter.pickBest(listOf(byTitle, byDescription))?.first?.id)
+        assertEquals(2160, NuvioLanguageFilter.qualityScore(byDescription.second))
+        assertEquals(1080, NuvioLanguageFilter.qualityScore(byTitle.second))
+    }
+
+    @Test
+    fun pickBestPutsUnknownQualityLastWithinCategory() {
+        val unknown = scraper("unknown") to stream(title = "Provider • Türkçe Dublaj", quality = "auto")
+        val low = scraper("low") to stream(quality = "360p • Türkçe Dublaj")
+        assertEquals("low", NuvioLanguageFilter.pickBest(listOf(unknown, low))?.first?.id)
+        assertEquals(0, NuvioLanguageFilter.qualityScore(unknown.second))
+        assertEquals("unknown", NuvioLanguageFilter.pickBest(listOf(unknown))?.first?.id)
+    }
+
+    @Test
+    fun pickBestKeepsFirstOnEqualCategoryAndQuality() {
+        val first = scraper("first", "Alpha") to stream(quality = "1080p • Türkçe Dublaj")
+        val second = scraper("second", "Beta") to stream(quality = "1080p • Türkçe Dublaj")
+        assertEquals("first", NuvioLanguageFilter.pickBest(listOf(first, second))?.first?.id)
+        assertEquals("second", NuvioLanguageFilter.pickBest(listOf(second, first))?.first?.id)
+    }
+
+    @Test
+    fun pickBestReturnsNullWhenNoEligibleStream() {
+        val entries = listOf(
+            scraper("a") to stream(title = "Provider • auto"),
+            scraper("b") to stream(title = "Provider • English"),
+            scraper("c") to stream(title = "Provider • Çoklu Altyazı")
+        )
+        assertNull(NuvioLanguageFilter.pickBest(entries))
+    }
 }
