@@ -116,26 +116,20 @@ fun AddVideoSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = ObsidianCard,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
-            modifier = if (selectedTab == AddVideoTab.FILM_EKLE) {
-                Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.92f)
-            } else {
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 28.dp)
-            }
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.92f)
         ) {
-            // Top segmented tab switcher: Link Ekle | Dizi Film
+            // Top segmented tab switcher: Link Ekle | Film Ekle
             Surface(
-                color = ObsidianBg,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, BorderSubtle),
+                color = MaterialTheme.colorScheme.background,
+                shape = AddVideoPillShape,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
@@ -154,8 +148,8 @@ fun AddVideoSheet(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) CoralPrimary else Color.Transparent)
+                                .clip(AddVideoPillShape)
+                                .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
                                 .clickable { selectedTab = tab }
                                 .testTag("add_video_tab_${tab.name.lowercase()}")
                             ,
@@ -168,13 +162,13 @@ fun AddVideoSheet(
                                 Icon(
                                     imageVector = tabIcon,
                                     contentDescription = null,
-                                    tint = if (active) Color.White else TextSecondary,
+                                    tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
                                     text = tab.label,
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = if (active) Color.White else TextPrimary
+                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -186,7 +180,10 @@ fun AddVideoSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp)
+                        .padding(bottom = 28.dp)
                 ) {
                     Text(
                         text = "Link Ekle",
@@ -208,7 +205,7 @@ fun AddVideoSheet(
                         label = { Text("Link") },
                         placeholder = { Text("https://...") },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = AddVideoPillShape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("video_url_input")
@@ -222,7 +219,7 @@ fun AddVideoSheet(
                         label = { Text("Başlık (isteğe bağlı)") },
                         placeholder = { Text("İsteğe bağlı isim") },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = AddVideoPillShape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("video_title_input")
@@ -236,7 +233,7 @@ fun AddVideoSheet(
                             Text(
                                 text = parsed.title,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TealSync,
+                                color = MaterialTheme.colorScheme.secondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -252,8 +249,8 @@ fun AddVideoSheet(
                         OutlinedButton(
                             onClick = { onAddToQueue(url, title) },
                             enabled = !isBusy && parsed != null,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, TealSync.copy(alpha = 0.6f)),
+                            shape = AddVideoPillShape,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp)
@@ -262,13 +259,14 @@ fun AddVideoSheet(
                             Icon(
                                 imageVector = Icons.Rounded.PlaylistAdd,
                                 contentDescription = null,
-                                tint = TealSync,
+                                tint = MaterialTheme.colorScheme.secondary,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = stringResource(R.string.action_add_queue),
-                                color = TealSync,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.secondary,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -276,8 +274,11 @@ fun AddVideoSheet(
                         Button(
                             onClick = { onPlayNow(url, title) },
                             enabled = !isBusy && parsed != null && canPlayImmediately,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
+                            shape = AddVideoPillShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp)
@@ -291,6 +292,7 @@ fun AddVideoSheet(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = stringResource(R.string.action_play_now),
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold
                             )
                         }

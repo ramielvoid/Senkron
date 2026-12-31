@@ -65,17 +65,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.nuvio.TmdbSearchItem
-import com.example.ui.theme.BorderSubtle
-import com.example.ui.theme.CoralPrimary
-import com.example.ui.theme.ErrorRed
-import com.example.ui.theme.ObsidianBg
-import com.example.ui.theme.ObsidianElevated
-import com.example.ui.theme.TealSync
-import com.example.ui.theme.TealSyncContainer
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
-import com.example.ui.theme.WarningAmber
+
+// Shared corner shapes for the Add Video panel: pill for controls/chips, 20dp for cards/posters.
+internal val AddVideoPillShape = RoundedCornerShape(percent = 50)
+internal val AddVideoCardShape = RoundedCornerShape(20.dp)
 
 @Composable
 fun FilmEkleTabContent(
@@ -86,21 +79,22 @@ fun FilmEkleTabContent(
     onAddToQueue: (url: String, title: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = MaterialTheme.colorScheme
     Column(modifier = modifier.fillMaxSize()) {
         if (controller.isLoadingManifest) {
             Text(
                 "Manifest yükleniyor...",
-                color = TextSecondary,
+                color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
             )
         }
         controller.manifestError?.let {
             Text(
                 "Manifest hatası: $it",
-                color = ErrorRed,
+                color = colors.error,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
             )
         }
 
@@ -122,12 +116,13 @@ fun FilmEkleTabContent(
 
 @Composable
 private fun FilmSearchView(controller: FilmEkleController) {
+    val colors = MaterialTheme.colorScheme
     Column(modifier = Modifier.fillMaxSize()) {
         // Search input + orange "Ara" button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = 20.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -135,42 +130,42 @@ private fun FilmSearchView(controller: FilmEkleController) {
                 value = controller.query,
                 onValueChange = { controller.query = it },
                 placeholder = { Text("Film veya dizi ara...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = CoralPrimary) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.primary) },
                 trailingIcon = {
                     if (controller.query.isNotEmpty()) {
                         IconButton(onClick = { controller.query = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Aramayı temizle", tint = TextSecondary)
+                            Icon(Icons.Rounded.Close, contentDescription = "Aramayı temizle", tint = colors.onSurfaceVariant)
                         }
                     }
                 },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { controller.search() }),
-                shape = RoundedCornerShape(14.dp),
+                shape = AddVideoPillShape,
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = CoralPrimary,
-                    unfocusedBorderColor = BorderSubtle,
-                    focusedContainerColor = ObsidianBg,
-                    unfocusedContainerColor = ObsidianBg,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary,
-                    focusedPlaceholderColor = TextMuted,
-                    unfocusedPlaceholderColor = TextMuted
+                    focusedBorderColor = colors.primary,
+                    unfocusedBorderColor = colors.primary,
+                    focusedContainerColor = colors.surfaceContainerLowest,
+                    unfocusedContainerColor = colors.surfaceContainerLowest,
+                    focusedTextColor = colors.onSurface,
+                    unfocusedTextColor = colors.onSurface,
+                    focusedPlaceholderColor = colors.onSurfaceVariant,
+                    unfocusedPlaceholderColor = colors.onSurfaceVariant
                 ),
                 modifier = Modifier.weight(1f)
             )
             Button(
                 onClick = { controller.search() },
                 enabled = !controller.isSearching,
-                shape = RoundedCornerShape(14.dp),
+                shape = AddVideoPillShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = CoralPrimary,
-                    contentColor = Color.White
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary
                 ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
                 modifier = Modifier.height(52.dp)
             ) {
-                Text("Ara", fontWeight = FontWeight.Bold, color = Color.White)
+                Text("Ara", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -181,8 +176,8 @@ private fun FilmSearchView(controller: FilmEkleController) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        CircularProgressIndicator(color = CoralPrimary)
-                        Text("Aranıyor...", color = TextSecondary)
+                        CircularProgressIndicator(color = colors.primary)
+                        Text("Aranıyor...", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -198,16 +193,16 @@ private fun FilmSearchView(controller: FilmEkleController) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ErrorRed, modifier = Modifier.size(36.dp))
+                        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = colors.error, modifier = Modifier.size(36.dp))
                         Text(
                             text = controller.searchError ?: "Arama hatası",
-                            color = ErrorRed,
+                            color = colors.error,
                             style = MaterialTheme.typography.bodyMedium,
                             textAlign = TextAlign.Center
                         )
-                        Surface(color = TealSyncContainer, shape = RoundedCornerShape(12.dp)) {
+                        Surface(color = colors.secondaryContainer, shape = AddVideoPillShape) {
                             TextButton(onClick = { controller.search() }) {
-                                Text("Tekrar Dene", color = TealSync, fontWeight = FontWeight.Bold)
+                                Text("Tekrar Dene", color = colors.secondary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -227,54 +222,55 @@ private fun FilmSearchView(controller: FilmEkleController) {
                         } else {
                             "Film veya dizi aramak için yaz."
                         },
-                        color = TextSecondary,
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center
                     )
                 }
             }
 
             else -> {
-                // Results header: fire icon, title, green count badge, refresh
+                // Results header: fire icon, title, count badge, refresh
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.LocalFireDepartment,
                         contentDescription = null,
-                        tint = CoralPrimary,
+                        tint = colors.primary,
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
                         text = "Arama Sonuçları",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = TextPrimary,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     Surface(
-                        color = TealSyncContainer,
-                        shape = RoundedCornerShape(999.dp)
+                        color = colors.secondaryContainer,
+                        shape = AddVideoPillShape
                     ) {
                         Text(
                             text = "${controller.searchResults.size}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = TealSync,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSecondaryContainer,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                     IconButton(onClick = { controller.search() }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Yenile", tint = TextSecondary)
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Yenile", tint = colors.onSurfaceVariant)
                     }
                 }
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
@@ -293,14 +289,15 @@ private fun FilmSearchView(controller: FilmEkleController) {
 
 @Composable
 private fun SearchResultCard(item: TmdbSearchItem, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
     Surface(
-        color = ObsidianElevated,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, BorderSubtle),
+        color = colors.surfaceContainerHigh,
+        shape = AddVideoCardShape,
+        border = BorderStroke(1.dp, colors.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(0.67f)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(AddVideoCardShape)
             .clickable(onClick = onClick)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -313,7 +310,7 @@ private fun SearchResultCard(item: TmdbSearchItem, onClick: () -> Unit) {
                 )
             } else {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Movie, contentDescription = null, tint = TextMuted, modifier = Modifier.size(40.dp))
+                    Icon(Icons.Rounded.Movie, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(40.dp))
                 }
             }
 
@@ -325,8 +322,8 @@ private fun SearchResultCard(item: TmdbSearchItem, onClick: () -> Unit) {
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color(0x990B0E14),
-                                Color(0xF20B0E14)
+                                colors.surfaceContainerLowest.copy(alpha = 0.7f),
+                                colors.surfaceContainerLowest.copy(alpha = 0.95f)
                             )
                         )
                     )
@@ -341,8 +338,8 @@ private fun SearchResultCard(item: TmdbSearchItem, onClick: () -> Unit) {
             ) {
                 Text(
                     text = item.title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -352,7 +349,7 @@ private fun SearchResultCard(item: TmdbSearchItem, onClick: () -> Unit) {
                     Text(
                         text = meta.joinToString(" • "),
                         style = MaterialTheme.typography.labelSmall,
-                        color = TextSecondary,
+                        color = colors.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -372,6 +369,7 @@ private fun FilmDetailView(
     onPlayNow: (url: String, title: String) -> Unit,
     onAddToQueue: (url: String, title: String) -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
     Column(modifier = Modifier.fillMaxSize()) {
         // Top bar: back arrow + title
         Row(
@@ -381,12 +379,12 @@ private fun FilmDetailView(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = { controller.clearSelection() }) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Geri", tint = TextPrimary)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Geri", tint = colors.onSurface)
             }
             Text(
                 text = item.title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = TextPrimary,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -403,14 +401,14 @@ private fun FilmDetailView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.Top
             ) {
                 Surface(
-                    color = ObsidianElevated,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, BorderSubtle),
+                    color = colors.surfaceContainerHigh,
+                    shape = AddVideoCardShape,
+                    border = BorderStroke(1.dp, colors.outlineVariant),
                     modifier = Modifier
                         .width(110.dp)
                         .aspectRatio(0.67f)
@@ -420,11 +418,13 @@ private fun FilmDetailView(
                             model = "https://image.tmdb.org/t/p/w342${item.posterPath}",
                             contentDescription = item.title,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(AddVideoCardShape)
                         )
                     } else {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Movie, contentDescription = null, tint = TextMuted, modifier = Modifier.size(36.dp))
+                            Icon(Icons.Rounded.Movie, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(36.dp))
                         }
                     }
                 }
@@ -435,8 +435,8 @@ private fun FilmDetailView(
                 ) {
                     Text(
                         text = item.title,
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = TextPrimary
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.onSurface
                     )
 
                     FlowRow(
@@ -445,13 +445,13 @@ private fun FilmDetailView(
                     ) {
                         val year = item.releaseDate?.take(4)?.takeIf { it.length == 4 }
                         if (year != null) {
-                            MetaBadge(icon = Icons.Rounded.CalendarToday, text = year, tint = TealSync)
+                            MetaBadge(icon = Icons.Rounded.CalendarToday, text = year, tint = colors.secondary)
                         }
                         if (item.voteAverage > 0.0) {
                             MetaBadge(
                                 icon = Icons.Rounded.Star,
                                 text = "%.1f".format(item.voteAverage),
-                                tint = WarningAmber
+                                tint = colors.primary
                             )
                         }
                     }
@@ -470,14 +470,14 @@ private fun FilmDetailView(
             }
 
             Column(
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier.padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (!item.overview.isNullOrBlank()) {
                     Text(
                         text = item.overview,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
+                        color = colors.onSurfaceVariant
                     )
                 }
 
@@ -486,13 +486,13 @@ private fun FilmDetailView(
                         Text(
                             text = message,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary
+                            color = colors.onSurfaceVariant
                         )
                         TextButton(
                             onClick = { controller.retryPick(onPlayNow, onAddToQueue) },
                             contentPadding = PaddingValues(0.dp)
                         ) {
-                            Text("Tekrar Dene", color = CoralPrimary, fontWeight = FontWeight.Bold)
+                            Text("Tekrar Dene", color = colors.primary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -504,8 +504,8 @@ private fun FilmDetailView(
                     OutlinedButton(
                         onClick = { controller.pickAndQueue(onAddToQueue) },
                         enabled = !isBusy && !controller.isFindingSource,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, CoralPrimary.copy(alpha = 0.6f)),
+                        shape = AddVideoPillShape,
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
                         modifier = Modifier
                             .weight(1f)
                             .height(50.dp)
@@ -513,13 +513,14 @@ private fun FilmDetailView(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                             contentDescription = null,
-                            tint = CoralPrimary,
+                            tint = colors.primary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Sıraya Ekle",
-                            color = CoralPrimary,
+                            color = colors.primary,
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -527,8 +528,11 @@ private fun FilmDetailView(
                     Button(
                         onClick = { controller.pickAndPlay(onPlayNow) },
                         enabled = !isBusy && canPlayImmediately && !controller.isFindingSource,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
+                        shape = AddVideoPillShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .height(50.dp)
@@ -539,7 +543,11 @@ private fun FilmDetailView(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Hemen Oynat", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Hemen Oynat",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
 
@@ -547,7 +555,7 @@ private fun FilmDetailView(
                     Text(
                         text = "Not: Bu odada hemen oynatma yetkisi kurucu ve moderatörlere ait. İçeriği sıraya ekleyebilirsin.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted
+                        color = colors.onSurfaceVariant
                     )
                 }
 
@@ -559,12 +567,12 @@ private fun FilmDetailView(
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
-                            color = CoralPrimary
+                            color = colors.primary
                         )
                         Text(
                             text = "Kaynaklar aranıyor...",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary
+                            color = colors.onSurfaceVariant
                         )
                     }
                 }
@@ -575,10 +583,11 @@ private fun FilmDetailView(
 
 @Composable
 private fun MetaBadge(icon: ImageVector, text: String, tint: Color) {
+    val colors = MaterialTheme.colorScheme
     Surface(
-        color = ObsidianElevated.copy(alpha = 0.9f),
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, BorderSubtle)
+        color = colors.surfaceContainerHigh,
+        shape = AddVideoPillShape,
+        border = BorderStroke(1.dp, colors.outlineVariant)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -588,8 +597,8 @@ private fun MetaBadge(icon: ImageVector, text: String, tint: Color) {
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
             Text(
                 text = text,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = TextPrimary
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurface
             )
         }
     }
@@ -597,15 +606,16 @@ private fun MetaBadge(icon: ImageVector, text: String, tint: Color) {
 
 @Composable
 private fun GenreChip(text: String) {
+    val colors = MaterialTheme.colorScheme
     Surface(
-        color = ObsidianElevated.copy(alpha = 0.9f),
-        shape = RoundedCornerShape(999.dp),
-        border = BorderStroke(1.dp, BorderSubtle)
+        color = colors.surfaceContainerHigh,
+        shape = AddVideoPillShape,
+        border = BorderStroke(1.dp, colors.outlineVariant)
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
+            color = colors.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }
