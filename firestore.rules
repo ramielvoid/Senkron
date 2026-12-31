@@ -142,6 +142,8 @@ service cloud.firestore {
              data.memberCount is int && data.memberCount >= 1 && data.memberCount <= 50 &&
              (!('moderatorIds' in data) || isValidUidList(data.moderatorIds, 50)) &&
              (!('mutedUserIds' in data) || isValidUidList(data.mutedUserIds, 50)) &&
+             (!('mediaHeaders' in data) || (data.mediaHeaders is map && data.mediaHeaders.size() <= 20)) &&
+             (!('isLive' in data) || data.isLive is bool) &&
              isValidTimestampBound(data.createdAt) &&
              isValidTimestampBound(data.updatedAt);
     }
@@ -164,6 +166,8 @@ service cloud.firestore {
              (!('videoTimeMs' in data) || (data.videoTimeMs is int && data.videoTimeMs >= 0 && data.videoTimeMs <= 864000000)) &&
              (data.visibility == 'PRIVATE' || data.visibility == 'PUBLIC') &&
              isValidMemberList(data.memberUids) &&
+             (!('mediaHeaders' in data) || (data.mediaHeaders is map && data.mediaHeaders.size() <= 20)) &&
+             (!('isLive' in data) || data.isLive is bool) &&
              isValidTimestampBound(data.createdAt);
     }
 
@@ -177,6 +181,8 @@ service cloud.firestore {
              isOptionalString(data, 'youtubeId', 32) &&
              (data.visibility == 'PRIVATE' || data.visibility == 'PUBLIC') &&
              isValidMemberList(data.memberUids) &&
+             (!('mediaHeaders' in data) || (data.mediaHeaders is map && data.mediaHeaders.size() <= 20)) &&
+             (!('isLive' in data) || data.isLive is bool) &&
              isValidTimestampBound(data.createdAt);
     }
 
@@ -357,6 +363,7 @@ service cloud.firestore {
              next.updatedByUid == uid &&
              next.diff(room).affectedKeys().hasOnly([
                'sourceType', 'mediaUrl', 'mediaTitle', 'youtubeId',
+               'mediaHeaders', 'isLive',
                'playing', 'positionMs', 'durationMs', 'playbackRate',
                'syncNonce', 'updatedByUid', 'updatedByName', 'updatedAt'
              ]);
@@ -461,14 +468,14 @@ service cloud.firestore {
                        incoming().get('mutedUserIds', []).size() == 0 &&
                        incoming().keys().hasAll([
                          'hostId', 'hostName', 'title', 'roomCode', 'visibility',
-                         'sourceType', 'mediaUrl', 'mediaTitle', 'playing', 'positionMs',
+                         'sourceType', 'mediaUrl', 'mediaTitle', 'mediaHeaders', 'isLive', 'playing', 'positionMs',
                          'playbackRate', 'syncNonce', 'updatedByUid', 'updatedByName',
                          'memberUids', 'memberCount', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
                          'hostId', 'hostName', 'hostPhotoUrl', 'title', 'description',
                          'roomCode', 'visibility', 'controlMode', 'sourceType', 'mediaUrl',
-                         'mediaTitle', 'youtubeId', 'playing', 'positionMs', 'durationMs',
+                         'mediaTitle', 'youtubeId', 'mediaHeaders', 'isLive', 'playing', 'positionMs', 'durationMs',
                          'playbackRate', 'syncNonce', 'updatedByUid', 'updatedByName',
                          'memberUids', 'memberCount', 'moderatorIds', 'mutedUserIds',
                          'createdAt', 'updatedAt'
@@ -546,7 +553,7 @@ service cloud.firestore {
                          incoming().roomId == roomId &&
                          incoming().addedByUid == request.auth.uid &&
                          incoming().keys().hasAll(['roomId', 'addedByUid', 'addedByName', 'title', 'url', 'sourceType', 'visibility', 'memberUids', 'createdAt']) &&
-                         incoming().keys().hasOnly(['roomId', 'addedByUid', 'addedByName', 'title', 'url', 'sourceType', 'youtubeId', 'visibility', 'memberUids', 'createdAt']) &&
+                         incoming().keys().hasOnly(['roomId', 'addedByUid', 'addedByName', 'title', 'url', 'sourceType', 'youtubeId', 'mediaHeaders', 'isLive', 'visibility', 'memberUids', 'createdAt']) &&
                          isValidQueueItem(incoming()) &&
                          request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
                          incoming().visibility == get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility;
