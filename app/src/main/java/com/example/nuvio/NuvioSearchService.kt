@@ -1,14 +1,16 @@
 package com.example.nuvio
 
 import android.content.Context
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 
 class NuvioSearchService(
     private val context: Context,
@@ -18,8 +20,8 @@ class NuvioSearchService(
 ) {
     private val tmdbKey = "4e44d9029b1270a757cddc766a1bcb63"
     private val http = okhttp3.OkHttpClient.Builder()
-        .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     suspend fun search(query: String, filter: String = "all"): List<TmdbSearchItem> {
@@ -62,23 +64,49 @@ class NuvioSearchService(
         }
     }
 
-    suspend fun streamsFor(item: TmdbSearchItem, scrapers: List<NuvioScraper>): List<Pair<NuvioScraper, NuvioStream>> {
+    /**
+     * Runs all matching enabled scrapers in parallel and calls [onBatch] as soon as
+     * any scraper returns streams. Each scraper has a short timeout and does not
+     * block the others. The caller cancels this coroutine to enforce the total cap.
+     */
+    suspend fun streamsFor(
+        item: TmdbSearchItem,
+        scrapers: List<NuvioScraper>,
+        concurrency: Int = 24,
+        perPluginTimeoutMs: Long = 10_000L,
+        onBatch: suspend (List<Pair<NuvioScraper, NuvioStream>>) -> Unit
+    ) {
         val enabled = scrapers.filter { it.enabled && it.supportedTypes.contains(item.mediaType) }
-        val sem = Semaphore(8)
-        return coroutineScope {
-            enabled.map { scraper ->
-                async {
+        if (enabled.isEmpty()) return
+        val sem = Semaphore(concurrency)
+        coroutineScope {
+            enabled.forEach { scraper ->
+                launch {
                     sem.withPermit {
-                        try {
-                            val code = store.readCode(scraper) ?: store.download(scraper)
-                            val streams = runtime.execute(scraper, code, item.id.toString(), item.mediaType, null, null)
-                            streams.map { scraper to it }
+                        val streams = try {
+                            withTimeoutOrNull(perPluginTimeoutMs) {
+                                val code = store.readCode(scraper) ?: store.download(scraper)
+                                runtime.execute(
+                                    scraper = scraper,
+                                    code = code,
+                                    tmdbId = item.id.toString(),
+                                    mediaType = item.mediaType,
+                                    season = null,
+                                    episode = null,
+                                    timeoutMs = perPluginTimeoutMs
+                                )
+                            } ?: emptyList()
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             emptyList()
                         }
+                        if (streams.isNotEmpty()) {
+                            onBatch(streams.map { scraper to it })
+                        }
                     }
                 }
-            }.awaitAll().flatten()
+            }
         }
     }
 }

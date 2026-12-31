@@ -147,7 +147,7 @@ fun FilmEkleTabContent(
                     Text(selected.title, color = TextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     Button(onClick = { controller.clearSelection() }) { Text("Geri") }
                 }
-                if (controller.isLoadingStreams) {
+                if (controller.isLoadingStreams && controller.streams.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = CoralPrimary)
                     }
@@ -169,10 +169,24 @@ fun FilmEkleTabContent(
                             ) {
                                 Column(Modifier.padding(10.dp)) {
                                     Text(scraper.name, color = TextPrimary, fontWeight = FontWeight.Bold)
+                                    stream.title?.let {
+                                        Text(it, color = TextSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                     Text(stream.url, color = TextSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val meta = listOfNotNull(stream.quality, stream.language, stream.type).joinToString(" • ")
+                                    val tierLabel = com.example.nuvio.NuvioLanguageFilter.classify(stream)?.label
+                                    val meta = listOfNotNull(tierLabel, stream.quality, stream.type).distinct().joinToString(" • ")
                                     if (meta.isNotBlank()) Text(meta, color = TextMuted, style = MaterialTheme.typography.labelSmall)
                                 }
+                            }
+                        }
+                        if (controller.isLoadingStreams || controller.isStillSearching) {
+                            item {
+                                Text(
+                                    "Hâlâ aranıyor...",
+                                    color = TextSecondary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                )
                             }
                         }
                     }

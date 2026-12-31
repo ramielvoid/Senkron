@@ -6,24 +6,29 @@ import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class NuvioRuntime {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
-
-    private val timeoutMs = 60_000L
 
     suspend fun execute(
         scraper: NuvioScraper,
@@ -31,7 +36,8 @@ class NuvioRuntime {
         tmdbId: String,
         mediaType: String,
         season: Int?,
-        episode: Int?
+        episode: Int?,
+        timeoutMs: Long = 10_000L
     ): List<NuvioStream> {
         val deferred = CompletableDeferred<String>()
         val callArgs = JSONObject().apply {
@@ -41,88 +47,112 @@ class NuvioRuntime {
             put("episode", if (episode == null) JSONObject.NULL else episode)
         }.toString()
 
-        try {
-            withContext(Dispatchers.IO) {
-                quickJs(Dispatchers.IO) {
-                    asyncFunction("__fetch") { args ->
-                        val url = args.getOrNull(0)?.toString() ?: ""
-                        val opts = args.getOrNull(1)?.toString() ?: "{}"
-                        fetchNative(url, opts)
+        val raw = try {
+            withTimeoutOrNull(timeoutMs) {
+                withContext(Dispatchers.IO) {
+                    quickJs(Dispatchers.IO) {
+                        evaluationTimeoutMillis = timeoutMs
+                        asyncFunction("__fetch") { args ->
+                            val url = args.getOrNull(0)?.toString() ?: ""
+                            val opts = args.getOrNull(1)?.toString() ?: "{}"
+                            fetchNative(url, opts)
+                        }
+                        function("__get_scraper_id") { _ -> scraper.id }
+                        function("__get_scraper_settings") { _ -> "{}" }
+                        function("__get_call_args") { _ -> callArgs }
+                        function("__resolve_url") { args ->
+                            val input = args.getOrNull(0)?.toString() ?: ""
+                            val base = args.getOrNull(1)?.toString() ?: ""
+                            resolveUrl(input, base)
+                        }
+                        function("__capture_result") { args ->
+                            deferred.complete(args.getOrNull(0)?.toString() ?: "[]")
+                            null
+                        }
+                        define("console") {
+                            function("log") { _ -> null }
+                            function("error") { _ -> null }
+                            function("warn") { _ -> null }
+                            function("info") { _ -> null }
+                            function("debug") { _ -> null }
+                        }
+                        evaluate<Any?>(POLYFILL)
+                        evaluate<Any?>(wrapModule(code))
+                        evaluate<Any?>(CALL_CODE)
+                        withTimeoutOrNull(timeoutMs) { deferred.await() } ?: "[]"
                     }
-                    function("__get_scraper_id") { _ -> scraper.id }
-                    function("__get_scraper_settings") { _ -> "{}" }
-                    function("__get_call_args") { _ -> callArgs }
-                    function("__resolve_url") { args ->
-                        val input = args.getOrNull(0)?.toString() ?: ""
-                        val base = args.getOrNull(1)?.toString() ?: ""
-                        resolveUrl(input, base)
-                    }
-                    function("__capture_result") { args ->
-                        deferred.complete(args.getOrNull(0)?.toString() ?: "[]")
-                        null
-                    }
-                    define("console") {
-                        function("log") { _ -> null }
-                        function("error") { _ -> null }
-                        function("warn") { _ -> null }
-                        function("info") { _ -> null }
-                        function("debug") { _ -> null }
-                    }
-                    evaluate<Any?>(POLYFILL)
-                    evaluate<Any?>(wrapModule(code))
-                    evaluate<Any?>(CALL_CODE)
                 }
-            }
+            } ?: "[]"
         } catch (e: Exception) {
             if (!deferred.isCompleted) deferred.complete("[]")
+            "[]"
         }
-        if (!deferred.isCompleted) {
-            // wait a bit for capture
-        }
-        val raw = withTimeoutOrNull(timeoutMs) { deferred.await() } ?: "[]"
         return parseStreams(raw)
     }
 
-    private fun fetchNative(url: String, optsJson: String): String {
-        return try {
-            val opts = JSONObject(optsJson)
-            val method = opts.optString("method", "GET").uppercase()
-            val headersObj = opts.optJSONObject("headers")
-            val bodyStr = if (opts.has("body") && !opts.isNull("body")) opts.optString("body") else null
-            val builder = Request.Builder().url(url)
-            if (headersObj != null) {
-                val it = headersObj.keys()
-                while (it.hasNext()) {
-                    val k = it.next()
-                    builder.header(k, headersObj.optString(k))
+    private suspend fun fetchNative(url: String, optsJson: String): String =
+        suspendCancellableCoroutine { cont ->
+            fun finish(value: String) {
+                if (cont.isActive) cont.resume(value)
+            }
+            try {
+                val opts = JSONObject(optsJson)
+                val method = opts.optString("method", "GET").uppercase()
+                val headersObj = opts.optJSONObject("headers")
+                val bodyStr = if (opts.has("body") && !opts.isNull("body")) opts.optString("body") else null
+                val builder = Request.Builder().url(url)
+                if (headersObj != null) {
+                    val it = headersObj.keys()
+                    while (it.hasNext()) {
+                        val k = it.next()
+                        builder.header(k, headersObj.optString(k))
+                    }
                 }
+                val mediaType = headersObj?.optString("Content-Type")?.toMediaTypeOrNull()
+                val requestBody = if (bodyStr != null && method != "GET" && method != "HEAD") {
+                    bodyStr.toRequestBody(mediaType)
+                } else null
+                val req = builder.method(method, requestBody).build()
+                val call = client.newCall(req)
+                cont.invokeOnCancellation { runCatching { call.cancel() } }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        finish(errorResponse(url, e.message ?: "fetch error"))
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        try {
+                            response.use { resp ->
+                                val respBody = resp.body?.string() ?: ""
+                                val h = JSONObject()
+                                for (name in resp.headers.names()) h.put(name, resp.header(name))
+                                finish(
+                                    JSONObject().apply {
+                                        put("status", resp.code)
+                                        put("url", resp.request.url.toString())
+                                        put("body", respBody)
+                                        put("headers", h)
+                                    }.toString()
+                                )
+                            }
+                        } catch (e: Exception) {
+                            finish(errorResponse(url, e.message ?: "fetch error"))
+                        }
+                    }
+                })
+            } catch (e: Exception) {
+                finish(errorResponse(url, e.message ?: "fetch error"))
             }
-            val mediaType = headersObj?.optString("Content-Type")?.toMediaTypeOrNull()
-            val requestBody = if (bodyStr != null && method != "GET" && method != "HEAD") {
-                bodyStr.toRequestBody(mediaType)
-            } else null
-            val req = builder.method(method, requestBody).build()
-            client.newCall(req).execute().use { resp ->
-                val respBody = resp.body?.string() ?: ""
-                val h = JSONObject()
-                for (name in resp.headers.names()) h.put(name, resp.header(name))
-                JSONObject().apply {
-                    put("status", resp.code)
-                    put("url", resp.request.url.toString())
-                    put("body", respBody)
-                    put("headers", h)
-                }.toString()
-            }
-        } catch (e: Exception) {
-            JSONObject().apply {
-                put("status", 0)
-                put("url", url)
-                put("body", "")
-                put("headers", JSONObject())
-                put("error", e.message ?: "fetch error")
-            }.toString()
         }
-    }
+
+    private fun errorResponse(url: String, message: String): String =
+        JSONObject().apply {
+            put("status", 0)
+            put("url", url)
+            put("body", "")
+            put("headers", JSONObject())
+            put("error", message)
+        }.toString()
 
     private fun resolveUrl(input: String, base: String): String {
         return try {
@@ -183,6 +213,7 @@ class NuvioRuntime {
                 NuvioStream(
                     title = o.optString("title").takeIf { it.isNotBlank() },
                     name = o.optString("name").takeIf { it.isNotBlank() },
+                    description = o.optString("description").takeIf { it.isNotBlank() },
                     url = url,
                     quality = o.optString("quality").takeIf { it.isNotBlank() },
                     size = o.optString("size").takeIf { it.isNotBlank() },

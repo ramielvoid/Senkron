@@ -27,6 +27,7 @@ data class NuvioManifest(
 data class NuvioStream(
     val title: String? = null,
     val name: String? = null,
+    val description: String? = null,
     val url: String,
     val quality: String? = null,
     val size: String? = null,
