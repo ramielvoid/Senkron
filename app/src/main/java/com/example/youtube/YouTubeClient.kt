@@ -475,7 +475,11 @@ object YouTubeClient {
             bitrate = bitrate,
             mimeType = mime,
             codecs = codecs,
-            codecFamily = family
+            codecFamily = family,
+            initStart = initStart,
+            initEnd = initEnd,
+            indexStart = indexStart,
+            indexEnd = indexEnd
         )
     }
 
@@ -507,7 +511,11 @@ object YouTubeClient {
             url = streamUrl!!,
             bitrate = resolvedBitrate.coerceAtLeast(1),
             mimeType = mime,
-            codecs = codecs
+            codecs = codecs,
+            initStart = initStart,
+            initEnd = initEnd,
+            indexStart = indexStart,
+            indexEnd = indexEnd
         )
     }
 

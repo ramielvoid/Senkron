@@ -36,6 +36,9 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -283,6 +286,8 @@ fun WebVideoSyncPlayer(
     var controlsVisible by remember(targetUrl) { mutableStateOf(true) }
     var isPlaying by remember(targetUrl) { mutableStateOf(false) }
     var isMuted by remember(targetUrl) { mutableStateOf(false) }
+    var webResizeMode by remember(targetUrl) { mutableIntStateOf(0) }
+    val inPip by PipController.inPip
     var localPosMs by remember(targetUrl) { mutableLongStateOf(0L) }
     var localDurMs by remember(targetUrl) { mutableLongStateOf(0L) }
     var sliderPosition by remember(targetUrl) { mutableFloatStateOf(0f) }
@@ -603,7 +608,7 @@ fun WebVideoSyncPlayer(
 
         // Senkron Player Controls Overlay
         AnimatedVisibility(
-            visible = overlayLocked && controlsVisible && isPlayerIsolated,
+            visible = overlayLocked && controlsVisible && isPlayerIsolated && !inPip,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -745,6 +750,37 @@ fun WebVideoSyncPlayer(
                         }
 
                         IconButton(
+                            onClick = {
+                                webResizeMode = (webResizeMode + 1) % 3
+                                val fit = when (webResizeMode) {
+                                    1 -> "cover"
+                                    2 -> "fill"
+                                    else -> "contain"
+                                }
+                                webViewRef?.evaluateJavascript(
+                                    "(function(){try{var v=document.querySelector('video');if(v){v.style.setProperty('object-fit','$fit','important');}}catch(e){}})();",
+                                    null
+                                )
+                            },
+                            modifier = Modifier.testTag("web_player_fit_button")
+                        ) {
+                            Icon(
+                                imageVector = when (webResizeMode) {
+                                    1 -> Icons.Rounded.CropFree
+                                    2 -> Icons.Rounded.AspectRatio
+                                    else -> Icons.Rounded.FitScreen
+                                },
+                                contentDescription = when (webResizeMode) {
+                                    1 -> "Ekran modu: Doldur"
+                                    2 -> "Ekran modu: Esnet"
+                                    else -> "Ekran modu: Sığdır"
+                                },
+                                tint = if (webResizeMode == 0) Color.White else TealSync,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        IconButton(
                             onClick = onToggleFullscreen,
                             modifier = Modifier.testTag("web_player_fullscreen_button")
                         ) {
@@ -761,7 +797,7 @@ fun WebVideoSyncPlayer(
         }
 
         // Top-right compact touch-lock toggle (lets user complete verification/source tab only when needed)
-        if (customFullscreenView == null && (isChallengeVisible || manualTouchEnabled || (controlsVisible && isPlayerIsolated))) {
+        if (!inPip && customFullscreenView == null && (isChallengeVisible || manualTouchEnabled || (controlsVisible && isPlayerIsolated))) {
             Surface(
                 color = if (manualTouchEnabled || isChallengeVisible) CoralPrimary else Color(0xAA0B0E14),
                 shape = RoundedCornerShape(999.dp),

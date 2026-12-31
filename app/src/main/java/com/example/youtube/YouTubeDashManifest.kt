@@ -11,15 +11,29 @@ data class YouTubeVideoCandidate(
     val bitrate: Int,
     val mimeType: String,
     val codecs: String,
-    val codecFamily: YouTubeCodecFamily
-)
+    val codecFamily: YouTubeCodecFamily,
+    val initStart: Int = 0,
+    val initEnd: Int = 0,
+    val indexStart: Int = 0,
+    val indexEnd: Int = 0
+) {
+    val hasByteIndex: Boolean
+        get() = initStart >= 0 && initEnd > initStart && indexStart > 0 && indexEnd > indexStart
+}
 
 data class YouTubeAudioCandidate(
     val url: String,
     val bitrate: Int,
     val mimeType: String,
-    val codecs: String
-)
+    val codecs: String,
+    val initStart: Int = 0,
+    val initEnd: Int = 0,
+    val indexStart: Int = 0,
+    val indexEnd: Int = 0
+) {
+    val hasByteIndex: Boolean
+        get() = initStart >= 0 && initEnd > initStart && indexStart > 0 && indexEnd > indexStart
+}
 
 data class YouTubeMuxedCandidate(
     val url: String,
@@ -50,7 +64,9 @@ object YouTubeDashManifest {
             val minHeight = candidates.map { it.height }.filter { it > 0 }.minOrNull()
             candidates.filter { it.height == minHeight }
         }
-        return pool.sortedWith(
+        val indexed = pool.filter { it.hasByteIndex }
+        val rankedPool = indexed.ifEmpty { pool }
+        return rankedPool.sortedWith(
             compareByDescending<YouTubeVideoCandidate> { it.height }
                 .thenBy { codecRank(it.codecFamily) }
                 .thenByDescending { it.bitrate }
@@ -67,7 +83,9 @@ object YouTubeDashManifest {
     /** Picks the audio-only stream with the highest bitrate; MP4/AAC wins ties. */
     fun selectAudio(candidates: List<YouTubeAudioCandidate>): YouTubeAudioCandidate? {
         if (candidates.isEmpty()) return null
-        return candidates.sortedWith(
+        val indexed = candidates.filter { it.hasByteIndex }
+        val pool = indexed.ifEmpty { candidates }
+        return pool.sortedWith(
             compareByDescending<YouTubeAudioCandidate> { it.bitrate }
                 .thenBy { if (it.mimeType == "audio/mp4") 0 else 1 }
         ).firstOrNull()
@@ -108,6 +126,21 @@ object YouTubeDashManifest {
         val videoUrl = xmlEscape(stripRangeParam(video.url))
         val audioUrl = xmlEscape(stripRangeParam(audio.url))
 
+        val videoSegmentBase = if (video.hasByteIndex) {
+            "        <SegmentBase indexRange=\"${video.indexStart}-${video.indexEnd}\" timescale=\"1000\">\n" +
+                "          <Initialization range=\"${video.initStart}-${video.initEnd}\"/>\n" +
+                "        </SegmentBase>\n"
+        } else {
+            "        <SegmentBase timescale=\"1000\" duration=\"$safeDurationMs\"/>\n"
+        }
+        val audioSegmentBase = if (audio.hasByteIndex) {
+            "        <SegmentBase indexRange=\"${audio.indexStart}-${audio.indexEnd}\" timescale=\"1000\">\n" +
+                "          <Initialization range=\"${audio.initStart}-${audio.initEnd}\"/>\n" +
+                "        </SegmentBase>\n"
+        } else {
+            "        <SegmentBase timescale=\"1000\" duration=\"$safeDurationMs\"/>\n"
+        }
+
         return buildString {
             append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
             append("<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\"")
@@ -120,7 +153,7 @@ object YouTubeDashManifest {
             append("      <Representation id=\"video\" bandwidth=\"$videoBandwidth\"$widthAttr")
             append(" height=\"$height\" codecs=\"$videoCodecs\">\n")
             append("        <BaseURL>$videoUrl</BaseURL>\n")
-            append("        <SegmentBase timescale=\"1000\" duration=\"$safeDurationMs\"/>\n")
+            append(videoSegmentBase)
             append("      </Representation>\n")
             append("    </AdaptationSet>\n")
             append("    <AdaptationSet id=\"1\" contentType=\"audio\" mimeType=\"$audioMime\"")
@@ -128,7 +161,7 @@ object YouTubeDashManifest {
             append("      <Representation id=\"audio\" bandwidth=\"$audioBandwidth\"")
             append(" codecs=\"$audioCodecs\">\n")
             append("        <BaseURL>$audioUrl</BaseURL>\n")
-            append("        <SegmentBase timescale=\"1000\" duration=\"$safeDurationMs\"/>\n")
+            append(audioSegmentBase)
             append("      </Representation>\n")
             append("    </AdaptationSet>\n")
             append("  </Period>\n")

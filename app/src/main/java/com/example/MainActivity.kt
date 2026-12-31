@@ -1,7 +1,17 @@
 package com.example
 
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -28,6 +38,7 @@ import com.example.data.SenkronRepository
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.LobbyScreen
 import com.example.ui.screens.RoomScreen
+import com.example.ui.player.PipController
 import com.example.ui.theme.SenkronTheme
 import com.example.ui.viewmodel.LobbyEvent
 import com.example.ui.viewmodel.LobbyViewModel
@@ -39,9 +50,13 @@ import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
     private val pendingInviteCodeState = mutableStateOf<String?>(null)
+    private var pipReceiver: BroadcastReceiver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PipController.inPip.value = false
+        PipController.enteringPip = false
+        registerPipReceiver()
         enableEdgeToEdge()
         consumeInviteIntent(intent)
         setContent {
@@ -64,6 +79,95 @@ class MainActivity : ComponentActivity() {
         val uriString = intent?.dataString ?: return
         val extracted = MediaUrlParser.extractRoomCode(uriString) ?: return
         pendingInviteCodeState.value = extracted
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        enterPipIfPossible()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!isInPictureInPictureMode) {
+            PipController.inPip.value = false
+            PipController.enteringPip = false
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        PipController.inPip.value = isInPictureInPictureMode
+        if (!isInPictureInPictureMode) {
+            PipController.enteringPip = false
+        }
+    }
+
+    fun updatePipAvailability(active: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && active && !isInPictureInPictureMode) {
+            runCatching {
+                setPictureInPictureParams(buildPipParams())
+            }
+        }
+    }
+
+    private fun enterPipIfPossible() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (!PipController.hasActiveVideo || isInPictureInPictureMode) return
+        PipController.enteringPip = true
+        val entered = runCatching {
+            enterPictureInPictureMode(buildPipParams())
+        }.getOrDefault(false)
+        if (!entered) {
+            PipController.enteringPip = false
+        }
+    }
+
+    private fun buildPipParams(): PictureInPictureParams {
+        return PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .setActions(listOf(pipToggleAction()))
+            .build()
+    }
+
+    private fun pipToggleAction(): RemoteAction {
+        val intent = Intent(ACTION_PIP_TOGGLE).setPackage(packageName)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val pendingIntent = PendingIntent.getBroadcast(this, PIP_REQUEST_CODE, intent, flags)
+        val icon = Icon.createWithResource(this, android.R.drawable.ic_media_play)
+        return RemoteAction(icon, "Oynat / Duraklat", "Oynat / Duraklat", pendingIntent)
+    }
+
+    private fun registerPipReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == ACTION_PIP_TOGGLE) {
+                    PipController.toggleFromPip()
+                }
+            }
+        }
+        pipReceiver = receiver
+        val filter = IntentFilter(ACTION_PIP_TOGGLE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter)
+        }
+    }
+
+    override fun onDestroy() {
+        pipReceiver?.let { runCatching { unregisterReceiver(it) } }
+        pipReceiver = null
+        PipController.inPip.value = false
+        PipController.enteringPip = false
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val ACTION_PIP_TOGGLE = "com.example.senkron.action.PIP_TOGGLE"
+        private const val PIP_REQUEST_CODE = 4101
     }
 }
 

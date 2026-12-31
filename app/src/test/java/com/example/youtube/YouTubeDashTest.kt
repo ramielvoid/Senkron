@@ -26,7 +26,11 @@ class YouTubeDashTest {
             YouTubeCodecFamily.OTHER -> "other"
         },
         bitrate: Int = 2_000_000,
-        url: String = "https://rr1.googlevideo.com/videoplayback?id=v&expire=1900000000"
+        url: String = "https://rr1.googlevideo.com/videoplayback?id=v&expire=1900000000",
+        initStart: Int = 0,
+        initEnd: Int = 0,
+        indexStart: Int = 0,
+        indexEnd: Int = 0
     ) = YouTubeVideoCandidate(
         url = url,
         width = Math.round(height * 16.0 / 9.0).toInt(),
@@ -34,15 +38,32 @@ class YouTubeDashTest {
         bitrate = bitrate,
         mimeType = mime,
         codecs = codecs,
-        codecFamily = family
+        codecFamily = family,
+        initStart = initStart,
+        initEnd = initEnd,
+        indexStart = indexStart,
+        indexEnd = indexEnd
     )
 
     private fun audio(
         bitrate: Int,
         mime: String = "audio/mp4",
         codecs: String = "mp4a.40.2",
-        url: String = "https://rr1.googlevideo.com/videoplayback?id=a&expire=1900000000"
-    ) = YouTubeAudioCandidate(url = url, bitrate = bitrate, mimeType = mime, codecs = codecs)
+        url: String = "https://rr1.googlevideo.com/videoplayback?id=a&expire=1900000000",
+        initStart: Int = 0,
+        initEnd: Int = 0,
+        indexStart: Int = 0,
+        indexEnd: Int = 0
+    ) = YouTubeAudioCandidate(
+        url = url,
+        bitrate = bitrate,
+        mimeType = mime,
+        codecs = codecs,
+        initStart = initStart,
+        initEnd = initEnd,
+        indexStart = indexStart,
+        indexEnd = indexEnd
+    )
 
     @Test
     fun selectVideoCapsAt1080AndPrefersAvcThenHighestBitrate() {
@@ -176,6 +197,84 @@ class YouTubeDashTest {
         assertFalse(mpd.contains("range="))
         assertTrue(mpd.contains("id=v&amp;expire=1900000000"))
         assertTrue(mpd.contains("id=a&amp;expire=1900000000"))
+    }
+
+    @Test
+    fun buildDashMpdEmitsSeekableSegmentBaseIndexAndInitializationRanges() {
+        val video = video(
+            1080, YouTubeCodecFamily.AVC,
+            initStart = 0, initEnd = 747, indexStart = 748, indexEnd = 1150
+        )
+        val audio = audio(
+            128_000,
+            initStart = 0, initEnd = 700, indexStart = 701, indexEnd = 900
+        )
+        val mpd = YouTubeDashManifest.buildDashMpd(
+            YouTubeStreamSelection(video = video, audio = audio, muxed = null),
+            1_800_000L
+        )!!
+        assertTrue(mpd.contains("<SegmentBase indexRange=\"748-1150\" timescale=\"1000\">"))
+        assertTrue(mpd.contains("<Initialization range=\"0-747\"/>"))
+        assertTrue(mpd.contains("<SegmentBase indexRange=\"701-900\" timescale=\"1000\">"))
+        assertTrue(mpd.contains("<Initialization range=\"0-700\"/>"))
+        assertFalse(mpd.contains("duration=\"1800000\""))
+        assertTrue(mpd.contains("profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\""))
+    }
+
+    @Test
+    fun buildDashMpdKeepsSingleSegmentFallbackWhenRangesAreMissing() {
+        val mpd = YouTubeDashManifest.buildDashMpd(
+            YouTubeStreamSelection(
+                video = video(720, YouTubeCodecFamily.AVC),
+                audio = audio(128_000),
+                muxed = null
+            ),
+            500_000L
+        )!!
+        assertTrue(mpd.contains("<SegmentBase timescale=\"1000\" duration=\"500000\"/>"))
+        assertFalse(mpd.contains("indexRange"))
+        assertFalse(mpd.contains("<Initialization"))
+    }
+
+    @Test
+    fun selectVideoPrefersStreamWithByteIndexOverNonIndexedOne() {
+        val picked = YouTubeDashManifest.selectVideo(
+            listOf(
+                video(1080, YouTubeCodecFamily.AVC, bitrate = 5_000_000),
+                video(
+                    1080, YouTubeCodecFamily.VP9, bitrate = 3_000_000,
+                    initStart = 0, initEnd = 700, indexStart = 701, indexEnd = 1100
+                )
+            )
+        )
+        assertEquals(YouTubeCodecFamily.VP9, picked!!.codecFamily)
+        assertTrue(picked.hasByteIndex)
+    }
+
+    @Test
+    fun selectAudioPrefersStreamWithByteIndexOverNonIndexedOne() {
+        val picked = YouTubeDashManifest.selectAudio(
+            listOf(
+                audio(192_000),
+                audio(
+                    128_000,
+                    initStart = 0, initEnd = 600, indexStart = 601, indexEnd = 900
+                )
+            )
+        )
+        assertEquals(128_000, picked!!.bitrate)
+        assertTrue(picked.hasByteIndex)
+    }
+
+    @Test
+    fun byteIndexValidityRejectsMalformedRanges() {
+        val noIndex = video(720, YouTubeCodecFamily.AVC)
+        assertFalse(noIndex.hasByteIndex)
+        val badIndex = video(
+            720, YouTubeCodecFamily.AVC,
+            initStart = 0, initEnd = 700, indexStart = 800, indexEnd = 800
+        )
+        assertFalse(badIndex.hasByteIndex)
     }
 
     @Test

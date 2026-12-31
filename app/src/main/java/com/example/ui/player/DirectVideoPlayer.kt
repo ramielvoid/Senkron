@@ -27,6 +27,9 @@ import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.ClosedCaptionOff
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Sync
@@ -69,12 +72,14 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.example.R
@@ -126,6 +131,12 @@ fun DirectVideoPlayer(
     var isVideoEnded by remember { mutableStateOf(false) }
     var doubleTapSide by remember { mutableStateOf<DoubleTapSeekSide?>(null) }
     var doubleTapKey by remember { mutableIntStateOf(0) }
+    var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var lastSyncMediaKey by remember { mutableStateOf("") }
+    val inPip by PipController.inPip
+    val progressKey = remember(room.mediaUrl, room.mediaTitle, room.sourceType) {
+        PlaybackProgressStore.keyFor(room)
+    }
 
     val latestRoom by rememberUpdatedState(room)
 
@@ -144,6 +155,7 @@ fun DirectVideoPlayer(
             .build()
             .apply {
                 playWhenReady = false
+                setSeekParameters(SeekParameters.EXACT)
             }
     }
 
@@ -193,10 +205,13 @@ fun DirectVideoPlayer(
 
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
-                exoPlayer.pause()
+                if (!context.isInPipWindow()) {
+                    exoPlayer.pause()
+                }
             } else if (event == Lifecycle.Event.ON_RESUME && latestRoom.playing && !isVideoEnded) {
                 val target = latestRoom.estimatedPositionMs()
-                if (abs(exoPlayer.currentPosition - target) > 2000L) {
+                val keepLocalResume = target <= 0L && exoPlayer.currentPosition > 2000L
+                if (!keepLocalResume && abs(exoPlayer.currentPosition - target) > 2000L) {
                     exoPlayer.seekTo(target)
                 }
                 exoPlayer.playWhenReady = true
@@ -250,11 +265,10 @@ fun DirectVideoPlayer(
                 attempt = 0,
                 fallbackUserAgent = fallbackUa
             )
-            exoPlayer.setMediaSource(mediaSource)
+            val targetPos = PlaybackProgressStore.resumePositionMs(context, room, progressKey)
+            exoPlayer.setMediaSource(mediaSource, targetPos)
             exoPlayer.prepare()
-            val targetPos = room.estimatedPositionMs()
             if (targetPos > 0L) {
-                exoPlayer.seekTo(targetPos)
                 lastValidPosMs = targetPos
             }
             exoPlayer.setPlaybackSpeed(room.playbackRate.toFloat().coerceIn(0.25f, 4f))
@@ -273,8 +287,14 @@ fun DirectVideoPlayer(
         if (isVideoEnded && !room.playing) return@LaunchedEffect
         exoPlayer.setPlaybackSpeed(room.playbackRate.toFloat().coerceIn(0.25f, 4f))
         val targetPos = room.estimatedPositionMs()
+        val mediaChanged = progressKey != lastSyncMediaKey
+        lastSyncMediaKey = progressKey
         val drift = abs(exoPlayer.currentPosition - targetPos)
-        if (drift > 1800L) {
+        val keepLocalResume = mediaChanged && targetPos <= 0L && exoPlayer.currentPosition > 2000L
+        if (drift > 1800L && !keepLocalResume) {
+            if (targetPos > exoPlayer.bufferedPosition || exoPlayer.playbackState != Player.STATE_READY) {
+                isBuffering = true
+            }
             exoPlayer.seekTo(targetPos)
             lastValidPosMs = targetPos
             if (targetPos < localDurMs - 1500L) {
@@ -299,7 +319,8 @@ fun DirectVideoPlayer(
     }
 
     // Periodic progress reporting & gentle drift check
-    LaunchedEffect(exoPlayer) {
+    LaunchedEffect(exoPlayer, progressKey) {
+        var lastSavedPos = -1L
         while (true) {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.coerceAtLeast(0L)
@@ -311,6 +332,10 @@ fun DirectVideoPlayer(
                 if (effectiveDur > 0L) {
                     sliderPosition = (pos.toFloat() / effectiveDur.toFloat()).coerceIn(0f, 1f)
                 }
+            }
+            if (pos > 0L && progressKey.isNotBlank() && abs(pos - lastSavedPos) >= 1000L) {
+                lastSavedPos = pos
+                PlaybackProgressStore.savePosition(context, progressKey, pos, effectiveDur)
             }
             onProgress(pos, effectiveDur)
             delay(500L)
@@ -325,6 +350,22 @@ fun DirectVideoPlayer(
         }
     }
 
+    fun seekToPosition(targetMs: Long) {
+        val target = targetMs.coerceAtLeast(0L)
+        localPosMs = target
+        lastValidPosMs = target
+        val dur = if (localDurMs > 0L) localDurMs else room.durationMs
+        if (dur > 0L) {
+            sliderPosition = (target.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+        }
+        seekLockUntilMs = System.currentTimeMillis() + 1200L
+        if (target > exoPlayer.bufferedPosition || exoPlayer.playbackState != Player.STATE_READY) {
+            isBuffering = true
+        }
+        exoPlayer.seekTo(target)
+        onSeekTo(target)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -334,9 +375,11 @@ fun DirectVideoPlayer(
             exoPlayer = exoPlayer,
             isFullscreen = isFullscreen,
             controlsVisible = controlsVisible,
+            resizeMode = resizeMode,
             modifier = Modifier.fillMaxSize()
         )
 
+        if (!inPip) {
         PlayerTouchShield(
             canControl = canControl,
             onSingleTap = { controlsVisible = !controlsVisible },
@@ -344,18 +387,13 @@ fun DirectVideoPlayer(
                 val effectiveDurMs = if (localDurMs > 0L) localDurMs else room.durationMs
                 val rawTarget = (localPosMs + deltaMs).coerceAtLeast(0L)
                 val target = if (effectiveDurMs > 0L) rawTarget.coerceAtMost(effectiveDurMs) else rawTarget
-                localPosMs = target
-                if (effectiveDurMs > 0L) {
-                    sliderPosition = (target.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
-                }
-                seekLockUntilMs = System.currentTimeMillis() + 1200L
-                exoPlayer.seekTo(target)
-                onSeekTo(target)
+                seekToPosition(target)
                 doubleTapSide = side
                 doubleTapKey += 1
             },
             onDoubleTapCenter = { onTogglePlayPause(localPosMs) }
         )
+        }
 
         if (isBuffering && playbackError == null) {
             CircularProgressIndicator(
@@ -367,7 +405,7 @@ fun DirectVideoPlayer(
             )
         }
 
-        playbackError?.let { errorMsg ->
+        if (!inPip) playbackError?.let { errorMsg ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -419,7 +457,7 @@ fun DirectVideoPlayer(
         }
 
         AnimatedVisibility(
-            visible = controlsVisible && playbackError == null,
+            visible = controlsVisible && playbackError == null && !inPip,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -500,6 +538,11 @@ fun DirectVideoPlayer(
                     subtitlesEnabled = subtitlesEnabled,
                     isMuted = isMuted,
                     isFullscreen = isFullscreen,
+                    resizeMode = resizeMode,
+                    onCycleResize = {
+                        resizeMode = nextResizeMode(resizeMode)
+                        controlsVisible = true
+                    },
                     onDraggingChanged = { dragging ->
                         if (isDraggingSlider != dragging) {
                             isDraggingSlider = dragging
@@ -509,11 +552,7 @@ fun DirectVideoPlayer(
                     onSeekCommitted = { fraction ->
                         if (canControl && effectiveDurMs > 0L) {
                             val target = (fraction * effectiveDurMs).toLong().coerceIn(0L, effectiveDurMs)
-                            localPosMs = target
-                            sliderPosition = fraction
-                            seekLockUntilMs = System.currentTimeMillis() + 1200L
-                            exoPlayer.seekTo(target)
-                            onSeekTo(target)
+                            seekToPosition(target)
                         }
                     },
                     onToggleSubtitles = {
@@ -522,7 +561,11 @@ fun DirectVideoPlayer(
                     },
                     onResync = {
                         val target = room.estimatedPositionMs()
+                        if (target > exoPlayer.bufferedPosition || exoPlayer.playbackState != Player.STATE_READY) {
+                            isBuffering = true
+                        }
                         exoPlayer.seekTo(target)
+                        lastValidPosMs = target
                     },
                     onToggleMute = { isMuted = !isMuted },
                     onToggleFullscreen = onToggleFullscreen,
@@ -534,11 +577,13 @@ fun DirectVideoPlayer(
             }
         }
 
-        DoubleTapSeekFeedbackOverlay(
-            side = doubleTapSide,
-            triggerKey = doubleTapKey,
-            onDismiss = { doubleTapSide = null }
-        )
+        if (!inPip) {
+            DoubleTapSeekFeedbackOverlay(
+                side = doubleTapSide,
+                triggerKey = doubleTapKey,
+                onDismiss = { doubleTapSide = null }
+            )
+        }
     }
 }
 
@@ -548,6 +593,7 @@ private fun DirectExoPlayerHost(
     exoPlayer: ExoPlayer,
     isFullscreen: Boolean,
     controlsVisible: Boolean,
+    resizeMode: Int,
     modifier: Modifier = Modifier
 ) {
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
@@ -589,6 +635,9 @@ private fun DirectExoPlayerHost(
             if (view.player != exoPlayer) {
                 view.player = exoPlayer
             }
+            if (view.resizeMode != resizeMode) {
+                view.resizeMode = resizeMode
+            }
         },
         onRelease = { view ->
             if (playerViewRef === view) {
@@ -608,6 +657,8 @@ private fun DirectBottomControlBar(
     subtitlesEnabled: Boolean,
     isMuted: Boolean,
     isFullscreen: Boolean,
+    resizeMode: Int,
+    onCycleResize: () -> Unit,
     onDraggingChanged: (Boolean) -> Unit,
     onSeekCommitted: (Float) -> Unit,
     onToggleSubtitles: () -> Unit,
@@ -680,6 +731,26 @@ private fun DirectBottomControlBar(
                     contentDescription = stringResource(R.string.cd_mute_toggle),
                     tint = Color.White,
                     modifier = Modifier.size(20.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onCycleResize,
+                modifier = Modifier.testTag("player_fit_button")
+            ) {
+                Icon(
+                    imageVector = when (resizeMode) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> Icons.Rounded.CropFree
+                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> Icons.Rounded.AspectRatio
+                        else -> Icons.Rounded.FitScreen
+                    },
+                    contentDescription = when (resizeMode) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Ekran modu: Doldur"
+                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Ekran modu: Esnet"
+                        else -> "Ekran modu: Sığdır"
+                    },
+                    tint = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) Color.White else TealSync,
+                    modifier = Modifier.size(22.dp)
                 )
             }
 

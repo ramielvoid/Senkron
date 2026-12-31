@@ -127,6 +127,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.example.MainActivity
 import com.example.R
 import com.example.data.ChatMessage
 import com.example.data.MediaUrlParser
@@ -144,6 +145,7 @@ import com.example.ui.components.EmojiBurstOverlay
 import com.example.ui.components.LiveSyncPill
 import com.example.ui.components.SourceTypeBadge
 import com.example.ui.components.UserAvatar
+import com.example.ui.player.PipController
 import com.example.ui.player.DirectVideoPlayer
 import com.example.ui.player.WebVideoSyncPlayer
 import com.example.ui.player.YouTubeDashPlayer
@@ -271,6 +273,7 @@ fun RoomScreen(
     var moderatingMember by remember { mutableStateOf<RoomMember?>(null) }
     var messagePendingDelete by remember { mutableStateOf<ChatMessage?>(null) }
     var activeEmojiBursts by remember { mutableStateOf<List<EmojiBurstEvent>>(emptyList()) }
+    val inPip by PipController.inPip
 
     val waterDropPlayer = remember(context) { WaterDropSoundPlayer(context.applicationContext) }
     DisposableEffect(waterDropPlayer) {
@@ -405,7 +408,7 @@ fun RoomScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         modifier = modifier
             .fillMaxSize()
-            .then(if (isFullscreen) Modifier else Modifier.imePadding())
+            .then(if (isFullscreen || inPip) Modifier else Modifier.imePadding())
     ) { _ ->
         when (val state = roomState) {
             is UiState.Loading -> {
@@ -482,6 +485,20 @@ fun RoomScreen(
                             )
                     }
 
+                    DisposableEffect(room.id, room.mediaUrl.isNotBlank(), activity) {
+                        val active = room.mediaUrl.isNotBlank()
+                        PipController.hasActiveVideo = active
+                        PipController.togglePlayPause = if (active) {
+                            { viewModel.togglePlayPause(viewModel.localPositionMs.value) }
+                        } else null
+                        (activity as? MainActivity)?.updatePipAvailability(active)
+                        onDispose {
+                            PipController.hasActiveVideo = false
+                            PipController.togglePlayPause = null
+                            (activity as? MainActivity)?.updatePipAvailability(false)
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -489,7 +506,7 @@ fun RoomScreen(
                     ) {
                         // Single persistent player tree — never destroyed/recreated on fullscreen toggle
                         BoxWithConstraints(
-                            modifier = if (isFullscreen) {
+                            modifier = if (isFullscreen || inPip) {
                                 Modifier.fillMaxSize()
                             } else {
                                 Modifier
@@ -498,7 +515,7 @@ fun RoomScreen(
                                     .windowInsetsPadding(WindowInsets.navigationBars)
                             }
                         ) {
-                            val isWide = !isFullscreen && maxWidth >= 760.dp
+                            val isWide = !isFullscreen && !inPip && maxWidth >= 760.dp
 
                             Row(modifier = Modifier.fillMaxSize()) {
                                 Column(
@@ -506,7 +523,7 @@ fun RoomScreen(
                                         .weight(if (isWide) 1.35f else 1f)
                                         .fillMaxHeight()
                                 ) {
-                                    if (!isFullscreen) {
+                                    if (!isFullscreen && !inPip) {
                                         RoomTopHeader(
                                             room = room,
                                             onBack = onBack,
@@ -520,7 +537,7 @@ fun RoomScreen(
                                         RoomVideoViewport(
                                             room = room,
                                             canControl = canControl,
-                                            isFullscreen = isFullscreen,
+                                            isFullscreen = isFullscreen || inPip,
                                             subtitlesEnabled = subtitlesEnabled,
                                             onToggleSubtitles = { subtitlesEnabled = !subtitlesEnabled },
                                             emojiBursts = activeEmojiBursts,
@@ -532,7 +549,7 @@ fun RoomScreen(
                                             onSeekTo = { viewModel.seekTo(it) },
                                             onProgress = { pos, dur -> viewModel.updateLocalProgress(pos, dur) },
                                             onAddVideoClick = { showAddVideoSheet = true },
-                                            modifier = if (isFullscreen || isWide) {
+                                            modifier = if (isFullscreen || inPip || isWide) {
                                                 Modifier
                                                     .fillMaxWidth()
                                                     .weight(1f)
@@ -542,7 +559,7 @@ fun RoomScreen(
                                         )
                                     }
 
-                                    if (!isFullscreen) {
+                                    if (!isFullscreen && !inPip) {
                                         ReactionAndMediaStrip(
                                             room = room,
                                             onReaction = { viewModel.sendReaction(it) },
@@ -562,7 +579,7 @@ fun RoomScreen(
                                         )
                                     }
 
-                                    if (!isFullscreen && !isWide) {
+                                    if (!isFullscreen && !inPip && !isWide) {
                                         RoomSocialPanel(
                                             room = room,
                                             currentTab = currentTab,
@@ -634,7 +651,7 @@ fun RoomScreen(
                             }
                         }
 
-                        if (isFullscreen) {
+                        if (isFullscreen && !inPip) {
                             // Tapping anywhere on the video outside the overlay immediately dismisses chat, emoji tray & keyboard
                             if (showFullscreenChat || showFullscreenEmojiPicker) {
                                 Box(
@@ -911,7 +928,7 @@ fun RoomScreen(
                         }
                     }
 
-                    if (showAddVideoSheet) {
+                    if (!inPip && showAddVideoSheet) {
                         AddVideoSheet(
                             canPlayImmediately = canControl,
                             isBusy = isBusy,
@@ -927,7 +944,7 @@ fun RoomScreen(
                         )
                     }
 
-                    if (showSettingsSheet) {
+                    if (!inPip && showSettingsSheet) {
                         RoomSettingsSheet(
                             room = room,
                             isHost = isHost,
@@ -948,7 +965,7 @@ fun RoomScreen(
                         )
                     }
 
-                    if (showInviteFriendsSheet) {
+                    if (!inPip && showInviteFriendsSheet) {
                         InviteFriendsSheet(
                             currentUserId = viewModel.currentUserId,
                             friends = acceptedFriends,
@@ -1239,11 +1256,13 @@ private fun RoomVideoViewport(
         }
 
         // Full-viewport multi-particle emoji burst effect (non-blocking)
-        EmojiBurstOverlay(
-            bursts = emojiBursts,
-            onBurstFinished = onBurstFinished,
-            modifier = Modifier.matchParentSize()
-        )
+        if (!PipController.inPip.value) {
+            EmojiBurstOverlay(
+                bursts = emojiBursts,
+                onBurstFinished = onBurstFinished,
+                modifier = Modifier.matchParentSize()
+            )
+        }
     }
 }
 
