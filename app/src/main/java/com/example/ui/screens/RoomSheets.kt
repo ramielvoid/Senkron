@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -123,6 +124,7 @@ import kotlinx.coroutines.launch
 
 private enum class AddVideoTab(val label: String) {
     FILM_EKLE("Film & Dizi"),
+    LIVE_TV("Canlı TV"),
     YOUTUBE("YouTube"),
     LINK_EKLE("Link Ekle")
 }
@@ -134,7 +136,9 @@ fun AddVideoSheet(
     isBusy: Boolean,
     onDismiss: () -> Unit,
     onPlayNow: (url: String, title: String) -> Unit,
-    onAddToQueue: (url: String, title: String) -> Unit
+    onAddToQueue: (url: String, title: String) -> Unit,
+    onPlayLiveNow: (url: String, title: String, headers: Map<String, String>) -> Unit,
+    onAddLiveToQueue: (url: String, title: String, headers: Map<String, String>) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -153,9 +157,15 @@ fun AddVideoSheet(
         YouTubeSearchController(scope = scope)
     }
 
+    val liveTvController = remember(scope) {
+        LiveTvController(scope = scope)
+    }
+
     LaunchedEffect(selectedTab) {
         if (selectedTab == AddVideoTab.YOUTUBE) {
             youtubeSearchController.ensureTrendingLoaded()
+        } else if (selectedTab == AddVideoTab.LIVE_TV) {
+            liveTvController.ensureLoaded()
         }
     }
 
@@ -198,6 +208,7 @@ fun AddVideoSheet(
                         val tabIcon = when (tab) {
                             AddVideoTab.LINK_EKLE -> Icons.Rounded.Link
                             AddVideoTab.FILM_EKLE -> Icons.Rounded.Movie
+                            AddVideoTab.LIVE_TV -> Icons.Rounded.Tv
                             AddVideoTab.YOUTUBE -> Icons.Rounded.SmartDisplay
                         }
                         Box(
@@ -213,18 +224,20 @@ fun AddVideoSheet(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
                                     imageVector = tabIcon,
                                     contentDescription = null,
                                     tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                                 Text(
                                     text = tab.label,
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -251,6 +264,17 @@ fun AddVideoSheet(
                     isBusy = isBusy,
                     onPlayNow = onPlayNow,
                     onAddToQueue = onAddToQueue,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            } else if (selectedTab == AddVideoTab.LIVE_TV) {
+                LiveTvTabContent(
+                    controller = liveTvController,
+                    canPlayImmediately = canPlayImmediately,
+                    isBusy = isBusy,
+                    onPlayNow = onPlayLiveNow,
+                    onAddToQueue = onAddLiveToQueue,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)

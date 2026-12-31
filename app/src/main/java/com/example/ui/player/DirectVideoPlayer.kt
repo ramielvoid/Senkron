@@ -90,6 +90,7 @@ import com.example.data.WatchBuddyCookieJar
 import com.example.data.WatchBuddyProvider
 import com.example.data.WatchBuddyStreamResolver
 import java.net.URLDecoder
+import com.example.ui.components.LiveBadge
 import com.example.ui.components.SenkronSeekBar
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.ObsidianBg
@@ -139,6 +140,7 @@ fun DirectVideoPlayer(
     }
 
     val latestRoom by rememberUpdatedState(room)
+    val isLiveStream = room.isLive
 
     var lastErrorCode by remember { mutableStateOf<Int?>(null) }
 
@@ -209,10 +211,12 @@ fun DirectVideoPlayer(
                     exoPlayer.pause()
                 }
             } else if (event == Lifecycle.Event.ON_RESUME && latestRoom.playing && !isVideoEnded) {
-                val target = latestRoom.estimatedPositionMs()
-                val keepLocalResume = target <= 0L && exoPlayer.currentPosition > 2000L
-                if (!keepLocalResume && abs(exoPlayer.currentPosition - target) > 2000L) {
-                    exoPlayer.seekTo(target)
+                if (!latestRoom.isLive) {
+                    val target = latestRoom.estimatedPositionMs()
+                    val keepLocalResume = target <= 0L && exoPlayer.currentPosition > 2000L
+                    if (!keepLocalResume && abs(exoPlayer.currentPosition - target) > 2000L) {
+                        exoPlayer.seekTo(target)
+                    }
                 }
                 exoPlayer.playWhenReady = true
             }
@@ -237,7 +241,9 @@ fun DirectVideoPlayer(
         val mediaSource = buildSenkronMediaSource(
             originalRoomUrl = lastLoadedUrl,
             attempt = retryCount,
-            fallbackUserAgent = fallbackUa
+            fallbackUserAgent = fallbackUa,
+            explicitHeaders = latestRoom.mediaHeaders,
+            isLive = latestRoom.isLive
         )
         exoPlayer.setMediaSource(mediaSource, lastValidPosMs.coerceAtLeast(0L))
         exoPlayer.prepare()
@@ -246,7 +252,7 @@ fun DirectVideoPlayer(
     }
 
     // Load media only when the room actually switches to a new valid URL
-    LaunchedEffect(room.mediaUrl) {
+    LaunchedEffect(room.mediaUrl, room.mediaHeaders, room.isLive) {
         val nextUrl = room.mediaUrl.trim()
         if (nextUrl.isNotBlank()) {
             if (nextUrl == lastLoadedUrl && !isVideoEnded) {
@@ -263,9 +269,11 @@ fun DirectVideoPlayer(
             val mediaSource = buildSenkronMediaSource(
                 originalRoomUrl = nextUrl,
                 attempt = 0,
-                fallbackUserAgent = fallbackUa
+                fallbackUserAgent = fallbackUa,
+                explicitHeaders = room.mediaHeaders,
+                isLive = room.isLive
             )
-            val targetPos = PlaybackProgressStore.resumePositionMs(context, room, progressKey)
+            val targetPos = if (room.isLive) 0L else PlaybackProgressStore.resumePositionMs(context, room, progressKey)
             exoPlayer.setMediaSource(mediaSource, targetPos)
             exoPlayer.prepare()
             if (targetPos > 0L) {
@@ -291,7 +299,8 @@ fun DirectVideoPlayer(
         lastSyncMediaKey = progressKey
         val drift = abs(exoPlayer.currentPosition - targetPos)
         val keepLocalResume = mediaChanged && targetPos <= 0L && exoPlayer.currentPosition > 2000L
-        if (drift > 1800L && !keepLocalResume) {
+        // Live HLS streams stay at the live edge; room timeline sync only drives play/pause.
+        if (!room.isLive && drift > 1800L && !keepLocalResume) {
             if (targetPos > exoPlayer.bufferedPosition || exoPlayer.playbackState != Player.STATE_READY) {
                 isBuffering = true
             }
@@ -333,7 +342,7 @@ fun DirectVideoPlayer(
                     sliderPosition = (pos.toFloat() / effectiveDur.toFloat()).coerceIn(0f, 1f)
                 }
             }
-            if (pos > 0L && progressKey.isNotBlank() && abs(pos - lastSavedPos) >= 1000L) {
+            if (!latestRoom.isLive && pos > 0L && progressKey.isNotBlank() && abs(pos - lastSavedPos) >= 1000L) {
                 lastSavedPos = pos
                 PlaybackProgressStore.savePosition(context, progressKey, pos, effectiveDur)
             }
@@ -351,6 +360,7 @@ fun DirectVideoPlayer(
     }
 
     fun seekToPosition(targetMs: Long) {
+        if (isLiveStream) return
         val target = targetMs.coerceAtLeast(0L)
         localPosMs = target
         lastValidPosMs = target
@@ -384,12 +394,14 @@ fun DirectVideoPlayer(
             canControl = canControl,
             onSingleTap = { controlsVisible = !controlsVisible },
             onDoubleTapSeek = { deltaMs, side ->
-                val effectiveDurMs = if (localDurMs > 0L) localDurMs else room.durationMs
-                val rawTarget = (localPosMs + deltaMs).coerceAtLeast(0L)
-                val target = if (effectiveDurMs > 0L) rawTarget.coerceAtMost(effectiveDurMs) else rawTarget
-                seekToPosition(target)
-                doubleTapSide = side
-                doubleTapKey += 1
+                if (!isLiveStream) {
+                    val effectiveDurMs = if (localDurMs > 0L) localDurMs else room.durationMs
+                    val rawTarget = (localPosMs + deltaMs).coerceAtLeast(0L)
+                    val target = if (effectiveDurMs > 0L) rawTarget.coerceAtMost(effectiveDurMs) else rawTarget
+                    seekToPosition(target)
+                    doubleTapSide = side
+                    doubleTapKey += 1
+                }
             },
             onDoubleTapCenter = { onTogglePlayPause(localPosMs) }
         )
@@ -435,11 +447,13 @@ fun DirectVideoPlayer(
                                 val mediaSource = buildSenkronMediaSource(
                                     originalRoomUrl = lastLoadedUrl.ifBlank { room.mediaUrl },
                                     attempt = 0,
-                                    fallbackUserAgent = fallbackUa
+                                    fallbackUserAgent = fallbackUa,
+                                    explicitHeaders = latestRoom.mediaHeaders,
+                                    isLive = latestRoom.isLive
                                 )
                                 exoPlayer.setMediaSource(
                                     mediaSource,
-                                    lastValidPosMs.coerceAtLeast(room.estimatedPositionMs())
+                                    if (latestRoom.isLive) 0L else lastValidPosMs.coerceAtLeast(room.estimatedPositionMs())
                                 )
                                 exoPlayer.prepare()
                                 exoPlayer.playWhenReady = room.playing
@@ -534,6 +548,7 @@ fun DirectVideoPlayer(
                     sliderPosition = sliderPosition,
                     localPosMs = localPosMs,
                     effectiveDurMs = effectiveDurMs,
+                    isLive = isLiveStream,
                     canControl = canControl,
                     subtitlesEnabled = subtitlesEnabled,
                     isMuted = isMuted,
@@ -560,12 +575,16 @@ fun DirectVideoPlayer(
                         controlsVisible = true
                     },
                     onResync = {
-                        val target = room.estimatedPositionMs()
-                        if (target > exoPlayer.bufferedPosition || exoPlayer.playbackState != Player.STATE_READY) {
-                            isBuffering = true
+                        if (isLiveStream) {
+                            exoPlayer.seekToDefaultPosition()
+                        } else {
+                            val target = room.estimatedPositionMs()
+                            if (target > exoPlayer.bufferedPosition || exoPlayer.playbackState != Player.STATE_READY) {
+                                isBuffering = true
+                            }
+                            exoPlayer.seekTo(target)
+                            lastValidPosMs = target
                         }
-                        exoPlayer.seekTo(target)
-                        lastValidPosMs = target
                     },
                     onToggleMute = { isMuted = !isMuted },
                     onToggleFullscreen = onToggleFullscreen,
@@ -653,6 +672,7 @@ private fun DirectBottomControlBar(
     sliderPosition: Float,
     localPosMs: Long,
     effectiveDurMs: Long,
+    isLive: Boolean,
     canControl: Boolean,
     subtitlesEnabled: Boolean,
     isMuted: Boolean,
@@ -671,27 +691,34 @@ private fun DirectBottomControlBar(
     val displayPos = scrubFraction?.let { (it * effectiveDurMs).toLong() } ?: localPosMs
 
     Column(modifier = modifier) {
-        SenkronSeekBar(
-            value = sliderPosition,
-            enabled = canControl && effectiveDurMs > 0L,
-            onScrubChanged = { fraction ->
-                val wasDragging = scrubFraction != null
-                val nowDragging = fraction != null
-                scrubFraction = fraction
-                if (wasDragging != nowDragging) {
-                    onDraggingChanged(nowDragging)
-                }
-            },
-            onSeekCommitted = onSeekCommitted,
-            modifier = Modifier.testTag("player_seek_slider")
-        )
+        if (isLive) {
+            LiveBadge(
+                label = "CANLI",
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+        } else {
+            SenkronSeekBar(
+                value = sliderPosition,
+                enabled = canControl && effectiveDurMs > 0L,
+                onScrubChanged = { fraction ->
+                    val wasDragging = scrubFraction != null
+                    val nowDragging = fraction != null
+                    scrubFraction = fraction
+                    if (wasDragging != nowDragging) {
+                        onDraggingChanged(nowDragging)
+                    }
+                },
+                onSeekCommitted = onSeekCommitted,
+                modifier = Modifier.testTag("player_seek_slider")
+            )
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "${MediaUrlParser.formatDuration(displayPos)} / ${MediaUrlParser.formatDuration(effectiveDurMs)}",
+                text = if (isLive) "Canlı Yayın" else "${MediaUrlParser.formatDuration(displayPos)} / ${MediaUrlParser.formatDuration(effectiveDurMs)}",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                 color = Color.White
             )
@@ -803,31 +830,38 @@ private fun buildPlaybackPlanSize(originalRoomUrl: String): Int {
 private fun buildSenkronMediaSource(
     originalRoomUrl: String,
     attempt: Int,
-    fallbackUserAgent: String?
+    fallbackUserAgent: String?,
+    explicitHeaders: Map<String, String> = emptyMap(),
+    isLive: Boolean = false
 ): MediaSource {
     val (baseVideoUrl, subtitleUrl) = splitRoomMediaUrl(originalRoomUrl)
     val extractedHeaders = WatchBuddyStreamResolver.extractStreamHeaders(baseVideoUrl)
     val plan = WatchBuddyStreamResolver.buildPlaybackPlan(
         baseVideoUrl = baseVideoUrl,
-        hasSubtitle = subtitleUrl != null
+        hasSubtitle = subtitleUrl != null && !isLive
     )
     val step = plan.getOrElse(attempt) { plan.last() }
+    val liveHeaders = explicitHeaders.filter { it.key.isNotBlank() && it.value.isNotBlank() }
 
-    val effectiveUa = (if (step.useDirectHeaders) extractedHeaders.userAgent else null)
+    val effectiveUa = liveHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+        ?: (if (step.useDirectHeaders) extractedHeaders.userAgent else null)
         ?: fallbackUserAgent?.takeIf { it.isNotBlank() }
         ?: WatchBuddyClient.ANDROID_CHROME_UA
 
-    val streamCookie = WatchBuddyCookieJar.getCookieHeader(step.url)
+    val streamCookie = if (liveHeaders.isEmpty()) WatchBuddyCookieJar.getCookieHeader(step.url) else null
     val cookieHeader = if (!streamCookie.isNullOrBlank()) {
         streamCookie
-    } else if (step.useDirectHeaders && !extractedHeaders.referer.isNullOrBlank() &&
+    } else if (liveHeaders.isEmpty() && step.useDirectHeaders && !extractedHeaders.referer.isNullOrBlank() &&
         sameRegistrableHost(step.url, extractedHeaders.referer)
     ) {
         WatchBuddyCookieJar.getCookieHeader(extractedHeaders.referer)
     } else {
         null
     }
-    val requestProps = if (step.useDirectHeaders) {
+    val requestProps = if (liveHeaders.isNotEmpty()) {
+        // Live TV addon streams carry their own User-Agent/Referer headers; send them as-is.
+        liveHeaders
+    } else if (step.useDirectHeaders) {
         extractedHeaders.toRequestPropertyMap(
             cookieHeader = cookieHeader,
             headerMode = step.headerMode
@@ -855,11 +889,11 @@ private fun buildSenkronMediaSource(
         }
 
     val mediaItemBuilder = MediaItem.Builder().setUri(step.url)
-    val looksHls = com.example.data.DirectStreamSniffer.isHlsUrl(step.url)
+    val looksHls = isLive || com.example.data.DirectStreamSniffer.isHlsUrl(step.url)
     if (step.forceHlsMime || looksHls) {
         mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
     }
-    if (step.includeSubtitle && subtitleUrl != null) {
+    if (!isLive && step.includeSubtitle && subtitleUrl != null) {
         val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
             .setMimeType(MimeTypes.TEXT_VTT)
             .setLanguage("tr")

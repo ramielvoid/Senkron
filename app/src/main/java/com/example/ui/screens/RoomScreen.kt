@@ -940,6 +940,14 @@ fun RoomScreen(
                             onAddToQueue = { url, title ->
                                 viewModel.addVideoToQueue(url, title)
                                 showAddVideoSheet = false
+                            },
+                            onPlayLiveNow = { url, title, headers ->
+                                viewModel.playLiveChannel(url, title, headers)
+                                showAddVideoSheet = false
+                            },
+                            onAddLiveToQueue = { url, title, headers ->
+                                viewModel.queueLiveChannel(url, title, headers)
+                                showAddVideoSheet = false
                             }
                         )
                     }

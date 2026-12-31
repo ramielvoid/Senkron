@@ -11,6 +11,7 @@ data class ParsedMedia(
     val channel: String? = null,
     val durationSeconds: Long = 0L,
     val description: String? = null,
+    val headers: Map<String, String> = emptyMap(),
     val isLive: Boolean = false
 )
 

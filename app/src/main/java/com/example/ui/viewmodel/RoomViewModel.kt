@@ -13,6 +13,7 @@ import com.example.data.Room
 import com.example.data.RoomMember
 import com.example.data.SenkronRepository
 import com.example.data.UiState
+import com.example.data.VideoSourceType
 import com.example.data.friendlyFirestoreMessage
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -280,7 +281,9 @@ class RoomViewModel(
             sourceType = item.sourceTypeEnum,
             canonicalUrl = item.url,
             title = item.title,
-            youtubeId = item.youtubeId
+            youtubeId = item.youtubeId,
+            headers = item.mediaHeaders,
+            isLive = item.isLive
         )
         setParsedMedia(room, parsed)
         viewModelScope.launch {
@@ -297,6 +300,55 @@ class RoomViewModel(
                 _localPositionMs.value = 0L
                 _localDurationMs.value = 0L
                 _events.tryEmit(RoomEvent.ShowMessage("Oynatılıyor: ${parsed.title}"))
+            }.onFailure { err ->
+                _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
+            }
+        }
+    }
+
+    fun playLiveChannel(url: String, title: String, headers: Map<String, String>) {
+        val room = currentRoom() ?: return
+        if (!room.canControl(currentUserId)) {
+            _events.tryEmit(RoomEvent.ShowMessage("Video değiştirme yetkisi kurucu ve moderatörlere açık.", isError = true))
+            return
+        }
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
+            _events.tryEmit(RoomEvent.ShowMessage("Geçersiz canlı yayın adresi.", isError = true))
+            return
+        }
+        val cleanHeaders = headers.filter { it.key.isNotBlank() && it.value.isNotBlank() }
+        val parsed = ParsedMedia(
+            sourceType = VideoSourceType.DIRECT,
+            canonicalUrl = cleanUrl,
+            title = title.trim().ifBlank { "Canlı TV" }.take(160),
+            headers = cleanHeaders,
+            isLive = true
+        )
+        setParsedMedia(room, parsed)
+    }
+
+    fun queueLiveChannel(url: String, title: String, headers: Map<String, String>) {
+        val room = currentRoom() ?: return
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
+            _events.tryEmit(RoomEvent.ShowMessage("Geçersiz canlı yayın adresi.", isError = true))
+            return
+        }
+        val cleanHeaders = headers.filter { it.key.isNotBlank() && it.value.isNotBlank() }
+        val parsed = ParsedMedia(
+            sourceType = VideoSourceType.DIRECT,
+            canonicalUrl = cleanUrl,
+            title = title.trim().ifBlank { "Canlı TV" }.take(160),
+            headers = cleanHeaders,
+            isLive = true
+        )
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.addToQueue(room, userDisplayName, parsed)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit(RoomEvent.ShowMessage("Sıraya eklendi: ${parsed.title}"))
             }.onFailure { err ->
                 _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
             }
