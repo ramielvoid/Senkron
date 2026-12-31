@@ -13,9 +13,12 @@ class SabrSegmentBuffer {
     private var currentOffset = 0
     private val closed = AtomicBoolean(false)
     private val endOfStream = AtomicBoolean(false)
+    private val generation = AtomicLong(0)
 
-    fun appendSegment(data: ByteArray) {
-        if (closed.get()) return
+    fun currentGeneration(): Long = generation.get()
+
+    fun appendSegment(data: ByteArray, expectedGeneration: Long = generation.get()) {
+        if (closed.get() || expectedGeneration != generation.get()) return
         if (data.isNotEmpty()) {
             track(data.size.toLong())
             queue.put(data)
@@ -87,6 +90,7 @@ class SabrSegmentBuffer {
     }
 
     fun reset() {
+        generation.incrementAndGet()
         queue.clear()
         track(-queuedBytes.get())
         currentChunk = null

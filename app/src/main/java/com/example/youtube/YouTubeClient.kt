@@ -97,20 +97,64 @@ object YouTubeClient {
 
     suspend fun trending(): Result<List<YouTubeSearchResult>> = withContext(Dispatchers.IO) {
         runCatching {
-            val page = trendingPage()
-            page.items.filterIsInstance<com.metrolist.innertubex.youtube.VideoItem>().map { item ->
-                YouTubeSearchResult(
-                    videoId = item.id,
-                    title = item.title.ifBlank { FALLBACK_VIDEO_TITLE },
-                    channel = item.channelName.toString(),
-                    durationSeconds = item.durationSeconds?.toLong() ?: 0L,
-                    thumbnailUrl = item.thumbnail.takeIf { it.isNotBlank() },
-                    url = "https://www.youtube.com/watch?v=${item.id}",
-                    isLive = item.isLive
-                )
+            val page = runCatching { trendingPage() }.getOrNull()
+            val items = page?.items?.filterIsInstance<com.metrolist.innertubex.youtube.VideoItem>()
+            if (!items.isNullOrEmpty()) {
+                items.map { item ->
+                    YouTubeSearchResult(
+                        videoId = item.id,
+                        title = item.title.ifBlank { FALLBACK_VIDEO_TITLE },
+                        channel = item.channelName.toString(),
+                        durationSeconds = item.durationSeconds?.toLong() ?: 0L,
+                        thumbnailUrl = item.thumbnail.takeIf { it.isNotBlank() },
+                        url = "https://www.youtube.com/watch?v=${item.id}",
+                        isLive = item.isLive
+                    )
+                }
+            } else {
+                trendingFromYtop()
             }
         }.recoverCatching { err ->
             throw IllegalStateException("Trend videolar yüklenemedi.", err)
+        }
+    }
+
+    private fun trendingFromYtop(): List<YouTubeSearchResult> {
+        val request = Request.Builder()
+            .url("https://www.ytop.lt/trending/tr")
+            .header("User-Agent", USER_AGENT)
+            .header("Accept-Language", "tr-TR,tr;q=0.9,en;q=0.8")
+            .build()
+        okHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IllegalStateException("ytop trend sayfası açılamadı (${response.code}).")
+            val body = response.body?.string().orEmpty()
+            val sectionStart = body.indexOf("<h3>Most Popular Gaming</h3>")
+            if (sectionStart < 0) throw IllegalStateException("Gaming bölümü bulunamadı.")
+            val nextHeading = body.indexOf("<h3>", sectionStart + 1)
+            val sectionEnd = if (nextHeading >= 0) nextHeading else body.length
+            val section = body.substring(sectionStart, sectionEnd)
+            val entryRegex = Regex(
+                """<a class="yt-video" href="https://www\.youtube\.com/watch\?v=([A-Za-z0-9_-]{11})">\s*<strong>\s*([^<]+?)\s*</strong></a><br\s*/?>\s*<a class="yt-video" href="https://www\.youtube\.com/watch\?v=\1">([^<]+)</a>""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            )
+            val seen = mutableSetOf<String>()
+            val results = entryRegex.findAll(section).mapNotNull { match ->
+                val videoId = match.groupValues[1]
+                val channel = match.groupValues[2].trim()
+                val title = match.groupValues[3].trim()
+                if (!seen.add(videoId)) return@mapNotNull null
+                YouTubeSearchResult(
+                    videoId = videoId,
+                    title = title.ifBlank { FALLBACK_VIDEO_TITLE },
+                    channel = channel,
+                    durationSeconds = 0L,
+                    thumbnailUrl = MediaUrlParser.youtubeThumbnailUrl(videoId),
+                    url = "https://www.youtube.com/watch?v=$videoId",
+                    isLive = false
+                )
+            }.toList()
+            if (results.isEmpty()) throw IllegalStateException("Gaming videosu bulunamadı.")
+            return results
         }
     }
 
@@ -121,13 +165,10 @@ object YouTubeClient {
         val webClient = companionClass.getMethod("getWEB").invoke(companion) as com.metrolist.innertubex.models.YouTubeClient
         val mwebClient = companionClass.getMethod("getMWEB").invoke(companion) as com.metrolist.innertubex.models.YouTubeClient
 
+        val gamingParams = "4gIcGhpnYW1pbmdfY29ycHVzX21vc3RfcG9wdWxhcg%3D%3D"
         val attempts = listOf(
-            Triple(webClient, "FEtrending", "4gIOGgxtb3N0X3BvcHVsYXI%3D"),
-            Triple(mwebClient, "FEtrending", "4gIOGgxtb3N0X3BvcHVsYXI%3D"),
-            Triple(webClient, "UC4R8DWoMoI7CAwX8_LjQHig", "EgdsaXZldGFikgEDCKEK"),
-            Triple(mwebClient, "UC4R8DWoMoI7CAwX8_LjQHig", "EgdsaXZldGFikgEDCKEK"),
-            Triple(webClient, "UCOpNcN46UbXVtpKMrmU4Abg", "Egh0cmVuZGluZw%3D%3D"),
-            Triple(mwebClient, "UCOpNcN46UbXVtpKMrmU4Abg", "Egh0cmVuZGluZw%3D%3D")
+            Triple(webClient, "FEtrending", gamingParams),
+            Triple(mwebClient, "FEtrending", gamingParams)
         )
 
         val errors = mutableListOf<String>()
