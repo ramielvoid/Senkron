@@ -77,12 +77,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
-import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -100,6 +95,7 @@ import com.example.ui.theme.ObsidianOverlay
 import com.example.ui.theme.TealSync
 import com.example.youtube.YouTubeClient
 import com.example.youtube.YouTubePlayback
+import com.example.youtube.YouTubeRangeHttpDataSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.io.File
@@ -160,6 +156,8 @@ fun YouTubeDashPlayer(
     var playbackExpiredFlag by remember { mutableStateOf(false) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var lastSyncMediaKey by remember { mutableStateOf("") }
+    var pendingLocalSeekMs by remember { mutableLongStateOf(-1L) }
+    var pendingLocalSeekUntilMs by remember { mutableLongStateOf(0L) }
     val inPip by PipController.inPip
     val progressKey = remember(room.mediaUrl, room.youtubeId, room.mediaTitle, room.sourceType) {
         PlaybackProgressStore.keyFor(room)
@@ -353,7 +351,16 @@ fun YouTubeDashPlayer(
         lastSyncMediaKey = progressKey
         val drift = abs(exoPlayer.currentPosition - targetPos)
         val keepLocalResume = mediaChanged && targetPos <= 0L && exoPlayer.currentPosition > 2000L
-        if (drift > 1800L && !keepLocalResume) {
+        val nowMs = System.currentTimeMillis()
+        // Firestore echoes our own seek back; avoid seeking a second time to the estimated position
+        // while the first seek is still fetching its target segment.
+        val localSeekEcho = pendingLocalSeekMs >= 0L && nowMs <= pendingLocalSeekUntilMs &&
+            abs(targetPos - pendingLocalSeekMs) <= 4000L
+        if (localSeekEcho) {
+            pendingLocalSeekMs = -1L
+            pendingLocalSeekUntilMs = 0L
+            lastValidPosMs = targetPos
+        } else if (drift > 1800L && !keepLocalResume) {
             if (targetPos > exoPlayer.bufferedPosition || exoPlayer.playbackState != Player.STATE_READY) {
                 isBuffering = true
             }
@@ -422,6 +429,8 @@ fun YouTubeDashPlayer(
             sliderPosition = (target.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
         }
         seekLockUntilMs = System.currentTimeMillis() + 1200L
+        pendingLocalSeekMs = target
+        pendingLocalSeekUntilMs = System.currentTimeMillis() + 5000L
         if (target > exoPlayer.bufferedPosition || exoPlayer.playbackState != Player.STATE_READY) {
             isBuffering = true
         }
@@ -680,52 +689,22 @@ fun YouTubeDashPlayer(
 
 private const val MAX_AUTO_RETRIES = 2
 private const val EXPIRY_SAFETY_MS = 60_000L
-private const val MEDIA_CACHE_MAX_BYTES = 160L * 1024L * 1024L
-
-/**
- * Process-wide Media3 disk cache for DASH segments/progressive streams. Keeping it here means
- * returning to an already watched video (and re-watching after a seek) is served from disk.
- */
-private object YouTubeMediaCache {
-    @Volatile
-    private var instance: SimpleCache? = null
-
-    fun get(context: android.content.Context): SimpleCache {
-        instance?.let { return it }
-        synchronized(this) {
-            instance?.let { return it }
-            val appContext = context.applicationContext
-            val dir = File(appContext.cacheDir, "youtube_media").apply { mkdirs() }
-            val cache = SimpleCache(
-                dir,
-                LeastRecentlyUsedCacheEvictor(MEDIA_CACHE_MAX_BYTES),
-                StandaloneDatabaseProvider(appContext)
-            )
-            instance = cache
-            return cache
-        }
-    }
-}
 
 @OptIn(UnstableApi::class)
 private fun buildYouTubeMediaSource(context: android.content.Context, playback: YouTubePlayback): MediaSource {
-    val httpFactory = DefaultHttpDataSource.Factory()
-        .setAllowCrossProtocolRedirects(true)
-        .setConnectTimeoutMs(10_000)
-        .setReadTimeoutMs(15_000)
-        .setUserAgent(playback.userAgent.ifBlank { YouTubeClient.USER_AGENT })
-        .setDefaultRequestProperties(
-            mapOf(
-                "Referer" to "https://www.youtube.com/",
-                "Origin" to "https://www.youtube.com",
-                "Accept-Language" to "tr-TR,tr;q=0.9,en;q=0.8"
-            )
+    // No SimpleCache here: every YouTube read goes straight to the network, so a seek to an
+    // uncached byte offset cannot be slowed down or replayed from cache bookkeeping. The custom
+    // factory rewrites each DataSpec with an exact googlevideo range=start-end parameter in
+    // addition to the HTTP Range header (see YouTubeRangeHttpDataSource).
+    val httpFactory = YouTubeRangeHttpDataSource.Factory(
+        userAgent = playback.userAgent.ifBlank { YouTubeClient.USER_AGENT },
+        defaultRequestProperties = mapOf(
+            "Referer" to "https://www.youtube.com/",
+            "Origin" to "https://www.youtube.com",
+            "Accept-Language" to "tr-TR,tr;q=0.9,en;q=0.8"
         )
-    val cacheFactory = CacheDataSource.Factory()
-        .setCache(YouTubeMediaCache.get(context))
-        .setUpstreamDataSourceFactory(httpFactory)
-        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-    val dataSourceFactory = DefaultDataSource.Factory(context, cacheFactory)
+    )
+    val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
     val builder = MediaItem.Builder()
         .setMediaId(playback.videoId)
         .setMediaMetadata(

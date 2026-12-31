@@ -11,6 +11,7 @@ import android.content.res.Configuration
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -100,16 +101,20 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         PipController.inPip.value = isInPictureInPictureMode
+        Log.d(PIP_LOG_TAG, "onPictureInPictureModeChanged inPip=$isInPictureInPictureMode")
         if (!isInPictureInPictureMode) {
             PipController.enteringPip = false
         }
     }
 
     fun updatePipAvailability(active: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && active && !isInPictureInPictureMode) {
-            runCatching {
-                setPictureInPictureParams(buildPipParams())
-            }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (isInPictureInPictureMode) return
+        runCatching {
+            setPictureInPictureParams(buildPipParams(autoEnter = active))
+            Log.d(PIP_LOG_TAG, "updatePipAvailability active=$active autoEnter=$active")
+        }.onFailure { err ->
+            Log.d(PIP_LOG_TAG, "updatePipAvailability failed: ${err.message}")
         }
     }
 
@@ -118,18 +123,24 @@ class MainActivity : ComponentActivity() {
         if (!PipController.hasActiveVideo || isInPictureInPictureMode) return
         PipController.enteringPip = true
         val entered = runCatching {
-            enterPictureInPictureMode(buildPipParams())
+            enterPictureInPictureMode(buildPipParams(autoEnter = true))
+        }.onFailure { err ->
+            Log.d(PIP_LOG_TAG, "enterPictureInPictureMode threw: ${err.javaClass.simpleName}: ${err.message}")
         }.getOrDefault(false)
+        Log.d(PIP_LOG_TAG, "enterPictureInPictureMode returned=$entered")
         if (!entered) {
             PipController.enteringPip = false
         }
     }
 
-    private fun buildPipParams(): PictureInPictureParams {
-        return PictureInPictureParams.Builder()
+    private fun buildPipParams(autoEnter: Boolean = PipController.hasActiveVideo): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
             .setAspectRatio(Rational(16, 9))
             .setActions(listOf(pipToggleAction()))
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+        }
+        return builder.build()
     }
 
     private fun pipToggleAction(): RemoteAction {
@@ -168,6 +179,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val ACTION_PIP_TOGGLE = "com.example.senkron.action.PIP_TOGGLE"
         private const val PIP_REQUEST_CODE = 4101
+        private const val PIP_LOG_TAG = "SenkronPip"
     }
 }
 

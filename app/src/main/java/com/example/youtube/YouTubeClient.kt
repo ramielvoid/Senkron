@@ -60,6 +60,7 @@ object YouTubeClient {
     private val linkPreviewCache = ConcurrentHashMap<String, YouTubeSearchResult>()
 
     internal const val MAX_SEARCH_RESULTS = 40
+    internal const val TRENDING_KIOSK_ID = "Trending"
     internal const val FALLBACK_VIDEO_TITLE = "YouTube videosu"
 
     // YouTube search must ask YouTube for Turkish UI/content; the service default is en-GB.
@@ -281,8 +282,9 @@ object YouTubeClient {
             val kioskList = ServiceList.YouTube.kioskList
             kioskList.forceLocalization(SEARCH_LOCALIZATION)
             kioskList.forceContentCountry(SEARCH_COUNTRY)
+            // NewPipe's YouTube default kiosk is "live"; trending must ask for "Trending" explicitly.
             val extractor = try {
-                kioskList.defaultKioskExtractor
+                kioskList.getExtractorById(TRENDING_KIOSK_ID, null)
             } catch (e: ExtractionException) {
                 throw IOException(e.message ?: "Trend videolar başlatılamadı.", e)
             }
