@@ -72,7 +72,17 @@ data class TmdbSearchItem(
     val backdropPath: String? = null,
     val releaseDate: String? = null,
     val mediaType: String, // "movie" or "tv"
-    val voteAverage: Double = 0.0
+    val voteAverage: Double = 0.0,
+    val originalLanguage: String? = null,
+    val genreIds: List<Int> = emptyList(),
+    val genreNames: List<String> = emptyList()
+)
+
+data class TmdbDetail(
+    val runtimeText: String? = null,
+    val language: String? = null,
+    val genres: List<String> = emptyList(),
+    val trailerUrl: String? = null
 )
 
 fun parseNuvioManifest(json: String): NuvioManifest {

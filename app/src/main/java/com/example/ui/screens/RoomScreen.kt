@@ -56,6 +56,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -83,6 +85,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -243,6 +247,7 @@ private fun applyFullscreenOrientation(
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun RoomScreen(
     viewModel: RoomViewModel,
@@ -259,6 +264,10 @@ fun RoomScreen(
     val membersState by viewModel.membersState.collectAsStateWithLifecycle()
     val acceptedFriends by viewModel.acceptedFriends.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val filmSources by viewModel.filmSources.collectAsStateWithLifecycle()
+    val currentFilmSourceUrl by viewModel.currentFilmSourceUrl.collectAsStateWithLifecycle()
+    val filmBaseTitle by viewModel.filmBaseTitle.collectAsStateWithLifecycle()
+    val sourceStatusMessage by viewModel.sourceStatusMessage.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(RoomTab.CHAT) }
     var isFullscreen by remember { mutableStateOf(false) }
@@ -268,6 +277,7 @@ fun RoomScreen(
     var autoFocusFullscreenChat by remember { mutableStateOf(false) }
     var transientFullscreenMessages by remember { mutableStateOf<List<Pair<ChatMessage, Long>>>(emptyList()) }
     var showAddVideoSheet by remember { mutableStateOf(false) }
+    var showSourceSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showInviteFriendsSheet by remember { mutableStateOf(false) }
     var moderatingMember by remember { mutableStateOf<RoomMember?>(null) }
@@ -558,6 +568,11 @@ fun RoomScreen(
                                             onSeekTo = { viewModel.seekTo(it) },
                                             onProgress = { pos, dur -> viewModel.updateLocalProgress(pos, dur) },
                                             onAddVideoClick = { showAddVideoSheet = true },
+                                            filmSources = filmSources,
+                                            currentSourceUrl = currentFilmSourceUrl,
+                                            sourceStatusMessage = sourceStatusMessage,
+                                            onOpenSources = { if (filmSources.isNotEmpty()) showSourceSheet = true },
+                                            onTryNextSource = { viewModel.tryNextFilmSource() },
                                             modifier = if (isFullscreen || inPip || isWide) {
                                                 Modifier
                                                     .fillMaxWidth()
@@ -943,6 +958,7 @@ fun RoomScreen(
                             isBusy = isBusy,
                             onDismiss = { showAddVideoSheet = false },
                             onPlayNow = { url, title ->
+                                viewModel.setFilmSources(FilmSourceCache.sources.toList(), FilmSourceCache.currentUrl, FilmSourceCache.baseTitle)
                                 viewModel.setMediaAndPlay(url, title)
                                 showAddVideoSheet = false
                             },
@@ -959,6 +975,107 @@ fun RoomScreen(
                                 showAddVideoSheet = false
                             }
                         )
+                    }
+
+                    if (!inPip && showSourceSheet) {
+                        ModalBottomSheet(
+                            onDismissRequest = { showSourceSheet = false },
+                            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                            containerColor = ObsidianCard,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 20.dp)
+                                    .padding(bottom = 28.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Kaynaklar",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Bu başlığın tüm kaynakları. Dokunarak geçiş yap, linke uzun basarak kopyala.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                filmSources.forEach { source ->
+                                    val isCurrent = source.url == currentFilmSourceUrl
+                                    Surface(
+                                        color = if (isCurrent) TealSyncContainer else ObsidianElevated,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, if (isCurrent) TealSync else BorderSubtle),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                viewModel.selectFilmSource(source)
+                                                showSourceSheet = false
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = if (filmBaseTitle.isNotBlank()) "${filmBaseTitle} - ${source.languageLabel}" else source.languageLabel,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = source.url,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.combinedClickable(
+                                                        onClick = {},
+                                                        onLongClick = {
+                                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                            clipboard?.setPrimaryClip(ClipData.newPlainText("Kaynak Linki", source.url))
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                            if (isCurrent) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                    contentDescription = "Oynayan kaynak",
+                                                    tint = TealSync,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                            IconButton(onClick = {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                clipboard?.setPrimaryClip(ClipData.newPlainText("Kaynak Linki", source.url))
+                                            }) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ContentCopy,
+                                                    contentDescription = "Linki kopyala",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (filmSources.isEmpty()) {
+                                    Text(
+                                        text = "Bu başlık için kaynak bulunamadı.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (!inPip && showSettingsSheet) {
@@ -1158,6 +1275,11 @@ private fun RoomVideoViewport(
     onSeekTo: (Long) -> Unit,
     onProgress: (Long, Long) -> Unit,
     onAddVideoClick: () -> Unit,
+    filmSources: List<com.example.ui.viewmodel.RoomViewModel.FilmSourceOption> = emptyList(),
+    currentSourceUrl: String = "",
+    sourceStatusMessage: String? = null,
+    onOpenSources: (() -> Unit)? = null,
+    onTryNextSource: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val previewPainter = if (LocalInspectionMode.current) {
@@ -1262,6 +1384,8 @@ private fun RoomVideoViewport(
                 onTogglePlayPause = onTogglePlayPause,
                 onSeekTo = onSeekTo,
                 onProgress = onProgress,
+                onOpenSources = onOpenSources,
+                onPlaybackFailed = onTryNextSource,
                 modifier = if (isFullscreen) {
                     Modifier.fillMaxSize()
                 } else {
@@ -1279,6 +1403,23 @@ private fun RoomVideoViewport(
                 onBurstFinished = onBurstFinished,
                 modifier = Modifier.matchParentSize()
             )
+        }
+
+        sourceStatusMessage?.let { msg ->
+            Surface(
+                color = Color(0xCC0B0E14),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+            ) {
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
         }
     }
 }
