@@ -1,0 +1,820 @@
+package com.example.ui.player
+
+import android.content.Intent
+import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.util.TypedValue
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.ClosedCaptionOff
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.ui.PlayerView
+import com.example.R
+import com.example.data.MediaUrlParser
+import com.example.data.Room
+import com.example.ui.components.SenkronSeekBar
+import com.example.ui.theme.CoralPrimary
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.ObsidianOverlay
+import com.example.ui.theme.TealSync
+import com.example.youtube.YouTubeClient
+import com.example.youtube.YouTubePlayback
+import kotlinx.coroutines.delay
+import java.io.File
+import kotlin.math.abs
+
+/**
+ * Single-ExoPlayer YouTube player. Plays a NewPipeExtractor DASH manifest (or a muxed
+ * progressive fallback) and keeps the same room sync contract as DirectVideoPlayer.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun YouTubeDashPlayer(
+    room: Room,
+    canControl: Boolean,
+    isFullscreen: Boolean,
+    subtitlesEnabled: Boolean,
+    onToggleSubtitles: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onTogglePlayPause: (positionMs: Long) -> Unit,
+    onSeekTo: (positionMs: Long) -> Unit,
+    onProgress: (positionMs: Long, durationMs: Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestRoom by rememberUpdatedState(room)
+
+    val incomingVideoId = room.youtubeId?.takeIf { MediaUrlParser.isSafeYouTubeId(it) }
+        ?: MediaUrlParser.extractYouTubeId(room.mediaUrl)
+        ?: ""
+    var lastValidVideoId by remember { mutableStateOf(incomingVideoId) }
+    LaunchedEffect(incomingVideoId) {
+        if (incomingVideoId.isNotEmpty()) lastValidVideoId = incomingVideoId
+    }
+    val safeVideoId = incomingVideoId.ifEmpty { lastValidVideoId }
+
+    var isPreparing by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var playbackError by remember { mutableStateOf<String?>(null) }
+    var isMuted by remember { mutableStateOf(false) }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var localPosMs by remember { mutableLongStateOf(0L) }
+    var localDurMs by remember { mutableLongStateOf(0L) }
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    var sliderPosition by remember { mutableFloatStateOf(0f) }
+    var seekLockUntilMs by remember { mutableLongStateOf(0L) }
+    var lastLoadedVideoId by remember { mutableStateOf("") }
+    var lastValidPosMs by remember { mutableLongStateOf(0L) }
+    var loadRequest by remember { mutableIntStateOf(0) }
+    var forceRefresh by remember { mutableStateOf(false) }
+    var silentRetryUsed by remember { mutableStateOf(false) }
+    var autoRetryCount by remember { mutableIntStateOf(0) }
+    var isVideoEnded by remember { mutableStateOf(false) }
+    var currentPlayback by remember { mutableStateOf<YouTubePlayback?>(null) }
+    var currentHeight by remember { mutableIntStateOf(0) }
+    var doubleTapSide by remember { mutableStateOf<DoubleTapSeekSide?>(null) }
+    var doubleTapKey by remember { mutableIntStateOf(0) }
+    var playbackExpiredFlag by remember { mutableStateOf(false) }
+
+    fun requestReload(force: Boolean) {
+        forceRefresh = force
+        loadRequest += 1
+    }
+
+    val exoPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply { playWhenReady = false }
+    }
+
+    DisposableEffect(exoPlayer, lifecycleOwner) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        playbackError = null
+                        autoRetryCount = 0
+                        silentRetryUsed = false
+                        isVideoEnded = false
+                        val d = exoPlayer.duration.coerceAtLeast(0L)
+                        if (d > 0L) localDurMs = d
+                    }
+                    Player.STATE_ENDED -> {
+                        isVideoEnded = true
+                        playbackError = null
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                if (isVideoEnded || lastLoadedVideoId.isBlank()) return
+                val savedPos = exoPlayer.currentPosition.coerceAtLeast(lastValidPosMs)
+                lastValidPosMs = savedPos.coerceAtLeast(0L)
+                if (autoRetryCount < MAX_AUTO_RETRIES) {
+                    autoRetryCount += 1
+                    requestReload(true)
+                } else {
+                    val code = findHttpStatusException(error)?.responseCode
+                    playbackError = when (code) {
+                        403 -> "YouTube akışı erişim engeli verdi (403). Tekrar dene."
+                        404 -> "Bu video akışı şu an açılamıyor (404). Tekrar dene."
+                        429 -> "YouTube yoğun (429). Biraz bekleyip tekrar dene."
+                        else -> "YouTube akışı açılamadı. Tekrar dene."
+                    }
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                exoPlayer.pause()
+            } else if (event == Lifecycle.Event.ON_RESUME && latestRoom.playing && !isVideoEnded) {
+                val target = latestRoom.estimatedPositionMs()
+                if (abs(exoPlayer.currentPosition - target) > 2000L) {
+                    exoPlayer.seekTo(target)
+                }
+                exoPlayer.playWhenReady = true
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    // Resolve the best streams for the current video and attach a single DASH/muxed media source.
+    LaunchedEffect(safeVideoId, loadRequest) {
+        if (safeVideoId.isBlank()) return@LaunchedEffect
+        val isNewVideo = safeVideoId != lastLoadedVideoId
+        if (isNewVideo) {
+            lastLoadedVideoId = safeVideoId
+            lastValidPosMs = 0L
+            autoRetryCount = 0
+            silentRetryUsed = false
+            isVideoEnded = false
+            playbackExpiredFlag = false
+            playbackError = null
+            currentPlayback = null
+            currentHeight = 0
+            localPosMs = 0L
+            localDurMs = 0L
+            sliderPosition = 0f
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+        }
+        val force = forceRefresh
+        forceRefresh = false
+        isPreparing = true
+        isBuffering = true
+        playbackError = null
+
+        val resumePos = if (isNewVideo) {
+            room.estimatedPositionMs().coerceAtLeast(0L)
+        } else {
+            lastValidPosMs.coerceAtLeast(localPosMs).coerceAtLeast(0L)
+        }
+        lastValidPosMs = resumePos
+
+        val result = YouTubeClient.resolve(
+            videoId = safeVideoId,
+            cacheDir = context.cacheDir,
+            forceRefresh = force
+        )
+        if (safeVideoId != lastLoadedVideoId) return@LaunchedEffect
+        result.onSuccess { playback ->
+            currentPlayback = playback
+            currentHeight = playback.height
+            isPreparing = false
+            playbackExpiredFlag = false
+            playbackError = null
+            val source = buildYouTubeMediaSource(context, playback)
+            exoPlayer.setMediaSource(source, resumePos)
+            exoPlayer.prepare()
+            exoPlayer.setPlaybackSpeed(latestRoom.playbackRate.toFloat().coerceIn(0.25f, 4f))
+            exoPlayer.playWhenReady = latestRoom.playing
+        }.onFailure { err ->
+            if (!silentRetryUsed) {
+                silentRetryUsed = true
+                requestReload(true)
+            } else {
+                isPreparing = false
+                isBuffering = false
+                playbackError = err.message?.takeIf { it.isNotBlank() }
+                    ?: "YouTube videosu açılamadı. Tekrar dene."
+            }
+        }
+    }
+
+    // When links are about to expire mid-playback, silently refresh before the next failure.
+    LaunchedEffect(exoPlayer, currentPlayback, isVideoEnded) {
+        while (true) {
+            delay(1500L)
+            val playback = currentPlayback ?: continue
+            if (isPreparing || isVideoEnded || playbackError != null) continue
+            if (!playbackExpiredFlag && playback.isExpired(System.currentTimeMillis() + EXPIRY_SAFETY_MS)) {
+                playbackExpiredFlag = true
+                lastValidPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                requestReload(true)
+            }
+        }
+    }
+
+    // Sync play/pause/seek/speed from the room document.
+    LaunchedEffect(room.syncNonce, room.playing, room.positionMs, room.playbackRate, room.updatedAt) {
+        if (room.mediaUrl.isBlank()) return@LaunchedEffect
+        if (isVideoEnded && !room.playing) return@LaunchedEffect
+        exoPlayer.setPlaybackSpeed(room.playbackRate.toFloat().coerceIn(0.25f, 4f))
+        val targetPos = room.estimatedPositionMs()
+        val drift = abs(exoPlayer.currentPosition - targetPos)
+        if (drift > 1800L) {
+            exoPlayer.seekTo(targetPos)
+            lastValidPosMs = targetPos
+            if (targetPos < localDurMs - 1500L) {
+                isVideoEnded = false
+            }
+        }
+        exoPlayer.playWhenReady = room.playing
+    }
+
+    LaunchedEffect(isMuted) {
+        exoPlayer.volume = if (isMuted) 0f else 1f
+    }
+
+    // Subtitle toggle drives the Media3 text track selection.
+    LaunchedEffect(exoPlayer, subtitlesEnabled, currentPlayback?.subtitlePath) {
+        val hasSubtitle = currentPlayback?.subtitlePath != null
+        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !(subtitlesEnabled && hasSubtitle))
+        if (subtitlesEnabled && hasSubtitle) {
+            val lang = currentPlayback?.subtitleLanguage ?: "tr"
+            builder.setPreferredTextLanguages(lang, "tr", "en")
+        }
+        exoPlayer.trackSelectionParameters = builder.build()
+    }
+
+    // Periodic progress reporting, same cadence as DirectVideoPlayer.
+    LaunchedEffect(exoPlayer) {
+        while (true) {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            if (dur > 0L) localDurMs = dur
+            val effectiveDur = if (dur > 0L) dur else latestRoom.durationMs
+            if (!isDraggingSlider && System.currentTimeMillis() >= seekLockUntilMs) {
+                localPosMs = pos
+                if (pos > 0L) lastValidPosMs = pos
+                if (effectiveDur > 0L) {
+                    sliderPosition = (pos.toFloat() / effectiveDur.toFloat()).coerceIn(0f, 1f)
+                }
+            }
+            onProgress(pos, effectiveDur)
+            delay(500L)
+        }
+    }
+
+    LaunchedEffect(controlsVisible, room.playing, isDraggingSlider) {
+        if (controlsVisible && room.playing && !isDraggingSlider) {
+            delay(3600L)
+            controlsVisible = false
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianBg)
+    ) {
+        YouTubeExoPlayerHost(
+            exoPlayer = exoPlayer,
+            isFullscreen = isFullscreen,
+            controlsVisible = controlsVisible,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        PlayerTouchShield(
+            canControl = canControl,
+            onSingleTap = { controlsVisible = !controlsVisible },
+            onDoubleTapSeek = { deltaMs, side ->
+                val effectiveDurMs = if (localDurMs > 0L) localDurMs else room.durationMs
+                val rawTarget = (localPosMs + deltaMs).coerceAtLeast(0L)
+                val target = if (effectiveDurMs > 0L) rawTarget.coerceAtMost(effectiveDurMs) else rawTarget
+                localPosMs = target
+                if (effectiveDurMs > 0L) {
+                    sliderPosition = (target.toFloat() / effectiveDurMs.toFloat()).coerceIn(0f, 1f)
+                }
+                seekLockUntilMs = System.currentTimeMillis() + 1200L
+                exoPlayer.seekTo(target)
+                onSeekTo(target)
+                doubleTapSide = side
+                doubleTapKey += 1
+            },
+            onDoubleTapCenter = { onTogglePlayPause(localPosMs) }
+        )
+
+        if ((isBuffering || isPreparing) && playbackError == null) {
+            CircularProgressIndicator(
+                color = TealSync,
+                strokeWidth = 3.dp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(40.dp)
+            )
+        }
+
+        playbackError?.let { errorMsg ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianOverlay)
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = errorMsg,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.size(10.dp))
+                    Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = RoundedCornerShape(percent = 50),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(percent = 50))
+                                .clickable {
+                                    playbackError = null
+                                    autoRetryCount = 0
+                                    silentRetryUsed = false
+                                    isVideoEnded = false
+                                    isBuffering = true
+                                    isPreparing = true
+                                    requestReload(true)
+                                }
+                                .testTag("player_retry_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.action_retry),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(percent = 50),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(percent = 50))
+                                .clickable {
+                                    runCatching {
+                                        val intent = Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse("https://www.youtube.com/watch?v=$safeVideoId")
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        context.startActivity(intent)
+                                    }
+                                }
+                                .testTag("player_open_youtube_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.action_open_youtube),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = controlsVisible && playbackError == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xAA0B0E14),
+                                Color(0x330B0E14),
+                                Color(0xCC0B0E14)
+                            )
+                        )
+                    )
+            ) {
+                if (!isFullscreen) {
+                    val heightLabel = if (currentHeight > 0) "$currentHeight" else "1080"
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(percent = 50),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(TealSync)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "YOUTUBE • ${heightLabel}p",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    color = if (canControl) CoralPrimary else Color.White.copy(alpha = 0.25f),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(58.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = canControl) {
+                            onTogglePlayPause(localPosMs)
+                        }
+                        .testTag("player_play_pause_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (room.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = stringResource(R.string.cd_play_pause),
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                }
+
+                val effectiveDurMs = if (localDurMs > 0L) localDurMs else room.durationMs
+
+                YouTubeBottomControlBar(
+                    sliderPosition = sliderPosition,
+                    localPosMs = localPosMs,
+                    effectiveDurMs = effectiveDurMs,
+                    canControl = canControl,
+                    subtitlesEnabled = subtitlesEnabled,
+                    isMuted = isMuted,
+                    isFullscreen = isFullscreen,
+                    onDraggingChanged = { dragging ->
+                        if (isDraggingSlider != dragging) {
+                            isDraggingSlider = dragging
+                        }
+                        if (dragging) controlsVisible = true
+                    },
+                    onSeekCommitted = { fraction ->
+                        if (canControl && effectiveDurMs > 0L) {
+                            val target = (fraction * effectiveDurMs).toLong().coerceIn(0L, effectiveDurMs)
+                            localPosMs = target
+                            sliderPosition = fraction
+                            seekLockUntilMs = System.currentTimeMillis() + 1200L
+                            exoPlayer.seekTo(target)
+                            onSeekTo(target)
+                        }
+                    },
+                    onToggleSubtitles = {
+                        onToggleSubtitles()
+                        controlsVisible = true
+                    },
+                    onResync = {
+                        val target = room.estimatedPositionMs()
+                        exoPlayer.seekTo(target)
+                        lastValidPosMs = target
+                    },
+                    onToggleMute = { isMuted = !isMuted },
+                    onToggleFullscreen = onToggleFullscreen,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 0.dp)
+                )
+            }
+        }
+
+        DoubleTapSeekFeedbackOverlay(
+            side = doubleTapSide,
+            triggerKey = doubleTapKey,
+            onDismiss = { doubleTapSide = null }
+        )
+    }
+}
+
+private const val MAX_AUTO_RETRIES = 2
+private const val EXPIRY_SAFETY_MS = 60_000L
+
+@OptIn(UnstableApi::class)
+private fun buildYouTubeMediaSource(context: android.content.Context, playback: YouTubePlayback): MediaSource {
+    val httpFactory = DefaultHttpDataSource.Factory()
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(15_000)
+        .setReadTimeoutMs(25_000)
+        .setUserAgent(playback.userAgent.ifBlank { YouTubeClient.USER_AGENT })
+        .setDefaultRequestProperties(
+            mapOf(
+                "Referer" to "https://www.youtube.com/",
+                "Origin" to "https://www.youtube.com",
+                "Accept-Language" to "tr-TR,tr;q=0.9,en;q=0.8"
+            )
+        )
+    val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+    val builder = MediaItem.Builder()
+        .setMediaId(playback.videoId)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(playback.title)
+                .build()
+        )
+
+    playback.subtitlePath?.let { path ->
+        val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(File(path)))
+            .setMimeType(MimeTypes.TEXT_VTT)
+            .setLanguage(playback.subtitleLanguage ?: "tr")
+            .setLabel(playback.subtitleLabel ?: "Türkçe")
+            .build()
+        builder.setSubtitleConfigurations(listOf(subConfig))
+    }
+
+    if (playback.mpdPath != null) {
+        builder.setUri(Uri.fromFile(File(playback.mpdPath)))
+            .setMimeType(MimeTypes.APPLICATION_MPD)
+    } else {
+        val fallbackUrl = playback.fallbackUrl
+            ?: throw IllegalStateException("YouTube akışı bulunamadı.")
+        builder.setUri(fallbackUrl)
+            .setMimeType(
+                when (playback.fallbackMime) {
+                    "video/webm" -> MimeTypes.VIDEO_WEBM
+                    else -> MimeTypes.VIDEO_MP4
+                }
+            )
+    }
+    return DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(builder.build())
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun YouTubeExoPlayerHost(
+    exoPlayer: ExoPlayer,
+    isFullscreen: Boolean,
+    controlsVisible: Boolean,
+    modifier: Modifier = Modifier
+) {
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+
+    LaunchedEffect(playerViewRef, isFullscreen, controlsVisible) {
+        playerViewRef?.subtitleView?.apply {
+            setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, if (isFullscreen) 18f else 13f)
+            setBottomPaddingFraction(if (controlsVisible) 0.22f else 0.06f)
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = false
+                player = exoPlayer
+                subtitleView?.apply {
+                    setStyle(
+                        CaptionStyleCompat(
+                            AndroidColor.WHITE,
+                            AndroidColor.argb(175, 11, 14, 20),
+                            AndroidColor.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                            AndroidColor.BLACK,
+                            null
+                        )
+                    )
+                    setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, if (isFullscreen) 18f else 13f)
+                    setBottomPaddingFraction(if (controlsVisible) 0.22f else 0.06f)
+                }
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                playerViewRef = this
+            }
+        },
+        update = { view ->
+            if (view.player != exoPlayer) {
+                view.player = exoPlayer
+            }
+        },
+        onRelease = { view ->
+            if (playerViewRef === view) {
+                playerViewRef = null
+            }
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun YouTubeBottomControlBar(
+    sliderPosition: Float,
+    localPosMs: Long,
+    effectiveDurMs: Long,
+    canControl: Boolean,
+    subtitlesEnabled: Boolean,
+    isMuted: Boolean,
+    isFullscreen: Boolean,
+    onDraggingChanged: (Boolean) -> Unit,
+    onSeekCommitted: (Float) -> Unit,
+    onToggleSubtitles: () -> Unit,
+    onResync: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
+    val displayPos = scrubFraction?.let { (it * effectiveDurMs).toLong() } ?: localPosMs
+
+    Column(modifier = modifier) {
+        SenkronSeekBar(
+            value = sliderPosition,
+            enabled = canControl && effectiveDurMs > 0L,
+            onScrubChanged = { fraction ->
+                val wasDragging = scrubFraction != null
+                val nowDragging = fraction != null
+                scrubFraction = fraction
+                if (wasDragging != nowDragging) {
+                    onDraggingChanged(nowDragging)
+                }
+            },
+            onSeekCommitted = onSeekCommitted,
+            modifier = Modifier.testTag("player_seek_slider")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "${MediaUrlParser.formatDuration(displayPos)} / ${MediaUrlParser.formatDuration(effectiveDurMs)}",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = Color.White
+            )
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            IconButton(
+                onClick = onToggleSubtitles,
+                modifier = Modifier.testTag("player_subtitles_button")
+            ) {
+                Icon(
+                    imageVector = if (subtitlesEnabled) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionOff,
+                    contentDescription = stringResource(R.string.cd_subtitles_toggle),
+                    tint = if (subtitlesEnabled) TealSync else Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onResync,
+                modifier = Modifier.testTag("player_resync_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Sync,
+                    contentDescription = stringResource(R.string.action_resync),
+                    tint = TealSync,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onToggleMute,
+                modifier = Modifier.testTag("player_mute_button")
+            ) {
+                Icon(
+                    imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                    contentDescription = stringResource(R.string.cd_mute_toggle),
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onToggleFullscreen,
+                modifier = Modifier.testTag("player_fullscreen_button")
+            ) {
+                Icon(
+                    imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                    contentDescription = stringResource(R.string.cd_fullscreen),
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun findHttpStatusException(error: Throwable?): HttpDataSource.InvalidResponseCodeException? {
+    var cursor = error
+    var depth = 0
+    while (cursor != null && depth < 6) {
+        if (cursor is HttpDataSource.InvalidResponseCodeException) return cursor
+        cursor = cursor.cause
+        depth++
+    }
+    return null
+}

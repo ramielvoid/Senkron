@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -83,7 +84,8 @@ import com.example.ui.theme.VioletRoom
 
 private enum class AddVideoTab(val label: String) {
     LINK_EKLE("Link Ekle"),
-    FILM_EKLE("Film Ekle")
+    FILM_EKLE("Film Ekle"),
+    YOUTUBE("YouTube")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -107,6 +109,10 @@ fun AddVideoSheet(
             context = context,
             scope = scope
         )
+    }
+
+    val youtubeSearchController = remember(scope) {
+        YouTubeSearchController(scope = scope)
     }
 
     val parsed = remember(url, title) {
@@ -143,7 +149,11 @@ fun AddVideoSheet(
                 ) {
                     AddVideoTab.entries.forEach { tab ->
                         val active = tab == selectedTab
-                        val tabIcon = if (tab == AddVideoTab.LINK_EKLE) Icons.Rounded.Link else Icons.Rounded.Movie
+                        val tabIcon = when (tab) {
+                            AddVideoTab.LINK_EKLE -> Icons.Rounded.Link
+                            AddVideoTab.FILM_EKLE -> Icons.Rounded.Movie
+                            AddVideoTab.YOUTUBE -> Icons.Rounded.SmartDisplay
+                        }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -307,9 +317,20 @@ fun AddVideoSheet(
                         )
                     }
                 }
-            } else {
+            } else if (selectedTab == AddVideoTab.FILM_EKLE) {
                 FilmEkleTabContent(
                     controller = filmEkleController,
+                    canPlayImmediately = canPlayImmediately,
+                    isBusy = isBusy,
+                    onPlayNow = onPlayNow,
+                    onAddToQueue = onAddToQueue,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            } else {
+                YouTubeSearchTabContent(
+                    controller = youtubeSearchController,
                     canPlayImmediately = canPlayImmediately,
                     isBusy = isBusy,
                     onPlayNow = onPlayNow,

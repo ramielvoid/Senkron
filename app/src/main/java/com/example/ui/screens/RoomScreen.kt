@@ -146,7 +146,7 @@ import com.example.ui.components.SourceTypeBadge
 import com.example.ui.components.UserAvatar
 import com.example.ui.player.DirectVideoPlayer
 import com.example.ui.player.WebVideoSyncPlayer
-import com.example.ui.player.YouTubeSyncPlayer
+import com.example.ui.player.YouTubeDashPlayer
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CoralPrimaryContainer
@@ -1186,7 +1186,7 @@ private fun RoomVideoViewport(
                 }
             }
         } else if (room.sourceTypeEnum == VideoSourceType.YOUTUBE) {
-            YouTubeSyncPlayer(
+            YouTubeDashPlayer(
                 room = room,
                 canControl = canControl,
                 isFullscreen = isFullscreen,

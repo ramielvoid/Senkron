@@ -21,3 +21,11 @@
 #-renamesourcefileattribute SourceFile
 
 -keepattributes *Annotation*,InnerClasses
+
+# NewPipeExtractor (Rhino JS engine for YouTube signature deciphering)
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-dontwarn org.mozilla.javascript.tools.**
+-dontwarn org.mozilla.javascript.xmlimpl.**
+-dontwarn org.mozilla.javascript.NativeJavaAdapter
+-dontwarn org.mozilla.javascript.DefiningClassLoader

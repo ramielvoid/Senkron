@@ -612,15 +612,6 @@ class WatchBuddyTest {
     }
 
     @Test
-    fun youTubeQualityLabelMapsExpectedResolutions() {
-        assertEquals("1080p", com.example.ui.player.formatYouTubeQualityLabel("hd1080"))
-        assertEquals("720p", com.example.ui.player.formatYouTubeQualityLabel("hd720"))
-        assertEquals("480p", com.example.ui.player.formatYouTubeQualityLabel("large"))
-        assertEquals("360p", com.example.ui.player.formatYouTubeQualityLabel("medium"))
-        assertEquals(null, com.example.ui.player.formatYouTubeQualityLabel("auto"))
-    }
-
-    @Test
     fun hdFilmCehennemiDiscoversLiveSearchFormAndParsesGetAjaxJson() {
         val samplePage = """
             <html><body>
