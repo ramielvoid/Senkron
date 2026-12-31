@@ -90,6 +90,7 @@ import com.example.ui.theme.ObsidianOverlay
 import com.example.ui.theme.TealSync
 import com.example.youtube.YouTubeClient
 import com.example.youtube.YouTubePlayback
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.io.File
 import kotlin.math.abs
@@ -257,18 +258,8 @@ fun YouTubeDashPlayer(
             forceRefresh = force
         )
         if (safeVideoId != lastLoadedVideoId) return@LaunchedEffect
-        result.onSuccess { playback ->
-            currentPlayback = playback
-            currentHeight = playback.height
-            isPreparing = false
-            playbackExpiredFlag = false
-            playbackError = null
-            val source = buildYouTubeMediaSource(context, playback)
-            exoPlayer.setMediaSource(source, resumePos)
-            exoPlayer.prepare()
-            exoPlayer.setPlaybackSpeed(latestRoom.playbackRate.toFloat().coerceIn(0.25f, 4f))
-            exoPlayer.playWhenReady = latestRoom.playing
-        }.onFailure { err ->
+        fun handleLoadFailure(err: Throwable) {
+            if (err is CancellationException) throw err
             if (!silentRetryUsed) {
                 silentRetryUsed = true
                 requestReload(true)
@@ -278,6 +269,28 @@ fun YouTubeDashPlayer(
                 playbackError = err.message?.takeIf { it.isNotBlank() }
                     ?: "YouTube videosu açılamadı. Tekrar dene."
             }
+        }
+        result.onSuccess { playback ->
+            try {
+                currentPlayback = playback
+                currentHeight = playback.height
+                isPreparing = false
+                playbackExpiredFlag = false
+                playbackError = null
+                val source = buildYouTubeMediaSource(context, playback)
+                exoPlayer.setMediaSource(source, resumePos)
+                exoPlayer.prepare()
+                exoPlayer.setPlaybackSpeed(latestRoom.playbackRate.toFloat().coerceIn(0.25f, 4f))
+                exoPlayer.playWhenReady = latestRoom.playing
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                currentPlayback = null
+                currentHeight = 0
+                handleLoadFailure(err)
+            }
+        }.onFailure { err ->
+            handleLoadFailure(err)
         }
     }
 
