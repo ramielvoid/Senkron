@@ -15,6 +15,7 @@ import org.schabi.newpipe.extractor.downloader.Request as NpRequest
 import org.schabi.newpipe.extractor.downloader.Response as NpResponse
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
@@ -53,11 +54,19 @@ object YouTubeClient {
     private val initLock = Any()
     private val stores = ConcurrentHashMap<String, YouTubeCacheStore>()
 
+    // YouTube search must ask YouTube for Turkish UI/content; the service default is en-GB.
+    private val SEARCH_LOCALIZATION = Localization("tr", "TR")
+    private val SEARCH_COUNTRY = ContentCountry("TR")
+
     private fun ensureNewPipe() {
         if (newPipeInitialized) return
         synchronized(initLock) {
             if (!newPipeInitialized) {
-                NewPipe.init(SenkronDownloader(), Localization("tr", "TR"))
+                NewPipe.init(
+                    SenkronDownloader(),
+                    Localization("tr", "TR"),
+                    ContentCountry("TR")
+                )
                 newPipeInitialized = true
             }
         }
@@ -170,8 +179,12 @@ object YouTubeClient {
             } catch (e: ExtractionException) {
                 throw IOException(e.message ?: "Arama başlatılamadı.", e)
             }
+            val searchExtractor = ServiceList.YouTube.getSearchExtractor(qh)
+            searchExtractor.forceLocalization(SEARCH_LOCALIZATION)
+            searchExtractor.forceContentCountry(SEARCH_COUNTRY)
             val info = try {
-                SearchInfo.getInfo(ServiceList.YouTube, qh)
+                searchExtractor.fetchPage()
+                SearchInfo.getInfo(searchExtractor)
             } catch (e: ExtractionException) {
                 throw IOException(e.message ?: "YouTube araması başarısız.", e)
             }

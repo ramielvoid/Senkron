@@ -14,14 +14,24 @@ class YouTubeSearchController(private val scope: CoroutineScope) {
     var isSearching by mutableStateOf(false)
     var searchError by mutableStateOf<String?>(null)
     var results by mutableStateOf<List<YouTubeSearchResult>>(emptyList())
+    var selected by mutableStateOf<YouTubeSearchResult?>(null)
 
     private var searchJob: Job? = null
+
+    fun select(item: YouTubeSearchResult) {
+        selected = item
+    }
+
+    fun clearSelection() {
+        selected = null
+    }
 
     fun search() {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) return
         searchJob?.cancel()
         searchJob = scope.launch {
+            selected = null
             isSearching = true
             searchError = null
             YouTubeClient.search(cleaned)

@@ -8,19 +8,30 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Mail
@@ -37,10 +48,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -53,16 +66,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.Friendship
 import com.example.data.MediaUrlParser
+import com.example.data.ParsedMedia
 import com.example.data.MemberRole
 import com.example.data.Room
 import com.example.data.RoomMember
@@ -83,9 +100,9 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VioletRoom
 
 private enum class AddVideoTab(val label: String) {
-    LINK_EKLE("Link Ekle"),
-    FILM_EKLE("Film Ekle"),
-    YOUTUBE("YouTube")
+    FILM_EKLE("Film izle"),
+    YOUTUBE("YouTube"),
+    LINK_EKLE("Link Ekle")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -100,9 +117,8 @@ fun AddVideoSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by remember { mutableStateOf(AddVideoTab.LINK_EKLE) }
+    var selectedTab by remember { mutableStateOf(AddVideoTab.FILM_EKLE) }
     var url by remember { mutableStateOf("") }
-    var title by remember { mutableStateOf("") }
 
     val filmEkleController = remember(scope, context) {
         FilmEkleController(
@@ -115,21 +131,20 @@ fun AddVideoSheet(
         YouTubeSearchController(scope = scope)
     }
 
-    val parsed = remember(url, title) {
-        if (url.isBlank()) null else MediaUrlParser.parse(url, title).getOrNull()
-    }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = MaterialTheme.shapes.extraLarge,
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        contentColor = MaterialTheme.colorScheme.onSurface
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.92f)
+                .navigationBarsPadding()
+                .imePadding()
         ) {
             // Top segmented tab switcher: Link Ekle | Film Ekle
             Surface(
@@ -187,136 +202,17 @@ fun AddVideoSheet(
             }
 
             if (selectedTab == AddVideoTab.LINK_EKLE) {
-                Column(
+                LinkEkleTabContent(
+                    url = url,
+                    onUrlChange = { url = it },
+                    canPlayImmediately = canPlayImmediately,
+                    isBusy = isBusy,
+                    onPlayNow = onPlayNow,
+                    onAddToQueue = onAddToQueue,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp)
-                        .padding(bottom = 28.dp)
-                ) {
-                    Text(
-                        text = "Link Ekle",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "İzlemek istediğin video bağlantısını yapıştır.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    OutlinedTextField(
-                        value = url,
-                        onValueChange = { url = it },
-                        label = { Text("Link") },
-                        placeholder = { Text("https://...") },
-                        singleLine = true,
-                        shape = AddVideoPillShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("video_url_input")
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { if (it.length <= 160) title = it },
-                        label = { Text("Başlık (isteğe bağlı)") },
-                        placeholder = { Text("İsteğe bağlı isim") },
-                        singleLine = true,
-                        shape = AddVideoPillShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("video_title_input")
-                    )
-
-                    if (parsed != null) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            SourceTypeBadge(parsed.sourceType)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = parsed.title,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.secondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(18.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { onAddToQueue(url, title) },
-                            enabled = !isBusy && parsed != null,
-                            shape = AddVideoPillShape,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .testTag("add_to_queue_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlaylistAdd,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.action_add_queue),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.secondary,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        Button(
-                            onClick = { onPlayNow(url, title) },
-                            enabled = !isBusy && parsed != null && canPlayImmediately,
-                            shape = AddVideoPillShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .testTag("play_now_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.action_play_now),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    if (!canPlayImmediately) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Not: Bu odada hemen oynatma yetkisi kurucu ve moderatörlere ait. Bağlantıyı sıraya ekleyebilirsin.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                )
             } else if (selectedTab == AddVideoTab.FILM_EKLE) {
                 FilmEkleTabContent(
                     controller = filmEkleController,
@@ -339,6 +235,317 @@ fun AddVideoSheet(
                         .fillMaxWidth()
                         .weight(1f)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinkEkleTabContent(
+    url: String,
+    onUrlChange: (String) -> Unit,
+    canPlayImmediately: Boolean,
+    isBusy: Boolean,
+    onPlayNow: (url: String, title: String) -> Unit,
+    onAddToQueue: (url: String, title: String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val parsed = remember(url) {
+        if (url.isBlank()) null else MediaUrlParser.parse(url).getOrNull()
+    }
+    var selectedUrl by remember { mutableStateOf<String?>(null) }
+    val selected = parsed?.takeIf { it.canonicalUrl == selectedUrl }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        if (selected == null) {
+            // Orange-bordered link box, same language as the Film Ekle search box
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = onUrlChange,
+                    placeholder = { Text("Video bağlantısını yapıştır...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null, tint = colors.primary) },
+                    trailingIcon = {
+                        if (url.isNotEmpty()) {
+                            IconButton(onClick = { onUrlChange("") }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Bağlantıyı temizle", tint = colors.onSurfaceVariant)
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = AddVideoPillShape,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.primary,
+                        unfocusedBorderColor = colors.primary,
+                        focusedContainerColor = colors.surfaceContainerLowest,
+                        unfocusedContainerColor = colors.surfaceContainerLowest,
+                        focusedTextColor = colors.onSurface,
+                        unfocusedTextColor = colors.onSurface,
+                        focusedPlaceholderColor = colors.onSurfaceVariant,
+                        unfocusedPlaceholderColor = colors.onSurfaceVariant
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("video_url_input")
+                )
+            }
+
+            if (parsed != null) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(
+                        items = listOf(parsed),
+                        key = { it.canonicalUrl }
+                    ) { item ->
+                        LinkResultCard(
+                            parsed = item,
+                            onClick = { selectedUrl = item.canonicalUrl }
+                        )
+                    }
+                }
+            }
+        } else {
+            LinkDetailView(
+                parsed = selected,
+                canPlayImmediately = canPlayImmediately,
+                isBusy = isBusy,
+                onBack = { selectedUrl = null },
+                onPlayNow = onPlayNow,
+                onAddToQueue = onAddToQueue
+            )
+        }
+    }
+}
+
+@Composable
+private fun LinkResultCard(
+    parsed: ParsedMedia,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val thumbnail = MediaUrlParser.youtubeThumbnailUrl(parsed.youtubeId)
+    Surface(
+        color = colors.surfaceContainerHigh,
+        shape = AddVideoCardShape,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 10f)
+            .clip(AddVideoCardShape)
+            .clickable(onClick = onClick)
+            .testTag("link_result_card")
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (!thumbnail.isNullOrBlank()) {
+                AsyncImage(
+                    model = thumbnail,
+                    contentDescription = parsed.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Rounded.Movie,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(40.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                colors.surfaceContainerLowest.copy(alpha = 0.7f),
+                                colors.surfaceContainerLowest.copy(alpha = 0.95f)
+                            )
+                        )
+                    )
+            )
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = parsed.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinkDetailView(
+    parsed: ParsedMedia,
+    canPlayImmediately: Boolean,
+    isBusy: Boolean,
+    onBack: () -> Unit,
+    onPlayNow: (url: String, title: String) -> Unit,
+    onAddToQueue: (url: String, title: String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val thumbnail = MediaUrlParser.youtubeThumbnailUrl(parsed.youtubeId)
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Top bar: back arrow + title
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Geri", tint = colors.onSurface)
+            }
+            Text(
+                text = parsed.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 28.dp)
+        ) {
+            Surface(
+                color = colors.surfaceContainerHigh,
+                shape = AddVideoCardShape,
+                border = BorderStroke(1.dp, colors.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .aspectRatio(16f / 9f)
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (!thumbnail.isNullOrBlank()) {
+                        AsyncImage(
+                            model = thumbnail,
+                            contentDescription = parsed.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(AddVideoCardShape)
+                        )
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.Movie,
+                                contentDescription = null,
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = parsed.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.onSurface
+                )
+
+                SourceTypeBadge(parsed.sourceType)
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onAddToQueue(parsed.canonicalUrl, parsed.title) },
+                        enabled = !isBusy,
+                        shape = AddVideoPillShape,
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("add_to_queue_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlaylistAdd,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Sıraya Ekle",
+                            color = colors.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Button(
+                        onClick = { onPlayNow(parsed.canonicalUrl, parsed.title) },
+                        enabled = !isBusy && canPlayImmediately,
+                        shape = AddVideoPillShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("play_now_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Oynat",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (!canPlayImmediately) {
+                    Text(
+                        text = "Not: Bu odada hemen oynatma yetkisi kurucu ve moderatörlere ait. Bağlantıyı sıraya ekleyebilirsin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
             }
         }
     }

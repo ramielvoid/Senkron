@@ -785,7 +785,7 @@ private fun EpisodeRow(
 }
 
 @Composable
-private fun MetaBadge(icon: ImageVector, text: String, tint: Color) {
+internal fun MetaBadge(icon: ImageVector, text: String, tint: Color) {
     val colors = MaterialTheme.colorScheme
     Surface(
         color = colors.surfaceContainerHigh,
