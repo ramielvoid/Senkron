@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -47,6 +48,7 @@ class VesselController(
     var lastSearchQuery by mutableStateOf("")
         private set
     private var searchJob: Job? = null
+    private var searchGeneration = 0
 
     // Live TV
     var liveCategories by mutableStateOf<List<VesselLiveCategory>>(emptyList())
@@ -110,17 +112,20 @@ class VesselController(
         scope.launch {
             isLoadingHome = true
             homeError = null
-            runCatching {
+            try {
                 val shelves = engineManager.fetchHomeFeed()
                 homeShelves = shelves
                 if (shelves.isEmpty() && engineManager.engineInitError != null) {
                     homeError = engineManager.engineInitError
                 }
-            }.onFailure { err ->
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
                 homeShelves = emptyList()
                 homeError = err.message ?: "Katalog yüklenemedi"
+            } finally {
+                isLoadingHome = false
             }
-            isLoadingHome = false
         }
     }
 
@@ -128,16 +133,19 @@ class VesselController(
         scope.launch {
             isLoadingPlugins = true
             pluginsError = null
-            runCatching {
+            try {
                 val repo = engineManager.repoClient.fetchAnthologyRepo().getOrThrow()
                 repoTitle = repo.name
                 repoDesc = repo.description
                 val installed = engineManager.getInstalledPlugins()
                 allRepoPlugins = installed
-            }.onFailure { err ->
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
                 pluginsError = err.message ?: "Eklenti deposu yüklenemedi"
+            } finally {
+                isLoadingPlugins = false
             }
-            isLoadingPlugins = false
         }
     }
 
@@ -145,18 +153,22 @@ class VesselController(
         scope.launch {
             isLoadingLiveTv = true
             liveTvError = null
-            runCatching {
+            try {
                 val cats = engineManager.fetchLiveTv().getOrThrow()
                 liveCategories = cats
-            }.onFailure { err ->
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
                 liveTvError = err.message ?: "Canlı TV kanalları alınamadı"
+            } finally {
+                isLoadingLiveTv = false
             }
-            isLoadingLiveTv = false
         }
     }
 
     fun runSearch(query: String = searchInput) {
         searchJob?.cancel()
+        val generation = ++searchGeneration
         val q = query.trim()
         lastSearchQuery = q
         searchHasRun = true
@@ -169,19 +181,28 @@ class VesselController(
         }
         isSearching = true
         searchJob = scope.launch {
-            runCatching {
-                engineManager.search(q, selectedCategoryFilter)
-            }.onSuccess { results ->
-                searchResults = results
-            }.onFailure { err ->
-                searchResults = emptyList()
-                searchError = err.message ?: "Arama sırasında bilinmeyen bir hata oluştu"
+            try {
+                val results = engineManager.search(q, selectedCategoryFilter)
+                if (generation == searchGeneration) {
+                    searchResults = results
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                if (generation == searchGeneration) {
+                    searchResults = emptyList()
+                    searchError = err.message ?: "Arama sırasında bilinmeyen bir hata oluştu"
+                }
+            } finally {
+                if (generation == searchGeneration) {
+                    isSearching = false
+                }
             }
-            isSearching = false
         }
     }
 
     fun clearSearch() {
+        searchGeneration++
         searchJob?.cancel()
         searchInput = ""
         searchResults = emptyList()
@@ -202,20 +223,27 @@ class VesselController(
         isLoadingDetail = true
 
         detailJob = scope.launch {
-            engineManager.getDetails(item.pluginId, item.id)
-                .onSuccess { detail ->
-                    selectedDetail = detail
-                    isLoadingDetail = false
-                    if (detail.episodes.isNotEmpty()) {
-                        selectedSeason = detail.seasons.firstOrNull()?.season ?: 1
-                    } else {
-                        fetchStreams(detail.pluginId, detail.nativeId)
+            try {
+                engineManager.getDetails(item.pluginId, item.id)
+                    .onSuccess { detail ->
+                        selectedDetail = detail
+                        isLoadingDetail = false
+                        if (detail.episodes.isNotEmpty()) {
+                            selectedSeason = detail.seasons.firstOrNull()?.season ?: 1
+                        } else {
+                            fetchStreams(detail.pluginId, detail.nativeId)
+                        }
                     }
-                }
-                .onFailure { err ->
-                    isLoadingDetail = false
-                    detailError = err.message ?: "İçerik detayı alınamadı"
-                }
+                    .onFailure { err ->
+                        isLoadingDetail = false
+                        detailError = err.message ?: "İçerik detayı alınamadı"
+                    }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                isLoadingDetail = false
+                detailError = err.message ?: "İçerik detayı alınamadı"
+            }
         }
     }
 
@@ -243,18 +271,25 @@ class VesselController(
         isLoadingStreams = true
 
         streamsJob = scope.launch {
-            engineManager.getStreams(pluginId, streamId)
-                .onSuccess { streams ->
-                    videoStreams = streams
-                    isLoadingStreams = false
-                    if (streams.isEmpty()) {
-                        streamsError = "Bu içerik için oynatılabilir yayın akışı bulunamadı."
+            try {
+                engineManager.getStreams(pluginId, streamId)
+                    .onSuccess { streams ->
+                        videoStreams = streams
+                        isLoadingStreams = false
+                        if (streams.isEmpty()) {
+                            streamsError = "Bu içerik için oynatılabilir yayın akışı bulunamadı."
+                        }
                     }
-                }
-                .onFailure { err ->
-                    isLoadingStreams = false
-                    streamsError = err.message ?: "Yayın bağlantısı alınamadı"
-                }
+                    .onFailure { err ->
+                        isLoadingStreams = false
+                        streamsError = err.message ?: "Yayın bağlantısı alınamadı"
+                    }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                isLoadingStreams = false
+                streamsError = err.message ?: "Yayın bağlantısı alınamadı"
+            }
         }
     }
 
@@ -264,28 +299,50 @@ class VesselController(
 
     fun togglePlugin(pluginId: String, currentEnabled: Boolean) {
         scope.launch {
-            engineManager.setPluginEnabled(pluginId, !currentEnabled)
-            loadPlugins()
+            try {
+                engineManager.setPluginEnabled(pluginId, !currentEnabled)
+                loadPlugins()
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                pluginsError = err.message ?: "Eklenti durumu değiştirilemedi"
+            }
         }
     }
 
     fun installPlugin(pluginId: String) {
         scope.launch {
-            engineManager.installPlugin(pluginId)
-            loadPlugins()
+            try {
+                engineManager.installPlugin(pluginId)
+                loadPlugins()
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                pluginsError = err.message ?: "Eklenti kurulamadı"
+            }
         }
     }
 
     fun uninstallPlugin(pluginId: String) {
         scope.launch {
-            engineManager.uninstallPlugin(pluginId)
-            loadPlugins()
+            try {
+                engineManager.uninstallPlugin(pluginId)
+                loadPlugins()
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                pluginsError = err.message ?: "Eklenti kaldırılamadı"
+            }
         }
     }
 
     fun savePluginSetting(pluginId: String, key: String, value: String) {
-        engineManager.repoClient.setPluginSetting(pluginId, key, value)
-        selectedPluginForSetting = null
+        try {
+            engineManager.repoClient.setPluginSetting(pluginId, key, value)
+            selectedPluginForSetting = null
+        } catch (err: Throwable) {
+            pluginsError = err.message ?: "Eklenti ayarı kaydedilemedi"
+        }
     }
 
     fun buildSelectionPayload(): Pair<String, String>? {

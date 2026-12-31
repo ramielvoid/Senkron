@@ -62,14 +62,14 @@ class DiziFilmController(
     context: android.content.Context? = null
 ) {
     var vesselController by mutableStateOf(context?.let { ctx ->
-        com.example.vessel.VesselController(com.example.vessel.VesselEngineManager(ctx.applicationContext), scope)
+        com.example.vessel.VesselController(com.example.vessel.VesselEngineManager.getInstance(ctx.applicationContext), scope)
     })
         private set
 
     fun ensureContext(ctx: android.content.Context) {
         if (vesselController == null) {
             vesselController = com.example.vessel.VesselController(
-                com.example.vessel.VesselEngineManager(ctx.applicationContext),
+                com.example.vessel.VesselEngineManager.getInstance(ctx.applicationContext),
                 scope
             )
         }
