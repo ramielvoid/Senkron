@@ -45,6 +45,24 @@ data class NuvioSubtitle(
     val headers: Map<String, String> = emptyMap()
 )
 
+data class NuvioSeason(
+    val seasonNumber: Int,
+    val name: String? = null,
+    val episodeCount: Int? = null
+)
+
+data class NuvioEpisode(
+    val season: Int,
+    val episode: Int,
+    val title: String? = null,
+    val overview: String? = null,
+    val stillPath: String? = null,
+    val airDate: String? = null
+)
+
+fun episodeFallbackTitle(seriesTitle: String, season: Int, episode: Int): String =
+    "$seriesTitle S${season}B$episode"
+
 data class TmdbSearchItem(
     val id: Int,
     val title: String,

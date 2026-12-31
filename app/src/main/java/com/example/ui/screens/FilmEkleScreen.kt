@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -64,6 +65,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.nuvio.NuvioEpisode
+import com.example.nuvio.NuvioSeason
 import com.example.nuvio.TmdbSearchItem
 
 // Shared corner shapes for the Add Video panel: pill for controls/chips, 20dp for cards/posters.
@@ -501,9 +504,10 @@ private fun FilmDetailView(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val canQueueTarget = item.mediaType != "tv" || controller.selectedEpisode != null
                     OutlinedButton(
                         onClick = { controller.pickAndQueue(onAddToQueue) },
-                        enabled = !isBusy && !controller.isFindingSource,
+                        enabled = !isBusy && canQueueTarget && !controller.isFindingSource,
                         shape = AddVideoPillShape,
                         border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
                         modifier = Modifier
@@ -525,9 +529,10 @@ private fun FilmDetailView(
                         )
                     }
 
+                    val hasSeriesEpisode = item.mediaType != "tv" || controller.selectedEpisode != null
                     Button(
                         onClick = { controller.pickAndPlay(onPlayNow) },
-                        enabled = !isBusy && canPlayImmediately && !controller.isFindingSource,
+                        enabled = !isBusy && canPlayImmediately && hasSeriesEpisode && !controller.isFindingSource,
                         shape = AddVideoPillShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.primary,
@@ -576,7 +581,205 @@ private fun FilmDetailView(
                         )
                     }
                 }
+
+                if (item.mediaType == "tv") {
+                    EpisodesSection(
+                        controller = controller,
+                        seriesTitle = item.title,
+                        canPlayImmediately = canPlayImmediately,
+                        isBusy = isBusy,
+                        onPlayNow = onPlayNow
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun EpisodesSection(
+    controller: FilmEkleController,
+    seriesTitle: String,
+    canPlayImmediately: Boolean,
+    isBusy: Boolean,
+    onPlayNow: (url: String, title: String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = "Bölümler",
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.onSurface
+        )
+
+        if (controller.seasons.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                controller.seasons.forEach { season ->
+                    SeasonChip(
+                        season = season,
+                        selected = season.seasonNumber == controller.selectedSeason,
+                        onClick = { controller.selectSeason(season.seasonNumber) }
+                    )
+                }
+            }
+        }
+
+        when {
+            controller.isLoadingEpisodes -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.primary
+                    )
+                    Text(
+                        text = "Bölümler yükleniyor...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+            }
+
+            controller.episodes.isEmpty() -> {
+                if (!controller.episodesError.isNullOrBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = controller.episodesError ?: "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant
+                        )
+                        TextButton(
+                            onClick = { controller.retryEpisodes() },
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Text("Tekrar Dene", color = colors.primary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    controller.episodes.forEach { episode ->
+                        EpisodeRow(
+                            episode = episode,
+                            seriesTitle = seriesTitle,
+                            selected = controller.selectedEpisode == episode,
+                            enabled = canPlayImmediately && !isBusy && !controller.isFindingSource,
+                            onPlay = {
+                                if (canPlayImmediately && !isBusy && !controller.isFindingSource) {
+                                    controller.playEpisode(episode, onPlayNow)
+                                } else {
+                                    controller.selectEpisode(episode)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!canPlayImmediately) {
+            Text(
+                text = "Not: Bu odada bölüm oynatma yetkisi kurucu ve moderatörlere ait. Bölümü seçip sıraya ekleyebilirsin.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SeasonChip(
+    season: NuvioSeason,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        color = if (selected) colors.primary else colors.surfaceContainerHigh,
+        shape = AddVideoPillShape,
+        border = BorderStroke(1.dp, if (selected) colors.primary else colors.outlineVariant),
+        modifier = Modifier
+            .clip(AddVideoPillShape)
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = "Sezon ${season.seasonNumber}",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = if (selected) colors.onPrimary else colors.onSurface,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+        )
+    }
+}
+
+@Composable
+private fun EpisodeRow(
+    episode: NuvioEpisode,
+    seriesTitle: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onPlay: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        color = if (selected) colors.secondaryContainer else colors.surfaceContainerHigh,
+        shape = AddVideoCardShape,
+        border = BorderStroke(1.dp, if (selected) colors.primary else colors.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(AddVideoCardShape)
+            .clickable(onClick = onPlay)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                color = if (selected) colors.primary else colors.surfaceContainerHighest,
+                shape = AddVideoPillShape
+            ) {
+                Text(
+                    text = "${episode.episode}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (selected) colors.onPrimary else colors.onSurface,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = episode.title ?: "${episode.episode}. Bölüm",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (selected) colors.onSecondaryContainer else colors.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val year = episode.airDate?.take(4)?.takeIf { it.length == 4 }
+                if (year != null) {
+                    Text(
+                        text = year,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = "${seriesTitle} ${episode.episode}. bölümü oynat",
+                tint = if (enabled) colors.primary else colors.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }

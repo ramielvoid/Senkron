@@ -85,6 +85,77 @@ class NuvioSearchService(
     }
 
     /**
+     * Reads the season list for a series from TMDB metadata (same metadata source
+     * Nuvio uses). Returns an empty list when the series has no seasons.
+     */
+    suspend fun fetchSeasons(item: TmdbSearchItem): List<NuvioSeason> {
+        if (item.mediaType != "tv") return emptyList()
+        val url = "https://api.themoviedb.org/3/tv/${item.id}?api_key=$tmdbKey&language=tr-TR"
+        val req = okhttp3.Request.Builder().url(url).build()
+        return try {
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val root = JSONObject(resp.body?.string() ?: return emptyList())
+                val arr = root.optJSONArray("seasons") ?: return emptyList()
+                val out = mutableListOf<NuvioSeason>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val number = o.optInt("season_number", 0)
+                    if (number <= 0) continue
+                    val count = o.optInt("episode_count", -1).takeIf { it > 0 }
+                    if (count == 0) continue
+                    out.add(
+                        NuvioSeason(
+                            seasonNumber = number,
+                            name = o.optString("name").takeIf { it.isNotBlank() },
+                            episodeCount = count
+                        )
+                    )
+                }
+                out.sortedBy { it.seasonNumber }
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Reads the episode list of one season from TMDB metadata. Returns an empty
+     * list when no episodes are reported; no episodes are invented.
+     */
+    suspend fun fetchEpisodes(item: TmdbSearchItem, seasonNumber: Int): List<NuvioEpisode> {
+        if (item.mediaType != "tv") return emptyList()
+        val url = "https://api.themoviedb.org/3/tv/${item.id}/season/$seasonNumber?api_key=$tmdbKey&language=tr-TR"
+        val req = okhttp3.Request.Builder().url(url).build()
+        return try {
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val root = JSONObject(resp.body?.string() ?: return emptyList())
+                val arr = root.optJSONArray("episodes") ?: return emptyList()
+                val out = mutableListOf<NuvioEpisode>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val number = o.optInt("episode_number", 0)
+                    if (number <= 0) continue
+                    out.add(
+                        NuvioEpisode(
+                            season = seasonNumber,
+                            episode = number,
+                            title = o.optString("name").takeIf { it.isNotBlank() },
+                            overview = o.optString("overview").takeIf { it.isNotBlank() },
+                            stillPath = o.optString("still_path").takeIf { it.isNotBlank() },
+                            airDate = o.optString("air_date").takeIf { it.isNotBlank() }
+                        )
+                    )
+                }
+                out.sortedBy { it.episode }
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
      * Runs all matching enabled scrapers in parallel and calls [onBatch] as soon as
      * any scraper returns streams. Each scraper has a short timeout and does not
      * block the others. The caller cancels this coroutine to enforce the total cap.
@@ -92,6 +163,8 @@ class NuvioSearchService(
     suspend fun streamsFor(
         item: TmdbSearchItem,
         scrapers: List<NuvioScraper>,
+        season: Int? = null,
+        episode: Int? = null,
         concurrency: Int = 24,
         perPluginTimeoutMs: Long = 10_000L,
         onBatch: suspend (List<Pair<NuvioScraper, NuvioStream>>) -> Unit
@@ -111,8 +184,8 @@ class NuvioSearchService(
                                     code = code,
                                     tmdbId = item.id.toString(),
                                     mediaType = item.mediaType,
-                                    season = null,
-                                    episode = null,
+                                    season = season,
+                                    episode = episode,
                                     timeoutMs = perPluginTimeoutMs
                                 )
                             } ?: emptyList()

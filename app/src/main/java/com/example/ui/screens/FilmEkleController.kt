@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.example.nuvio.NuvioEpisode
 import com.example.nuvio.NuvioLanguageFilter
 import com.example.nuvio.NuvioLanguageTier
 import com.example.nuvio.NuvioManifest
@@ -13,9 +14,11 @@ import com.example.nuvio.NuvioManifestClient
 import com.example.nuvio.NuvioPluginStore
 import com.example.nuvio.NuvioRuntime
 import com.example.nuvio.NuvioScraper
+import com.example.nuvio.NuvioSeason
 import com.example.nuvio.NuvioSearchService
 import com.example.nuvio.NuvioStream
 import com.example.nuvio.TmdbSearchItem
+import com.example.nuvio.episodeFallbackTitle
 import com.example.nuvio.parseNuvioManifest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +38,8 @@ class FilmEkleController(
     val store = NuvioPluginStore(context.applicationContext)
     private val runtime = NuvioRuntime()
     private val searchService = NuvioSearchService(context.applicationContext, store, runtime, scope)
+    private val progressPrefs = context.applicationContext
+        .getSharedPreferences("nuvio_progress", Context.MODE_PRIVATE)
 
     private class BestSourceFound(val entry: Pair<NuvioScraper, NuvioStream>) : Exception()
 
@@ -56,6 +61,18 @@ class FilmEkleController(
         private set
     val selectedGenres = mutableStateListOf<String>()
 
+    // Series season/episode state. Only filled from reported metadata; never invented.
+    val seasons = mutableStateListOf<NuvioSeason>()
+    var selectedSeason by mutableStateOf<Int?>(null)
+        private set
+    val episodes = mutableStateListOf<NuvioEpisode>()
+    var selectedEpisode by mutableStateOf<NuvioEpisode?>(null)
+        private set
+    var isLoadingEpisodes by mutableStateOf(false)
+        private set
+    var episodesError by mutableStateOf<String?>(null)
+        private set
+
     var isFindingSource by mutableStateOf(false)
         private set
     var sourceError by mutableStateOf<String?>(null)
@@ -68,12 +85,15 @@ class FilmEkleController(
     private var autoPickJob: Job? = null
     private var autoPickToken = 0
     private var genresJob: Job? = null
+    private var episodesJob: Job? = null
+    private var episodesToken = 0
     private val collected = mutableListOf<Pair<NuvioScraper, NuvioStream>>()
 
     companion object {
         const val TOTAL_SEARCH_TIMEOUT_MS = 20_000L
         const val INSTANT_PLAY_QUALITY = 1080
         const val NOT_FOUND_MESSAGE = "Bu içerik için oynatılabilir kaynak bulunamadı"
+        const val NO_EPISODES_MESSAGE = "Bu dizi için bölüm listesi bulunamadı"
     }
 
     init {
@@ -120,6 +140,7 @@ class FilmEkleController(
             searchError = null
             searchResults.clear()
             cancelAutoPick()
+            cancelEpisodes()
             selected = null
             selectedGenres.clear()
             lastAction = null
@@ -137,6 +158,7 @@ class FilmEkleController(
 
     fun select(item: TmdbSearchItem) {
         cancelAutoPick()
+        cancelEpisodes()
         selected = item
         sourceError = null
         lastAction = null
@@ -152,14 +174,129 @@ class FilmEkleController(
             }
             if (selected == item) selectedGenres.addAll(genres)
         }
+        if (item.mediaType == "tv") {
+            loadSeasons(item)
+        }
     }
 
     fun clearSelection() {
         selected = null
         selectedGenres.clear()
         genresJob?.cancel()
+        cancelEpisodes()
         lastAction = null
         cancelAutoPick()
+    }
+
+    /** Loads the season list and then the last watched (or first) season's episodes. */
+    fun retryEpisodes() {
+        val item = selected ?: return
+        if (item.mediaType != "tv") return
+        loadSeasons(item)
+    }
+
+    private fun cancelEpisodes() {
+        episodesJob?.cancel()
+        episodesJob = null
+        episodesToken++
+        seasons.clear()
+        selectedSeason = null
+        episodes.clear()
+        selectedEpisode = null
+        isLoadingEpisodes = false
+        episodesError = null
+    }
+
+    private fun loadSeasons(item: TmdbSearchItem) {
+        episodesJob?.cancel()
+        episodesToken++
+        val token = episodesToken
+        seasons.clear()
+        episodes.clear()
+        selectedSeason = null
+        selectedEpisode = null
+        episodesError = null
+        isLoadingEpisodes = true
+        episodesJob = scope.launch {
+            val loaded = try {
+                withContext(Dispatchers.IO) { searchService.fetchSeasons(item) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+            if (token != episodesToken || selected != item) return@launch
+            seasons.addAll(loaded)
+            if (loaded.isEmpty()) {
+                isLoadingEpisodes = false
+                episodesError = NO_EPISODES_MESSAGE
+                return@launch
+            }
+            val lastSeason = progressPrefs.getInt(progressKey(item.id, "season"), -1)
+            val lastEpisode = progressPrefs.getInt(progressKey(item.id, "episode"), -1)
+            val startSeason = loaded.firstOrNull { it.seasonNumber == lastSeason }?.seasonNumber
+                ?: loaded.first().seasonNumber
+            loadEpisodes(item, startSeason, preferredEpisode = if (lastSeason == startSeason) lastEpisode else -1)
+        }
+    }
+
+    fun selectSeason(seasonNumber: Int) {
+        val item = selected ?: return
+        if (item.mediaType != "tv") return
+        if (seasonNumber == selectedSeason && episodes.isNotEmpty()) return
+        cancelAutoPick()
+        lastAction = null
+        loadEpisodes(item, seasonNumber, preferredEpisode = -1)
+    }
+
+    private fun loadEpisodes(item: TmdbSearchItem, seasonNumber: Int, preferredEpisode: Int) {
+        episodesJob?.cancel()
+        episodesToken++
+        val token = episodesToken
+        selectedSeason = seasonNumber
+        episodes.clear()
+        selectedEpisode = null
+        episodesError = null
+        isLoadingEpisodes = true
+        episodesJob = scope.launch {
+            val loaded = try {
+                withContext(Dispatchers.IO) { searchService.fetchEpisodes(item, seasonNumber) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+            if (token != episodesToken || selected != item || selectedSeason != seasonNumber) return@launch
+            episodes.addAll(loaded)
+            selectedEpisode = loaded.firstOrNull { it.episode == preferredEpisode } ?: loaded.firstOrNull()
+            if (loaded.isEmpty()) episodesError = NO_EPISODES_MESSAGE
+            isLoadingEpisodes = false
+        }
+    }
+
+    fun selectEpisode(episode: NuvioEpisode) {
+        val item = selected ?: return
+        if (item.mediaType != "tv") return
+        if (episode.season != selectedSeason) return
+        if (selectedEpisode == episode) return
+        cancelAutoPick()
+        lastAction = null
+        selectedEpisode = episode
+    }
+
+    fun playEpisode(
+        episode: NuvioEpisode,
+        onPlayNow: (url: String, title: String) -> Unit
+    ) {
+        val item = selected ?: return
+        if (item.mediaType != "tv") return
+        if (episode.season != selectedSeason) return
+        if (selectedEpisode != episode) {
+            cancelAutoPick()
+            lastAction = null
+            selectedEpisode = episode
+        }
+        startAutoPick(AutoPickAction.PLAY, onPlayNow)
     }
 
     fun pickAndPlay(onPlayNow: (url: String, title: String) -> Unit) {
@@ -180,9 +317,25 @@ class FilmEkleController(
         }
     }
 
+    private fun progressKey(seriesId: Int, field: String): String = "series_${seriesId}_$field"
+
     private fun startAutoPick(action: AutoPickAction, deliver: (url: String, title: String) -> Unit) {
         val item = selected ?: return
         val scrapers = manifest?.scrapers.orEmpty()
+        val isSeries = item.mediaType == "tv"
+        val targetEpisode: NuvioEpisode? = if (isSeries) {
+            if (isLoadingEpisodes) {
+                sourceError = "Bölümler yükleniyor, lütfen tekrar dene"
+                return
+            }
+            selectedEpisode ?: episodes.firstOrNull()
+        } else {
+            null
+        }
+        if (isSeries && targetEpisode == null) {
+            sourceError = episodesError ?: NO_EPISODES_MESSAGE
+            return
+        }
         cancelAutoPick()
         lastAction = action
         if (scrapers.isEmpty()) {
@@ -196,8 +349,20 @@ class FilmEkleController(
 
         fun deliverBest(best: Pair<NuvioScraper, NuvioStream>) {
             if (token != autoPickToken || selected != item) return
+            if (isSeries && selectedEpisode != targetEpisode) return
             val stream = best.second
-            val title = stream.title ?: stream.name ?: item.title
+            val fallbackTitle = if (targetEpisode != null) {
+                episodeFallbackTitle(item.title, targetEpisode.season, targetEpisode.episode)
+            } else {
+                item.title
+            }
+            val title = stream.title ?: stream.name ?: fallbackTitle
+            if (targetEpisode != null) {
+                progressPrefs.edit()
+                    .putInt(progressKey(item.id, "season"), targetEpisode.season)
+                    .putInt(progressKey(item.id, "episode"), targetEpisode.episode)
+                    .apply()
+            }
             isFindingSource = false
             sourceError = null
             deliver(stream.url, title)
@@ -210,6 +375,8 @@ class FilmEkleController(
                         searchService.streamsFor(
                             item = item,
                             scrapers = scrapers,
+                            season = targetEpisode?.season,
+                            episode = targetEpisode?.episode,
                             onBatch = { batch ->
                                 if (token != autoPickToken) return@streamsFor
                                 val best = synchronized(collected) {
