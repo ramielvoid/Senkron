@@ -209,12 +209,8 @@ private fun FilmSearchView(controller: FilmEkleController) {
                         items = controller.searchResults,
                         key = { index, item -> "${item.mediaType}_${item.id}_$index" }
                     ) { _, item ->
-                        LaunchedEffect(item.id, item.mediaType, hasManifest) {
-                            if (hasManifest) controller.probeLanguageTags(item)
-                        }
                         FilmGridCard(
                             item = item,
-                            availability = controller.languageAvailabilityFor(item),
                             onClick = { controller.select(item) }
                         )
                     }
@@ -227,7 +223,6 @@ private fun FilmSearchView(controller: FilmEkleController) {
 @Composable
 private fun FilmGridCard(
     item: TmdbSearchItem,
-    availability: NuvioLanguageFilter.TurkishAvailability?,
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -267,18 +262,6 @@ private fun FilmGridCard(
                         tint = colors.onSurfaceVariant,
                         modifier = Modifier.size(36.dp)
                     )
-                }
-            }
-
-            // Provider-derived language tags (no data -> no tag).
-            if (availability?.hasAny == true) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    LanguageAvailabilityTagPills(availability)
                 }
             }
 
@@ -353,48 +336,6 @@ private fun PosterMetaPill(text: String) {
     }
 }
 
-@Composable
-internal fun LanguageAvailabilityTagPills(
-    availability: NuvioLanguageFilter.TurkishAvailability?,
-    modifier: Modifier = Modifier
-) {
-    if (availability == null || !availability.hasAny) return
-    val colors = MaterialTheme.colorScheme
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (availability.hasTurkishDub) {
-            Surface(
-                color = CoralPrimary,
-                shape = AddVideoPillShape,
-                modifier = Modifier.testTag("tag_turkish_dub")
-            ) {
-                Text(
-                    text = "Türkçe Dublaj",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.onPrimary,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                )
-            }
-        }
-        if (availability.hasTurkishSubtitle) {
-            Surface(
-                color = Color(0xE60B0E14),
-                shape = AddVideoPillShape,
-                border = BorderStroke(1.dp, TealSync),
-                modifier = Modifier.testTag("tag_turkish_subtitle")
-            ) {
-                Text(
-                    text = "Altyazılı",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = TealSync,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                )
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FilmDetailView(
@@ -407,9 +348,6 @@ private fun FilmDetailView(
 ) {
     val colors = MaterialTheme.colorScheme
     val hasManifest = controller.manifest?.scrapers?.isNotEmpty() == true
-    LaunchedEffect(item.id, item.mediaType, hasManifest) {
-        if (hasManifest) controller.probeLanguageTags(item)
-    }
     Column(modifier = Modifier.fillMaxSize()) {
         // Top bar: back arrow + title
         Row(
@@ -493,36 +431,6 @@ private fun FilmDetailView(
                                 text = "%.1f".format(item.voteAverage),
                                 tint = colors.primary
                             )
-                        }
-                        val availability = controller.languageAvailabilityFor(item)
-                        if (availability?.hasTurkishDub == true) {
-                            Surface(
-                                color = CoralPrimary,
-                                shape = AddVideoPillShape,
-                                modifier = Modifier.testTag("tag_turkish_dub")
-                            ) {
-                                Text(
-                                    text = "Türkçe Dublaj",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.onPrimary,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                        if (availability?.hasTurkishSubtitle == true) {
-                            Surface(
-                                color = colors.surfaceContainerHigh,
-                                shape = AddVideoPillShape,
-                                border = BorderStroke(1.dp, TealSync),
-                                modifier = Modifier.testTag("tag_turkish_subtitle")
-                            ) {
-                                Text(
-                                    text = "Altyazılı",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = TealSync,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
                         }
                     }
 

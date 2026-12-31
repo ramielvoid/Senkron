@@ -61,7 +61,6 @@ import com.example.live.LiveChannel
 import com.example.live.LiveTvCategories
 import com.example.live.LiveTvCategory
 import com.example.live.LiveTvStream
-import com.example.ui.components.LiveBadge
 
 @Composable
 fun LiveTvTabContent(
@@ -498,7 +497,6 @@ private fun LiveChannelDetail(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        LiveBadge()
                         LiveTvCategories.labelsFor(channel).forEach { label ->
                             Surface(
                                 color = colors.surfaceContainerHigh,

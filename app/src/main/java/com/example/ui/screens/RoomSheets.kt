@@ -103,7 +103,6 @@ import com.example.data.Room
 import com.example.data.RoomMember
 import com.example.data.WatchBuddyPrefs
 import com.example.data.WatchBuddyProvider
-import com.example.ui.components.LiveBadge
 import com.example.ui.components.SourceTypeBadge
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.BorderSubtle
@@ -522,7 +521,7 @@ private fun LinkEkleTabContent(
 }
 
 private fun linkDurationLabel(seconds: Long): String {
-    if (seconds <= 0L) return "Canlı"
+    if (seconds <= 0L) return ""
     val h = seconds / 3600L
     val m = (seconds % 3600L) / 60L
     val s = seconds % 60L
@@ -600,13 +599,6 @@ private fun LinkDetailView(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .clip(AddVideoCardShape)
-                        )
-                    }
-                    if (parsed.isLive) {
-                        LiveBadge(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(10.dp)
                         )
                     }
                     if (!parsed.isLive && parsed.durationSeconds > 0L) {

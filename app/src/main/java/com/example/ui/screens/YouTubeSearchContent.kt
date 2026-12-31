@@ -262,13 +262,6 @@ private fun YouTubeDetailView(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    if (item.isLive) {
-                        com.example.ui.components.LiveBadge(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(10.dp)
-                        )
-                    }
                 }
             }
 
@@ -293,10 +286,10 @@ private fun YouTubeDetailView(
                             tint = colors.secondary
                         )
                     }
-                    if (item.isLive || item.durationSeconds > 0L) {
+                    if (item.durationSeconds > 0L) {
                         MetaBadge(
                             icon = Icons.Rounded.Schedule,
-                            text = if (item.isLive) "Canlı" else item.durationLabel,
+                            text = item.durationLabel,
                             tint = colors.primary
                         )
                     }

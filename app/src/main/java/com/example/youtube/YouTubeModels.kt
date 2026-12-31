@@ -12,7 +12,7 @@ data class YouTubeSearchResult(
 ) {
     val durationLabel: String
         get() {
-            if (durationSeconds <= 0L) return "Canlı"
+            if (durationSeconds <= 0L) return ""
             val total = durationSeconds
             val h = total / 3600L
             val m = (total % 3600L) / 60L

@@ -52,7 +52,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.ui.components.LiveBadge
 
 /**
  * Shared search row used by all three Add Video tabs. The field and the "Ara" button have the
@@ -240,13 +239,6 @@ internal fun AddVideoVideoCard(
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
-                )
-            }
-            if (isLive) {
-                LiveBadge(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
                 )
             }
             if (!isLive && !durationLabel.isNullOrBlank()) {

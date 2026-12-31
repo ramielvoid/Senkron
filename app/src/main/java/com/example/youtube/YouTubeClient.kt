@@ -33,8 +33,14 @@ object YouTubeClient {
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    private val primaryLocale: YouTubeLocale = run {
+        val cls = Class.forName("com.metrolist.innertubex.models.YouTubeLanguagesKt")
+        val m = cls.getMethod("youTubeLocale", List::class.java)
+        m.invoke(null, listOf("tr-TR")) as YouTubeLocale
+    }
+    private val fallbackLocale = YouTubeLocale("en", "US")
     private val innerTube = InnerTube(ktorClient).apply {
-        locale = YouTubeLocale("tr", "TR")
+        locale = primaryLocale
     }
 
     private val youtubePages = YouTubePages(innerTube)
@@ -56,7 +62,7 @@ object YouTubeClient {
 
     suspend fun search(query: String): Result<List<YouTubeSearchResult>> = withContext(Dispatchers.IO) {
         runCatching {
-            val page = youtubePages.search(query, YouTubeSearchFilter.VIDEOS)
+            val page = searchPage(query)
             page.items.filterIsInstance<com.metrolist.innertubex.youtube.VideoItem>().map { item ->
                 YouTubeSearchResult(
                     videoId = item.id,
@@ -68,12 +74,27 @@ object YouTubeClient {
                     isLive = item.isLive
                 )
             }
+        }.recoverCatching { err ->
+            throw IllegalStateException("YouTube araması başarısız.", err)
         }
+    }
+
+    private suspend fun searchPage(query: String): com.metrolist.innertubex.youtube.FeedPage {
+        var last: Throwable? = null
+        for (locale in listOf(primaryLocale, fallbackLocale)) {
+            try {
+                innerTube.locale = locale
+                return youtubePages.search(query, YouTubeSearchFilter.VIDEOS)
+            } catch (e: Throwable) {
+                last = e
+            }
+        }
+        throw last ?: IllegalStateException("YouTube araması başarısız.")
     }
 
     suspend fun trending(): Result<List<YouTubeSearchResult>> = withContext(Dispatchers.IO) {
         runCatching {
-            val page = youtubePages.home()
+            val page = trendingPage()
             page.items.filterIsInstance<com.metrolist.innertubex.youtube.VideoItem>().map { item ->
                 YouTubeSearchResult(
                     videoId = item.id,
@@ -85,7 +106,22 @@ object YouTubeClient {
                     isLive = item.isLive
                 )
             }
+        }.recoverCatching { err ->
+            throw IllegalStateException("Trend videolar yüklenemedi.", err)
         }
+    }
+
+    private suspend fun trendingPage(): com.metrolist.innertubex.youtube.FeedPage {
+        var last: Throwable? = null
+        for (locale in listOf(primaryLocale, fallbackLocale)) {
+            try {
+                innerTube.locale = locale
+                return youtubePages.home()
+            } catch (e: Throwable) {
+                last = e
+            }
+        }
+        throw last ?: IllegalStateException("Trend videolar yüklenemedi.")
     }
 
     suspend fun resolve(

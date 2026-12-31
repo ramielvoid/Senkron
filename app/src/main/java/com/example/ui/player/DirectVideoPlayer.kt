@@ -90,7 +90,6 @@ import com.example.data.WatchBuddyCookieJar
 import com.example.data.WatchBuddyProvider
 import com.example.data.WatchBuddyStreamResolver
 import java.net.URLDecoder
-import com.example.ui.components.LiveBadge
 import com.example.ui.components.SenkronSeekBar
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.ObsidianBg
@@ -691,13 +690,7 @@ private fun DirectBottomControlBar(
     val displayPos = scrubFraction?.let { (it * effectiveDurMs).toLong() } ?: localPosMs
 
     Column(modifier = modifier) {
-        if (isLive) {
-            LiveBadge(
-                label = "CANLI",
-                modifier = Modifier.padding(bottom = 6.dp)
-            )
-        } else {
-            SenkronSeekBar(
+        SenkronSeekBar(
                 value = sliderPosition,
                 enabled = canControl && effectiveDurMs > 0L,
                 onScrubChanged = { fraction ->
@@ -711,14 +704,13 @@ private fun DirectBottomControlBar(
                 onSeekCommitted = onSeekCommitted,
                 modifier = Modifier.testTag("player_seek_slider")
             )
-        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (isLive) "Canlı Yayın" else "${MediaUrlParser.formatDuration(displayPos)} / ${MediaUrlParser.formatDuration(effectiveDurMs)}",
+                text = "${MediaUrlParser.formatDuration(displayPos)} / ${MediaUrlParser.formatDuration(effectiveDurMs)}",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                 color = Color.White
             )
