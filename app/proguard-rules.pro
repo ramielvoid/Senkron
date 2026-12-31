@@ -20,10 +20,4 @@
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
 
-# Vessel / UniFFI / JNA / rustls-platform-verifier
--keep class com.sun.jna.** { *; }
--keep class uniffi.** { *; }
--keep class dev.falsis.vessel.** { *; }
--keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
 -keepattributes *Annotation*,InnerClasses
--dontwarn com.sun.jna.**

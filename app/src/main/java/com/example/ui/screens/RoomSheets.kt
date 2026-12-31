@@ -83,7 +83,7 @@ import com.example.ui.theme.VioletRoom
 
 private enum class AddVideoTab(val label: String) {
     LINK_EKLE("Link Ekle"),
-    DIZI_FILM("Dizi Film")
+    FILM_EKLE("Film Ekle")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -102,23 +102,10 @@ fun AddVideoSheet(
     var url by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
 
-    val watchBuddyPrefs = remember(context) {
-        WatchBuddyPrefs(
-            context.applicationContext.getSharedPreferences(
-                WatchBuddyPrefs.PREFS_NAME,
-                Context.MODE_PRIVATE
-            )
-        )
-    }
-    val watchBuddyClient = remember(context) {
-        WatchBuddyProvider.getClient(context)
-    }
-    val diziFilmController = remember(watchBuddyClient, watchBuddyPrefs, scope, context) {
-        DiziFilmController(
-            client = watchBuddyClient,
-            prefs = watchBuddyPrefs,
-            scope = scope,
-            context = context
+    val filmEkleController = remember(scope, context) {
+        FilmEkleController(
+            context = context,
+            scope = scope
         )
     }
 
@@ -132,14 +119,8 @@ fun AddVideoSheet(
         containerColor = ObsidianCard,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
-        if (selectedTab == AddVideoTab.DIZI_FILM && diziFilmController.canNavigateBack) {
-            BackHandler {
-                diziFilmController.navigateBack()
-            }
-        }
-
         Column(
-            modifier = if (selectedTab == AddVideoTab.DIZI_FILM) {
+            modifier = if (selectedTab == AddVideoTab.FILM_EKLE) {
                 Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(0.92f)
@@ -325,8 +306,8 @@ fun AddVideoSheet(
                     }
                 }
             } else {
-                DiziFilmTabContent(
-                    controller = diziFilmController,
+                FilmEkleTabContent(
+                    controller = filmEkleController,
                     canPlayImmediately = canPlayImmediately,
                     isBusy = isBusy,
                     onPlayNow = onPlayNow,
