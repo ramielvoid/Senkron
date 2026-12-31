@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.nuvio.NuvioEpisode
@@ -24,6 +25,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -42,6 +45,7 @@ class FilmEkleController(
         .getSharedPreferences("nuvio_progress", Context.MODE_PRIVATE)
 
     private class BestSourceFound(val entry: Pair<NuvioScraper, NuvioStream>) : Exception()
+    private class ProbeComplete : Exception()
 
     var manifest by mutableStateOf<NuvioManifest?>(null)
         private set
@@ -84,6 +88,12 @@ class FilmEkleController(
 
     var isTrending by mutableStateOf(false)
         private set
+
+    // Provider-derived tags (Türkçe Dublaj / Altyazılı) per TMDB item; absent = no data yet.
+    private val languageTags = mutableStateMapOf<String, NuvioLanguageFilter.TurkishAvailability>()
+    private val probeStarted = mutableSetOf<String>()
+    private val probeJobs = mutableMapOf<String, Job>()
+    private val probeSemaphore = Semaphore(3)
 
     private var searchJob: Job? = null
     private var searchToken = 0
@@ -223,6 +233,7 @@ class FilmEkleController(
         sourceError = null
         lastAction = null
         selectedGenres.clear()
+        probeLanguageTags(item)
         genresJob?.cancel()
         genresJob = scope.launch {
             val genres = try {
@@ -246,6 +257,69 @@ class FilmEkleController(
         cancelEpisodes()
         lastAction = null
         cancelAutoPick()
+    }
+
+    private fun itemKey(item: TmdbSearchItem): String = "${item.mediaType}_${item.id}"
+
+    fun languageAvailabilityFor(item: TmdbSearchItem): NuvioLanguageFilter.TurkishAvailability? =
+        languageTags[itemKey(item)]
+
+    /**
+     * Probes the configured Nuvio scrapers for this title and records which Turkish options
+     * their streams actually advertise. Results are cached per item; no tags are invented.
+     */
+    fun probeLanguageTags(item: TmdbSearchItem) {
+        val key = itemKey(item)
+        if (languageTags.containsKey(key) || key in probeStarted) return
+        val scrapers = manifest?.scrapers.orEmpty()
+        if (scrapers.isEmpty()) return
+        probeStarted.add(key)
+        val season = if (item.mediaType == "tv") 1 else null
+        val episode = if (item.mediaType == "tv") 1 else null
+        val job = scope.launch {
+            val found = mutableListOf<NuvioStream>()
+            var acquired = false
+            try {
+                probeSemaphore.withPermit {
+                    acquired = true
+                    try {
+                        withTimeoutOrNull(6000L) {
+                            withContext(Dispatchers.IO) {
+                                searchService.streamsFor(
+                                    item = item,
+                                    scrapers = scrapers,
+                                    season = season,
+                                    episode = episode,
+                                    perPluginTimeoutMs = 5_000L,
+                                    onBatch = { batch ->
+                                        val done = synchronized(found) {
+                                            found.addAll(batch.map { it.second })
+                                            val av = NuvioLanguageFilter.availability(found)
+                                            av.hasTurkishDub && av.hasTurkishSubtitle
+                                        }
+                                        if (done) throw ProbeComplete()
+                                    }
+                                )
+                            }
+                        }
+                    } catch (e: ProbeComplete) {
+                        // Both tags are already confirmed; no need to wait for slower plugins.
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Probe failure simply means no tag data.
+            } finally {
+                if (acquired) {
+                    val snapshot = synchronized(found) { found.toList() }
+                    languageTags[key] = NuvioLanguageFilter.availability(snapshot)
+                }
+                probeStarted.remove(key)
+                probeJobs.remove(key)
+            }
+        }
+        probeJobs[key] = job
     }
 
     /** Loads the season list and then the last watched (or first) season's episodes. */

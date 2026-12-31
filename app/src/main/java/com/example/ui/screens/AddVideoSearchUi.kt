@@ -1,12 +1,15 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -35,7 +39,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -45,6 +51,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.R
+import com.example.ui.components.LiveBadge
 
 /**
  * Shared search row used by all three Add Video tabs. The field and the "Ara" button have the
@@ -191,85 +199,102 @@ internal fun AddVideoLoadingBox(text: String) {
 }
 
 /**
- * Shared rounded (pill) list row for search results in all three tabs.
+ * Shared single-column video card (16:9 cover, duration badge bottom-right, CANLI badge top-left,
+ * title up to 2 lines + channel below). Used by YouTube and Link Ekle tabs.
  */
 @Composable
-internal fun AddVideoMediaRow(
+internal fun AddVideoVideoCard(
     title: String,
-    meta: String,
+    subtitle: String,
     thumbnailModel: Any?,
-    fallbackIcon: ImageVector,
+    durationLabel: String?,
+    isLive: Boolean,
     onClick: () -> Unit,
     testTag: String,
-    thumbnailWidth: Dp = 96.dp,
-    thumbnailHeight: Dp = 56.dp
+    modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        color = colors.surfaceContainerHigh,
-        shape = AddVideoPillShape,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-        modifier = Modifier
+    Column(
+        modifier = modifier
             .fillMaxWidth()
-            .clip(AddVideoPillShape)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.surfaceContainerLowest)
         ) {
-            Surface(
-                color = colors.surfaceContainerLowest,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .width(thumbnailWidth)
-                    .height(thumbnailHeight)
-            ) {
-                if (thumbnailModel != null) {
-                    AsyncImage(
-                        model = thumbnailModel,
-                        contentDescription = title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(14.dp))
-                    )
-                } else {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = fallbackIcon,
-                            contentDescription = null,
-                            tint = colors.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+            Image(
+                painter = painterResource(R.drawable.img_player_placeholder),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (thumbnailModel != null) {
+                AsyncImage(
+                    model = thumbnailModel,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
                 )
-                if (meta.isNotBlank()) {
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            }
+            if (isLive) {
+                LiveBadge(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                )
+            }
+            if (!isLive && !durationLabel.isNullOrBlank()) {
+                ThumbnailDurationBadge(
+                    text = durationLabel,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                )
             }
         }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (subtitle.isNotBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ThumbnailDurationBadge(
+    text: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = Color(0xCC0B0E14),
+        shape = RoundedCornerShape(percent = 50),
+        modifier = modifier
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = Color.White,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+        )
     }
 }

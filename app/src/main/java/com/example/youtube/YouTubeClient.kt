@@ -23,6 +23,7 @@ import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.SubtitlesStream
 import org.schabi.newpipe.extractor.stream.VideoStream
@@ -210,7 +211,8 @@ object YouTubeClient {
                             thumbnailUrl = item.thumbnails.orEmpty()
                                 .maxByOrNull { it.width.toLong() * it.height.toLong() }
                                 ?.url,
-                            description = item.shortDescription.orEmpty()
+                            description = item.shortDescription.orEmpty(),
+                            isLive = item.isLiveStream()
                         )
                     }.getOrNull()
                 }
@@ -235,7 +237,8 @@ object YouTubeClient {
         rawChannel: String?,
         durationSeconds: Long,
         thumbnailUrl: String?,
-        description: String = ""
+        description: String = "",
+        isLive: Boolean = false
     ): YouTubeSearchResult? {
         val videoId = MediaUrlParser.extractYouTubeId(rawUrl.orEmpty()) ?: return null
         if (!MediaUrlParser.isSafeYouTubeId(videoId)) return null
@@ -246,9 +249,13 @@ object YouTubeClient {
             durationSeconds = durationSeconds.coerceAtLeast(0L),
             thumbnailUrl = thumbnailUrl?.trim()?.takeIf { it.isNotBlank() },
             url = "https://www.youtube.com/watch?v=$videoId",
-            description = cleanDescription(description)
+            description = cleanDescription(description),
+            isLive = isLive
         )
     }
+
+    private fun StreamInfoItem.isLiveStream(): Boolean =
+        streamType == StreamType.LIVE_STREAM || streamType == StreamType.AUDIO_LIVE_STREAM
 
     private fun cleanDescription(raw: String?): String {
         val text = raw.orEmpty()
@@ -299,7 +306,8 @@ object YouTubeClient {
                             thumbnailUrl = item.thumbnails.orEmpty()
                                 .maxByOrNull { it.width.toLong() * it.height.toLong() }
                                 ?.url,
-                            description = item.shortDescription.orEmpty()
+                            description = item.shortDescription.orEmpty(),
+                            isLive = item.isLiveStream()
                         )
                     }.getOrNull()
                 }
@@ -347,7 +355,9 @@ object YouTubeClient {
                 durationSeconds = info.duration.coerceAtLeast(0L),
                 thumbnailUrl = thumbnail,
                 url = "https://www.youtube.com/watch?v=$videoId",
-                description = cleanDescription(info.description?.content)
+                description = cleanDescription(info.description?.content),
+                isLive = info.streamType == StreamType.LIVE_STREAM ||
+                    info.streamType == StreamType.AUDIO_LIVE_STREAM
             )
             linkPreviewCache[videoId] = result
             Result.success(result)

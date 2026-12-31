@@ -1,6 +1,7 @@
 package com.example.nuvio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -212,5 +213,41 @@ class NuvioLanguageFilterTest {
             scraper("c") to stream(title = "Provider • Çoklu Altyazı")
         )
         assertNull(NuvioLanguageFilter.pickBest(entries))
+    }
+
+    @Test
+    fun availabilityReportsTagsOnlyFromRealProviderStreams() {
+        val dub = stream(title = "Film • 1080p • Türkçe Dublaj")
+        val sub = stream(title = "Film • 720p • Türkçe Altyazı")
+        val other = stream(title = "Film • English")
+        val none = NuvioLanguageFilter.availability(listOf(other))
+        assertFalse(none.hasAny)
+        assertFalse(none.hasTurkishDub)
+        assertFalse(none.hasTurkishSubtitle)
+
+        val onlyDub = NuvioLanguageFilter.availability(listOf(dub, other))
+        assertTrue(onlyDub.hasTurkishDub)
+        assertFalse(onlyDub.hasTurkishSubtitle)
+
+        val onlySub = NuvioLanguageFilter.availability(listOf(sub))
+        assertFalse(onlySub.hasTurkishDub)
+        assertTrue(onlySub.hasTurkishSubtitle)
+
+        val both = NuvioLanguageFilter.availability(listOf(dub, sub, other))
+        assertTrue(both.hasTurkishDub)
+        assertTrue(both.hasTurkishSubtitle)
+    }
+
+    @Test
+    fun availabilityHandlesDualAudioStreams() {
+        val dualWithSub = stream(title = "Provider • 1080p • Türkçe Dublaj & Altyazı")
+        val av = NuvioLanguageFilter.availability(listOf(dualWithSub))
+        assertTrue(av.hasTurkishDub)
+        assertTrue(av.hasTurkishSubtitle)
+
+        val ciftSesOnly = stream(title = "Provider • 1080p • Çift Ses")
+        val av2 = NuvioLanguageFilter.availability(listOf(ciftSesOnly))
+        assertTrue(av2.hasTurkishDub)
+        assertFalse(av2.hasTurkishSubtitle)
     }
 }

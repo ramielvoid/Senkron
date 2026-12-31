@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -804,14 +805,22 @@ private fun RoomCard(
                     .height(136.dp)
                     .background(ObsidianElevated)
             ) {
-                AsyncImage(
-                    model = thumbUrl ?: R.drawable.img_player_placeholder,
-                    contentDescription = stringResource(R.string.cd_video_thumbnail),
-                    placeholder = previewPainter,
-                    error = previewPainter,
+                Image(
+                    painter = painterResource(R.drawable.img_player_placeholder),
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+                if (!thumbUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = thumbUrl,
+                        contentDescription = stringResource(R.string.cd_video_thumbnail),
+                        placeholder = previewPainter,
+                        error = previewPainter,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

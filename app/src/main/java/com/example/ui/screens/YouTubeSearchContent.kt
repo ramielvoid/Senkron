@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.MediaUrlParser
 import com.example.youtube.YouTubeSearchResult
 
@@ -166,7 +167,7 @@ private fun YouTubeSearchView(controller: YouTubeSearchController) {
 
                 LazyColumn(
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     itemsIndexed(
@@ -174,19 +175,17 @@ private fun YouTubeSearchView(controller: YouTubeSearchController) {
                         key = { index, item -> "${item.videoId}_$index" }
                     ) { _, item ->
                         val title = item.title.trim().ifBlank { "YouTube videosu" }
-                        val channel = item.channel.trim().takeIf { it.isNotBlank() }
+                        val channel = item.channel.trim()
                         val duration = if (item.durationSeconds > 0L) item.durationLabel else null
-                        val meta = listOfNotNull(channel, duration).joinToString(" • ")
-                        AddVideoMediaRow(
+                        AddVideoVideoCard(
                             title = title,
-                            meta = meta,
+                            subtitle = channel,
                             thumbnailModel = item.thumbnailUrl?.takeIf { it.isNotBlank() }
                                 ?: MediaUrlParser.youtubeThumbnailUrl(item.videoId),
-                            fallbackIcon = Icons.Rounded.SmartDisplay,
+                            durationLabel = duration,
+                            isLive = item.isLive,
                             onClick = { controller.select(item) },
-                            testTag = "youtube_result_${item.videoId}",
-                            thumbnailWidth = 96.dp,
-                            thumbnailHeight = 56.dp
+                            testTag = "youtube_result_${item.videoId}"
                         )
                     }
                 }
@@ -256,14 +255,19 @@ private fun YouTubeDetailView(
                                 .clip(AddVideoCardShape)
                         )
                     } else {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Rounded.SmartDisplay,
-                                contentDescription = null,
-                                tint = colors.onSurfaceVariant,
-                                modifier = Modifier.size(36.dp)
-                            )
-                        }
+                        AsyncImage(
+                            model = R.drawable.img_player_placeholder,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    if (item.isLive) {
+                        com.example.ui.components.LiveBadge(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(10.dp)
+                        )
                     }
                 }
             }
@@ -289,10 +293,10 @@ private fun YouTubeDetailView(
                             tint = colors.secondary
                         )
                     }
-                    if (item.durationLabel.isNotBlank()) {
+                    if (item.isLive || item.durationSeconds > 0L) {
                         MetaBadge(
                             icon = Icons.Rounded.Schedule,
-                            text = item.durationLabel,
+                            text = if (item.isLive) "Canlı" else item.durationLabel,
                             tint = colors.primary
                         )
                     }

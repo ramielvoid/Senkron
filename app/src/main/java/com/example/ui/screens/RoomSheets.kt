@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -84,6 +85,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -100,6 +102,7 @@ import com.example.data.Room
 import com.example.data.RoomMember
 import com.example.data.WatchBuddyPrefs
 import com.example.data.WatchBuddyProvider
+import com.example.ui.components.LiveBadge
 import com.example.ui.components.SourceTypeBadge
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.BorderSubtle
@@ -360,7 +363,8 @@ private fun LinkEkleTabContent(
                     title = meta.title,
                     channel = meta.channel.takeIf { it.isNotBlank() },
                     durationSeconds = meta.durationSeconds,
-                    description = meta.description.takeIf { it.isNotBlank() }
+                    description = meta.description.takeIf { it.isNotBlank() },
+                    isLive = meta.isLive
                 )
                 searchError = null
             }.onFailure { err ->
@@ -457,21 +461,23 @@ private fun LinkEkleTabContent(
                             ) { item ->
                                 val displayTitle = item.title.trim().ifBlank { "Video" }
                                 val channel = item.channel?.takeIf { it.isNotBlank() }
-                                val duration = if (item.youtubeId != null || item.durationSeconds > 0L) {
+                                val duration = if (item.durationSeconds > 0L) {
                                     linkDurationLabel(item.durationSeconds)
                                 } else {
                                     null
                                 }
-                                val meta = listOfNotNull(channel, duration).joinToString(" • ")
-                                AddVideoMediaRow(
+                                val subtitle = listOfNotNull(
+                                    channel,
+                                    if (item.isLive) "Canlı" else null
+                                ).joinToString(" • ")
+                                AddVideoVideoCard(
                                     title = displayTitle,
-                                    meta = meta,
+                                    subtitle = subtitle,
                                     thumbnailModel = MediaUrlParser.youtubeThumbnailUrl(item.youtubeId),
-                                    fallbackIcon = if (item.youtubeId != null) Icons.Rounded.SmartDisplay else Icons.Rounded.Movie,
+                                    durationLabel = duration,
+                                    isLive = item.isLive,
                                     onClick = { selectedUrl = item.canonicalUrl },
-                                    testTag = "link_result_card",
-                                    thumbnailWidth = 96.dp,
-                                    thumbnailHeight = 56.dp
+                                    testTag = "link_result_card"
                                 )
                             }
                         }
@@ -517,8 +523,8 @@ private fun LinkDetailView(
     val thumbnail = MediaUrlParser.youtubeThumbnailUrl(parsed.youtubeId)
     val displayTitle = parsed.title.trim().ifBlank { "Video" }
     val channel = parsed.channel?.takeIf { it.isNotBlank() }
-    val hasDuration = parsed.youtubeId != null || parsed.durationSeconds > 0L
-    val durationLabel = linkDurationLabel(parsed.durationSeconds)
+    val hasDuration = parsed.isLive || parsed.durationSeconds > 0L
+    val durationLabel = if (parsed.isLive) "Canlı" else linkDurationLabel(parsed.durationSeconds)
     Column(modifier = Modifier.fillMaxSize()) {
         // Top bar: back arrow + title
         Row(
@@ -556,6 +562,12 @@ private fun LinkDetailView(
                     .aspectRatio(16f / 9f)
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
+                    Image(
+                        painter = painterResource(R.drawable.img_player_placeholder),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
                     if (!thumbnail.isNullOrBlank()) {
                         AsyncImage(
                             model = thumbnail,
@@ -565,15 +577,21 @@ private fun LinkDetailView(
                                 .fillMaxSize()
                                 .clip(AddVideoCardShape)
                         )
-                    } else {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Rounded.Movie,
-                                contentDescription = null,
-                                tint = colors.onSurfaceVariant,
-                                modifier = Modifier.size(36.dp)
-                            )
-                        }
+                    }
+                    if (parsed.isLive) {
+                        LiveBadge(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(10.dp)
+                        )
+                    }
+                    if (!parsed.isLive && parsed.durationSeconds > 0L) {
+                        ThumbnailDurationBadge(
+                            text = linkDurationLabel(parsed.durationSeconds),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp)
+                        )
                     }
                 }
             }

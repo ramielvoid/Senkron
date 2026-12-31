@@ -7,7 +7,8 @@ data class YouTubeSearchResult(
     val durationSeconds: Long,
     val thumbnailUrl: String?,
     val url: String,
-    val description: String = ""
+    val description: String = "",
+    val isLive: Boolean = false
 ) {
     val durationLabel: String
         get() {

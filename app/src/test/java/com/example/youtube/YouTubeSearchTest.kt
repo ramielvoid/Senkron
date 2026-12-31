@@ -63,6 +63,30 @@ class YouTubeSearchTest {
     }
 
     @Test
+    fun buildSearchResultCarriesLiveFlag() {
+        val live = YouTubeClient.buildSearchResult(
+            rawUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            rawTitle = "Canlı Yayın",
+            rawChannel = "Kanal",
+            durationSeconds = 0L,
+            thumbnailUrl = null,
+            isLive = true
+        )
+        assertNotNull(live)
+        assertTrue(live!!.isLive)
+        assertTrue(live.durationLabel.isNotBlank())
+        val normal = YouTubeClient.buildSearchResult(
+            rawUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            rawTitle = "Video",
+            rawChannel = "Kanal",
+            durationSeconds = 60L,
+            thumbnailUrl = null
+        )
+        assertNotNull(normal)
+        assertFalse(normal!!.isLive)
+    }
+
+    @Test
     fun buildSearchResultTrimsFieldsAndAcceptsShortsUrl() {
         val built = YouTubeClient.buildSearchResult(
             rawUrl = "https://www.youtube.com/shorts/abcdefghijk?feature=share",

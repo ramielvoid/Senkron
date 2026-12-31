@@ -72,6 +72,44 @@ object NuvioLanguageFilter {
         return null
     }
 
+    /** Which Turkish options the provider streams actually advertise. */
+    data class TurkishAvailability(
+        val hasTurkishDub: Boolean = false,
+        val hasTurkishSubtitle: Boolean = false
+    ) {
+        val hasAny: Boolean get() = hasTurkishDub || hasTurkishSubtitle
+    }
+
+    /**
+     * Derives the poster/detail tags from real provider stream metadata.
+     * Never invents a tag when no stream advertises it.
+     */
+    fun availability(streams: List<NuvioStream>): TurkishAvailability {
+        var dub = false
+        var subtitle = false
+        for (stream in streams) {
+            when (classify(stream)) {
+                NuvioLanguageTier.TURKCE_DUBLAJ -> dub = true
+                NuvioLanguageTier.CIFT_SES -> {
+                    dub = true
+                    val hay = normalize(
+                        listOfNotNull(
+                            stream.title,
+                            stream.name,
+                            stream.description,
+                            stream.quality,
+                            stream.language
+                        ).joinToString(" ")
+                    )
+                    if (hay.contains("altyazi")) subtitle = true
+                }
+                NuvioLanguageTier.TURKCE_ALTYAZI -> subtitle = true
+                null -> Unit
+            }
+        }
+        return TurkishAvailability(dub, subtitle)
+    }
+
     /**
      * Quality score extracted from the plugin's quality, title and description fields.
      * Returns 0 when no resolution number is found (unknown quality, sorted last).

@@ -18,8 +18,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,19 +60,23 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.ui.theme.CoralPrimary
+import com.example.ui.theme.TealSync
 import com.example.nuvio.NuvioEpisode
+import com.example.nuvio.NuvioLanguageFilter
 import com.example.nuvio.NuvioSeason
 import com.example.nuvio.TmdbSearchItem
 
 // Shared corner shapes for the Add Video panel: pill for controls/chips, 20dp for cards/posters.
 internal val AddVideoPillShape = RoundedCornerShape(percent = 50)
-internal val AddVideoCardShape = RoundedCornerShape(20.dp)
+internal val AddVideoCardShape = RoundedCornerShape(14.dp)
 
 @Composable
 fun FilmEkleTabContent(
@@ -191,34 +197,199 @@ private fun FilmSearchView(controller: FilmEkleController) {
                     refreshEnabled = !controller.isSearching
                 )
 
-                LazyColumn(
+                val hasManifest = controller.manifest?.scrapers?.isNotEmpty() == true
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     itemsIndexed(
                         items = controller.searchResults,
                         key = { index, item -> "${item.mediaType}_${item.id}_$index" }
                     ) { _, item ->
-                        val year = item.releaseDate?.take(4)?.takeIf { it.length == 4 }
-                        val rating = if (item.voteAverage > 0.0) {
-                            String.format(java.util.Locale.ROOT, "%.1f", item.voteAverage)
-                        } else {
-                            null
+                        LaunchedEffect(item.id, item.mediaType, hasManifest) {
+                            if (hasManifest) controller.probeLanguageTags(item)
                         }
-                        val meta = listOfNotNull(year, rating).joinToString(" • ")
-                        AddVideoMediaRow(
-                            title = item.title,
-                            meta = meta,
-                            thumbnailModel = item.posterPath?.let { "https://image.tmdb.org/t/p/w342$it" },
-                            fallbackIcon = Icons.Rounded.Movie,
-                            onClick = { controller.select(item) },
-                            testTag = "film_result_${item.id}",
-                            thumbnailWidth = 44.dp,
-                            thumbnailHeight = 62.dp
+                        FilmGridCard(
+                            item = item,
+                            availability = controller.languageAvailabilityFor(item),
+                            onClick = { controller.select(item) }
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilmGridCard(
+    item: TmdbSearchItem,
+    availability: NuvioLanguageFilter.TurkishAvailability?,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val year = item.releaseDate?.take(4)?.takeIf { it.length == 4 }
+    val rating = if (item.voteAverage > 0.0) {
+        String.format(java.util.Locale.ROOT, "%.1f", item.voteAverage)
+    } else {
+        null
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("film_result_${item.id}")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.surfaceContainerHigh)
+        ) {
+            val poster = item.posterPath?.let { "https://image.tmdb.org/t/p/w342$it" }
+            if (!poster.isNullOrBlank()) {
+                AsyncImage(
+                    model = poster,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Rounded.Movie,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+            }
+
+            // Provider-derived language tags (no data -> no tag).
+            if (availability?.hasAny == true) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    LanguageAvailabilityTagPills(availability)
+                }
+            }
+
+            // Year + rating on the poster.
+            if (year != null || rating != null) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color(0xCC0B0E14))
+                            )
+                        )
+                        .padding(horizontal = 7.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (year != null) {
+                        PosterMetaPill(text = year)
+                    }
+                    if (rating != null) {
+                        Surface(
+                            color = Color(0xCC0B0E14),
+                            shape = AddVideoPillShape
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Star,
+                                    contentDescription = null,
+                                    tint = CoralPrimary,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = rating,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(7.dp))
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun PosterMetaPill(text: String) {
+    Surface(
+        color = Color(0xCC0B0E14),
+        shape = AddVideoPillShape
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = Color.White,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+internal fun LanguageAvailabilityTagPills(
+    availability: NuvioLanguageFilter.TurkishAvailability?,
+    modifier: Modifier = Modifier
+) {
+    if (availability == null || !availability.hasAny) return
+    val colors = MaterialTheme.colorScheme
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (availability.hasTurkishDub) {
+            Surface(
+                color = CoralPrimary,
+                shape = AddVideoPillShape,
+                modifier = Modifier.testTag("tag_turkish_dub")
+            ) {
+                Text(
+                    text = "Türkçe Dublaj",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.onPrimary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                )
+            }
+        }
+        if (availability.hasTurkishSubtitle) {
+            Surface(
+                color = Color(0xE60B0E14),
+                shape = AddVideoPillShape,
+                border = BorderStroke(1.dp, TealSync),
+                modifier = Modifier.testTag("tag_turkish_subtitle")
+            ) {
+                Text(
+                    text = "Altyazılı",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = TealSync,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                )
             }
         }
     }
@@ -235,6 +406,10 @@ private fun FilmDetailView(
     onAddToQueue: (url: String, title: String) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val hasManifest = controller.manifest?.scrapers?.isNotEmpty() == true
+    LaunchedEffect(item.id, item.mediaType, hasManifest) {
+        if (hasManifest) controller.probeLanguageTags(item)
+    }
     Column(modifier = Modifier.fillMaxSize()) {
         // Top bar: back arrow + title
         Row(
@@ -318,6 +493,36 @@ private fun FilmDetailView(
                                 text = "%.1f".format(item.voteAverage),
                                 tint = colors.primary
                             )
+                        }
+                        val availability = controller.languageAvailabilityFor(item)
+                        if (availability?.hasTurkishDub == true) {
+                            Surface(
+                                color = CoralPrimary,
+                                shape = AddVideoPillShape,
+                                modifier = Modifier.testTag("tag_turkish_dub")
+                            ) {
+                                Text(
+                                    text = "Türkçe Dublaj",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        if (availability?.hasTurkishSubtitle == true) {
+                            Surface(
+                                color = colors.surfaceContainerHigh,
+                                shape = AddVideoPillShape,
+                                border = BorderStroke(1.dp, TealSync),
+                                modifier = Modifier.testTag("tag_turkish_subtitle")
+                            ) {
+                                Text(
+                                    text = "Altyazılı",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = TealSync,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
 
