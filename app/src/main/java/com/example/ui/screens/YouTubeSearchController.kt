@@ -49,6 +49,13 @@ class YouTubeSearchController(
     /** Loads trending videos the first time the YouTube tab is opened. */
     fun ensureTrendingLoaded() {
         if (isSearching || query.isNotBlank() || selected != null) return
+        if (trendingCache.isEmpty()) {
+            val cached = com.example.youtube.YouTubeClient.cachedTrending()
+            if (cached.isNotEmpty()) {
+                trendingCache = cached
+                results = cached
+            }
+        }
         if (trendingLoaded) {
             showTrending()
             return

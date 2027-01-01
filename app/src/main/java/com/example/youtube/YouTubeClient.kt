@@ -58,15 +58,19 @@ object YouTubeClient {
 
     suspend fun prewarm(context: Context) {
         init(context)
+        android.util.Log.d("YouTubePrewarm", "start context=${context.applicationContext}")
         if (prewarmed.compareAndSet(false, true)) {
             withContext(Dispatchers.IO) {
                 runCatching {
-                    val hints = ContentHints(wantVideo = true, sabrFirst = true).withStreamCapabilities(
+                    val hints = ContentHints(wantVideo = true, sabrFirst = true, maxVideoHeight = 1080).withStreamCapabilities(
                         true, true, true, true, true
                     )
                     streams.prewarm(hints)
-                }
+                    android.util.Log.d("YouTubePrewarm", "done")
+                }.onFailure { android.util.Log.w("YouTubePrewarm", "failed", it) }
             }
+        } else {
+            android.util.Log.d("YouTubePrewarm", "already prewarmed")
         }
     }
 
@@ -121,11 +125,29 @@ object YouTubeClient {
 
     suspend fun trending(): Result<List<YouTubeSearchResult>> = withContext(Dispatchers.IO) {
         runCatching {
-            val page = runCatching { trendingPage() }.getOrNull()
+            val errors = mutableListOf<String>()
+            // Fast, stable fallback first.
+            val ytop = runCatching {
+                kotlinx.coroutines.withTimeout(8000L) { trendingFromYtop() }
+            }.getOrElse { e ->
+                errors += "ytop: ${e.message}"
+                null
+            }
+            if (!ytop.isNullOrEmpty()) {
+                saveTrendingCache(ytop)
+                return@runCatching ytop
+            }
+            // InnerTube Gaming trend as second source.
+            val page = runCatching {
+                kotlinx.coroutines.withTimeout(10000L) { trendingPage() }
+            }.getOrElse { e ->
+                errors += "innertube: ${e.message}"
+                null
+            }
             val items = page?.items?.filterIsInstance<com.metrolist.innertubex.youtube.VideoItem>()
                 ?.filter { MediaUrlParser.isSafeYouTubeId(it.id) }
             if (!items.isNullOrEmpty()) {
-                items.map { item ->
+                val mapped = items.map { item ->
                     YouTubeSearchResult(
                         videoId = item.id,
                         title = item.title.ifBlank { FALLBACK_VIDEO_TITLE },
@@ -137,12 +159,67 @@ object YouTubeClient {
                         isLive = item.isLive
                     )
                 }
-            } else {
-                trendingFromYtop()
+                saveTrendingCache(mapped)
+                return@runCatching mapped
             }
+            errors += "innertube: boş sayfa"
+            val cached = loadTrendingCache()
+            if (cached.isNotEmpty()) {
+                android.util.Log.w("YouTubeTrending", "using cached list: ${errors.joinToString("; ")}")
+                return@runCatching cached
+            }
+            throw IllegalStateException("Trend videolar yüklenemedi: ${errors.joinToString("; ")}")
         }.recoverCatching { err ->
+            val cached = loadTrendingCache()
+            if (cached.isNotEmpty()) {
+                android.util.Log.w("YouTubeTrending", "fallback to cached list", err)
+                return@recoverCatching cached
+            }
             throw IllegalStateException("Trend videolar yüklenemedi.", err)
         }
+    }
+
+    fun cachedTrending(): List<YouTubeSearchResult> = loadTrendingCache()
+
+    private fun trendingPrefs(): android.content.SharedPreferences? {
+        val ctx = appContext ?: return null
+        return ctx.getSharedPreferences("yt_trending_cache", Context.MODE_PRIVATE)
+    }
+
+    private fun loadTrendingCache(): List<YouTubeSearchResult> {
+        val prefs = trendingPrefs() ?: return emptyList()
+        val raw = prefs.getString("list", null) ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                YouTubeSearchResult(
+                    videoId = o.getString("id"),
+                    title = o.optString("title", FALLBACK_VIDEO_TITLE),
+                    channel = o.optString("channel", "YouTube"),
+                    durationSeconds = o.optLong("dur", 0L),
+                    thumbnailUrl = o.optString("thumb", "").ifBlank { null },
+                    url = "https://www.youtube.com/watch?v=${o.getString("id")}",
+                    isLive = o.optBoolean("live", false)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveTrendingCache(list: List<YouTubeSearchResult>) {
+        val prefs = trendingPrefs() ?: return
+        val arr = org.json.JSONArray()
+        list.forEach { item ->
+            val o = org.json.JSONObject()
+            o.put("id", item.videoId)
+            o.put("title", item.title)
+            o.put("channel", item.channel)
+            o.put("dur", item.durationSeconds)
+            o.put("thumb", item.thumbnailUrl)
+            o.put("live", item.isLive)
+            arr.put(o)
+        }
+        prefs.edit().putString("list", arr.toString()).apply()
     }
 
     private fun trendingFromYtop(): List<YouTubeSearchResult> {
@@ -240,7 +317,7 @@ object YouTubeClient {
             if (!MediaUrlParser.isSafeYouTubeId(videoId)) {
                 throw IllegalArgumentException("Geçersiz YouTube video kimliği.")
             }
-            val sabrHints = ContentHints(wantVideo = true, sabrFirst = true).withStreamCapabilities(
+            val sabrHints = ContentHints(wantVideo = true, sabrFirst = true, maxVideoHeight = 1080).withStreamCapabilities(
                 true,
                 true,
                 true,
@@ -302,7 +379,7 @@ object YouTubeClient {
                         durationMs = 0L,
                         expiresAtMs = System.currentTimeMillis() + 3600_000L,
                         userAgent = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: USER_AGENT,
-                        height = playable.stream.videoHeight ?: 1080,
+                        height = (playable.stream.videoHeight ?: 1080).coerceAtMost(1080),
                         mpdPath = null,
                         fallbackUrl = if (videoUrl.isNullOrBlank()) audioUrl else videoUrl,
                         fallbackMime = if (videoUrl.isNullOrBlank()) "audio/mp4" else "video/mp4",
@@ -345,7 +422,7 @@ object YouTubeClient {
                         durationMs = playable.bootstrap.durationMs,
                         expiresAtMs = System.currentTimeMillis() + 3600_000L,
                         userAgent = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: USER_AGENT,
-                        height = playable.bootstrap.selectedVideoHeight?.takeIf { it > 0 } ?: 1080,
+                        height = (playable.bootstrap.selectedVideoHeight?.takeIf { it > 0 } ?: 1080).coerceAtMost(1080),
                         mpdPath = null,
                         fallbackUrl = null,
                         fallbackMime = null,
