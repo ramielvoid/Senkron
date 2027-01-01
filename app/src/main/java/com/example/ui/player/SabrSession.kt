@@ -8,6 +8,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
@@ -27,6 +29,8 @@ class SabrSession(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
+    private val seekMutex = Mutex()
+    private var seekJob: Job? = null
 
     val videoVariant = playable.videoVariants.lastOrNull()
 
@@ -74,11 +78,17 @@ class SabrSession(
     }
 
     fun seek(timeMs: Long) {
-        playheadMs.set(timeMs)
-        job?.cancel()
-        audioBuffer.reset()
-        videoBuffer.reset()
-        job = scope.launch { collect(timeMs) }
+        val clamped = timeMs.coerceAtLeast(0L)
+        playheadMs.set(clamped)
+        seekJob?.cancel()
+        seekJob = scope.launch {
+            seekMutex.withLock {
+                job?.cancelAndJoin()
+                audioBuffer.reset()
+                videoBuffer.reset()
+                job = scope.launch { collect(clamped) }
+            }
+        }
     }
 
     fun updatePosition(timeMs: Long) {
