@@ -511,6 +511,18 @@ private fun FilmDetailView(
                             }
                         }
                     }
+
+                    controller.selectedTrailerUrl?.takeIf { MediaUrlParser.extractYouTubeId(it) != null }?.let { trailer ->
+                        OutlinedButton(
+                            onClick = { showTrailer.value = true },
+                            shape = AddVideoPillShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Fragman", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
 
@@ -570,18 +582,6 @@ private fun FilmDetailView(
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
                         )
-                    }
-
-                    controller.selectedTrailerUrl?.takeIf { MediaUrlParser.extractYouTubeId(it) != null }?.let { trailer ->
-                        OutlinedButton(
-                            onClick = { showTrailer.value = true },
-                            shape = AddVideoPillShape,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Fragman", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        }
                     }
 
                     val hasSeriesEpisode = item.mediaType != "tv" || controller.selectedEpisode != null
