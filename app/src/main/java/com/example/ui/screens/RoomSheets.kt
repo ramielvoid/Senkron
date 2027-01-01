@@ -193,12 +193,12 @@ fun AddVideoSheet(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surfaceContainer)
+            .windowInsetsPadding(WindowInsets.statusBars)
     ) {
         IconButton(
             onClick = handleBack,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(4.dp)
                 .testTag("add_video_back_button")
         ) {
@@ -222,7 +222,6 @@ Column(
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars)
                     .padding(horizontal = 8.dp)
                     .padding(top = 8.dp, bottom = 12.dp)
             ) {
