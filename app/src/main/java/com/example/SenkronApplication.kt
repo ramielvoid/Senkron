@@ -12,6 +12,8 @@ import okhttp3.OkHttpClient
 class SenkronApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
+        org.schabi.newpipe.extractor.NewPipe.init(com.example.Net.NewPipeDownloader.instance)
+        org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor.setFetchIosClient(false)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             android.util.Log.e("Senkron", "Uncaught exception on $thread", throwable)

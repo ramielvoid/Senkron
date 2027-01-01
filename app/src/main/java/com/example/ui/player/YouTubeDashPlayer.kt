@@ -198,33 +198,6 @@ fun YouTubeDashPlayer(
             }
     }
 
-    fun requestSabrSeek(targetMs: Long) {
-        android.util.Log.d("YouTubeDash", "sabr seek targetMs=$targetMs")
-        val playback = currentPlayback ?: return
-        val session = playback.sabrSession ?: return
-        val durationMs = playback.durationMs.coerceAtLeast(1L)
-        val clamped = targetMs.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
-        isPreparing = true
-        isBuffering = true
-        playerScope.launch {
-            session.playheadMs.set(clamped)
-            exoPlayer.seekTo(clamped)
-            isPreparing = false
-            val previousPos = lastValidPosMs.coerceAtLeast(0L)
-            kotlinx.coroutines.delay(3000L)
-            if (isBuffering) {
-                android.util.Log.w("YouTubeDash", "seek stall, retrying target=$clamped")
-                exoPlayer.seekTo(clamped)
-                kotlinx.coroutines.delay(3000L)
-                if (isBuffering) {
-                    android.util.Log.e("YouTubeDash", "seek failed target=$clamped")
-                    playbackError = "Sarma başarısız"
-                    exoPlayer.seekTo(previousPos)
-                }
-            }
-        }
-    }
-
     DisposableEffect(exoPlayer, lifecycleOwner) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -274,11 +247,7 @@ fun YouTubeDashPlayer(
                 val target = latestRoom.estimatedPositionMs()
                 val keepLocalResume = target <= 0L && exoPlayer.currentPosition > 2000L
                 if (!keepLocalResume && abs(exoPlayer.currentPosition - target) > 2000L) {
-                    if (currentPlayback?.sabrSession != null) {
-                        requestSabrSeek(target)
-                    } else {
-                        exoPlayer.seekTo(target)
-                    }
+                    exoPlayer.seekTo(target)
                 }
                 exoPlayer.playWhenReady = true
             }
@@ -304,7 +273,6 @@ fun YouTubeDashPlayer(
             isVideoEnded = false
             playbackExpiredFlag = false
             playbackError = null
-            currentPlayback?.sabrSession?.close()
             currentPlayback = null
             currentHeight = 0
             localPosMs = 0L
@@ -349,7 +317,7 @@ fun YouTubeDashPlayer(
         result.onSuccess { playback ->
             android.util.Log.d(
                 "YouTubeDash",
-                "loaded video=$safeVideoId sabr=${playback.sabrSession != null} height=${playback.height} directUrl=${!playback.fallbackUrl.isNullOrBlank()} audioUrl=${!playback.audioUrl.isNullOrBlank()}"
+                "loaded video=$safeVideoId height=${playback.height} directUrl=${!playback.fallbackUrl.isNullOrBlank()} audioUrl=${!playback.audioUrl.isNullOrBlank()}"
             )
             try {
                 currentPlayback = playback
@@ -357,15 +325,8 @@ fun YouTubeDashPlayer(
                 isPreparing = false
                 playbackExpiredFlag = false
                 playbackError = null
-                if (playback.sabrSession != null && resumePos > 0L) {
-                    playback.sabrSession.seek(resumePos)
-                }
                 val source = buildYouTubeMediaSource(context, playback)
-                if (playback.sabrSession != null) {
-                    exoPlayer.setMediaSource(source, 0)
-                } else {
-                    exoPlayer.setMediaSource(source, resumePos)
-                }
+                exoPlayer.setMediaSource(source, resumePos)
                 exoPlayer.prepare()
                 exoPlayer.setPlaybackSpeed(latestRoom.playbackRate.toFloat().coerceIn(0.25f, 4f))
                 exoPlayer.playWhenReady = latestRoom.playing
@@ -430,11 +391,7 @@ fun YouTubeDashPlayer(
             if (targetPos > exoPlayer.bufferedPosition || exoPlayer.playbackState != Player.STATE_READY) {
                 isBuffering = true
             }
-            if (currentPlayback?.sabrSession != null) {
-                requestSabrSeek(targetPos)
-            } else {
-                exoPlayer.seekTo(targetPos)
-            }
+            exoPlayer.seekTo(targetPos)
             lastValidPosMs = targetPos
             if (targetPos < localDurMs - 1500L) {
                 isVideoEnded = false
@@ -478,7 +435,6 @@ fun YouTubeDashPlayer(
                 lastSavedPos = pos
                 PlaybackProgressStore.savePosition(context, progressKey, pos, effectiveDur)
             }
-            currentPlayback?.sabrSession?.updatePosition(pos)
             onProgress(pos, effectiveDur)
             delay(500L)
         }
@@ -505,11 +461,7 @@ fun YouTubeDashPlayer(
         if (target > exoPlayer.bufferedPosition || exoPlayer.playbackState != Player.STATE_READY) {
             isBuffering = true
         }
-        if (currentPlayback?.sabrSession != null) {
-            requestSabrSeek(target)
-        } else {
-            exoPlayer.seekTo(target)
-        }
+        exoPlayer.seekTo(target)
         onSeekTo(target)
     }
 
@@ -739,11 +691,7 @@ fun YouTubeDashPlayer(
                         if (target > exoPlayer.bufferedPosition || exoPlayer.playbackState != Player.STATE_READY) {
                             isBuffering = true
                         }
-                        if (currentPlayback?.sabrSession != null) {
-                            requestSabrSeek(target)
-                        } else {
-                            exoPlayer.seekTo(target)
-                        }
+                        exoPlayer.seekTo(target)
                         lastValidPosMs = target
                     },
                     onToggleMute = { isMuted = !isMuted },
@@ -771,34 +719,6 @@ private const val EXPIRY_SAFETY_MS = 60_000L
 
 @OptIn(UnstableApi::class)
 private fun buildYouTubeMediaSource(context: android.content.Context, playback: YouTubePlayback): MediaSource {
-    val session = playback.sabrSession
-    if (session != null) {
-        val extractors = SabrSeekPosition.extractors(playback.durationMs * 1000L)
-        val audioFactory = SabrExoPlayerDataSource.Factory(session.audioBuffer, session.videoBuffer) { _, pos -> session.seek(pos) }.setAudio(true)
-        val videoFactory = SabrExoPlayerDataSource.Factory(session.audioBuffer, session.videoBuffer) { _, pos -> session.seek(pos) }.setAudio(false)
-        val audioUri = Uri.parse("sabr://${playback.videoId}/audio")
-        val videoUri = Uri.parse("sabr://${playback.videoId}/video")
-        val audioItem = MediaItem.Builder()
-            .setUri(audioUri)
-            .setMimeType(MimeTypes.AUDIO_MP4)
-            .build()
-        val videoBuilder = MediaItem.Builder()
-            .setUri(videoUri)
-            .setMimeType(MimeTypes.VIDEO_MP4)
-        playback.subtitlePath?.let { path ->
-            val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(File(path)))
-                .setMimeType(MimeTypes.TEXT_VTT)
-                .setLanguage(playback.subtitleLanguage ?: "tr")
-                .setLabel(playback.subtitleLabel ?: "Türkçe")
-                .build()
-            videoBuilder.setSubtitleConfigurations(listOf(subConfig))
-        }
-        val videoItem = videoBuilder.build()
-        val audioSource = ProgressiveMediaSource.Factory(audioFactory, extractors).createMediaSource(audioItem)
-        val videoSource = ProgressiveMediaSource.Factory(videoFactory, extractors).createMediaSource(videoItem)
-        return MergingMediaSource(true, true, videoSource, audioSource)
-    }
-
     val httpFactory = DefaultHttpDataSource.Factory()
         .setUserAgent(playback.userAgent)
         .setConnectTimeoutMs(15000)
@@ -818,6 +738,32 @@ private fun buildYouTubeMediaSource(context: android.content.Context, playback: 
                 .build()
             builder.setSubtitleConfigurations(listOf(subConfig))
         }
+    }
+
+    // DASH manifest generated by NewPipe-style creator: seekable, throttling-resistant.
+    val videoManifestXml = playback.videoManifestXml
+    if (!videoManifestXml.isNullOrBlank()) {
+        val baseUri = Uri.parse(playback.fallbackUrl ?: "https://www.youtube.com")
+        val videoManifest = androidx.media3.exoplayer.dash.manifest.DashManifestParser()
+            .parse(baseUri, java.io.ByteArrayInputStream(videoManifestXml.toByteArray()))
+        val videoBuilder = MediaItem.Builder().setUri(baseUri)
+        subtitleConfigs(videoBuilder)
+        val videoItem = videoBuilder.build()
+        val videoSource = androidx.media3.exoplayer.dash.DashMediaSource.Factory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy())
+            .createMediaSource(videoManifest, videoItem)
+        val audioManifestXml = playback.audioManifestXml
+        if (!audioManifestXml.isNullOrBlank() && !playback.audioUrl.isNullOrBlank()) {
+            val audioUri = Uri.parse(playback.audioUrl!!)
+            val audioManifest = androidx.media3.exoplayer.dash.manifest.DashManifestParser()
+                .parse(audioUri, java.io.ByteArrayInputStream(audioManifestXml.toByteArray()))
+            val audioItem = MediaItem.Builder().setUri(audioUri).setMimeType(MimeTypes.AUDIO_MP4).build()
+            val audioSource = androidx.media3.exoplayer.dash.DashMediaSource.Factory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy())
+                .createMediaSource(audioManifest, audioItem)
+            return MergingMediaSource(true, true, videoSource, audioSource)
+        }
+        return videoSource
     }
 
     val isHls = playback.fallbackMime?.contains("mpegURL", ignoreCase = true) == true ||
