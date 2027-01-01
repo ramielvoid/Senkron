@@ -501,8 +501,7 @@ service cloud.firestore {
                          canSelfLeaveRoom(resource.data, request.resource.data, request.auth.uid) ||
                          canHostModerateRoom(resource.data, request.resource.data, request.auth.uid) ||
                          canModModerateRoom(resource.data, request.resource.data, request.auth.uid)
-                       ) &&
-                       isValidRoom(request.resource.data);
+                       );
 
       allow delete: if isSignedIn() && isValidId(roomId) && existing().hostId == request.auth.uid;
 
