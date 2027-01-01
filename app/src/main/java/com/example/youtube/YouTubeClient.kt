@@ -66,7 +66,9 @@ object YouTubeClient {
     suspend fun search(query: String): Result<List<YouTubeSearchResult>> = withContext(Dispatchers.IO) {
         runCatching {
             val page = searchPage(query)
-            page.items.filterIsInstance<com.metrolist.innertubex.youtube.VideoItem>().map { item ->
+            page.items.filterIsInstance<com.metrolist.innertubex.youtube.VideoItem>()
+                .filter { MediaUrlParser.isSafeYouTubeId(it.id) }
+                .map { item ->
                 YouTubeSearchResult(
                     videoId = item.id,
                     title = item.title.ifBlank { FALLBACK_VIDEO_TITLE },
@@ -100,6 +102,7 @@ object YouTubeClient {
         runCatching {
             val page = runCatching { trendingPage() }.getOrNull()
             val items = page?.items?.filterIsInstance<com.metrolist.innertubex.youtube.VideoItem>()
+                ?.filter { MediaUrlParser.isSafeYouTubeId(it.id) }
             if (!items.isNullOrEmpty()) {
                 items.map { item ->
                     YouTubeSearchResult(
@@ -130,34 +133,39 @@ object YouTubeClient {
         okHttpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IllegalStateException("ytop trend sayfası açılamadı (${response.code}).")
             val body = response.body?.string().orEmpty()
-            val sectionStart = body.indexOf("<h3>Most Popular Gaming</h3>")
-            if (sectionStart < 0) throw IllegalStateException("Gaming bölümü bulunamadı.")
-            val nextHeading = body.indexOf("<h3>", sectionStart + 1)
-            val sectionEnd = if (nextHeading >= 0) nextHeading else body.length
-            val section = body.substring(sectionStart, sectionEnd)
-            val entryRegex = Regex(
-                """<a class="yt-video" href="https://www\.youtube\.com/watch\?v=([A-Za-z0-9_-]{11})">\s*<strong>\s*([^<]+?)\s*</strong></a><br\s*/?>\s*<a class="yt-video" href="https://www\.youtube\.com/watch\?v=\1">([^<]+)</a>""",
-                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-            )
-            val seen = mutableSetOf<String>()
-            val results = entryRegex.findAll(section).mapNotNull { match ->
-                val videoId = match.groupValues[1]
-                val channel = match.groupValues[2].trim().ifBlank { "YouTube" }
-                val title = match.groupValues[3].trim().ifBlank { FALLBACK_VIDEO_TITLE }
-                if (!seen.add(videoId)) return@mapNotNull null
-                YouTubeSearchResult(
-                    videoId = videoId,
-                    title = title,
-                    channel = channel,
-                    durationSeconds = 0L,
-                    thumbnailUrl = MediaUrlParser.youtubeThumbnailUrl(videoId),
-                    url = "https://www.youtube.com/watch?v=$videoId",
-                    isLive = false
-                )
-            }.toList()
+            val results = parseYtopTrending(body)
             if (results.isEmpty()) throw IllegalStateException("Gaming videosu bulunamadı.")
             return results
         }
+    }
+
+    internal fun parseYtopTrending(html: String): List<YouTubeSearchResult> {
+        val sectionStart = html.indexOf("<h3>Most Popular Gaming</h3>")
+        if (sectionStart < 0) throw IllegalStateException("Gaming bölümü bulunamadı.")
+        val nextHeading = html.indexOf("<h3>", sectionStart + 1)
+        val sectionEnd = if (nextHeading >= 0) nextHeading else html.length
+        val section = html.substring(sectionStart, sectionEnd)
+        val entryRegex = Regex(
+            """<a class="yt-video" href="https://www\.youtube\.com/watch\?v=([A-Za-z0-9_-]{11})">\s*<strong>\s*([^<]+?)\s*</strong></a><br\s*/?>\s*<a class="yt-video" href="https://www\.youtube\.com/watch\?v=\1">([^<]+)</a>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        val seen = mutableSetOf<String>()
+        return entryRegex.findAll(section).mapNotNull { match ->
+            val videoId = match.groupValues[1]
+            if (!MediaUrlParser.isSafeYouTubeId(videoId)) return@mapNotNull null
+            val channel = match.groupValues[2].trim().ifBlank { "YouTube" }
+            val title = match.groupValues[3].trim().ifBlank { FALLBACK_VIDEO_TITLE }
+            if (!seen.add(videoId)) return@mapNotNull null
+            YouTubeSearchResult(
+                videoId = videoId,
+                title = title,
+                channel = channel,
+                durationSeconds = 0L,
+                thumbnailUrl = MediaUrlParser.youtubeThumbnailUrl(videoId),
+                url = "https://www.youtube.com/watch?v=$videoId",
+                isLive = false
+            )
+        }.toList()
     }
 
     private suspend fun trendingPage(): com.metrolist.innertubex.youtube.FeedPage {
@@ -211,6 +219,13 @@ object YouTubeClient {
             if (!MediaUrlParser.isSafeYouTubeId(videoId)) {
                 throw IllegalArgumentException("Geçersiz YouTube video kimliği.")
             }
+            val directHints = ContentHints(wantVideo = true, sabrFirst = false).withStreamCapabilities(
+                true,
+                false,
+                true,
+                true,
+                true
+            )
             val sabrHints = ContentHints(wantVideo = true, sabrFirst = true).withStreamCapabilities(
                 true,
                 true,
@@ -219,16 +234,16 @@ object YouTubeClient {
                 true
             )
             val playable = try {
-                streams.resolve(videoId = videoId, hints = sabrHints)
+                val direct = streams.resolve(videoId = videoId, hints = directHints)
+                if (direct is PlayableStream.Direct || direct is PlayableStream.Hls) {
+                    direct
+                } else {
+                    throw IllegalStateException("Doğrudan akış bulunamadı.")
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                val directHints = ContentHints(wantVideo = true, sabrFirst = false).withStreamCapabilities(
-                    true,
-                    false,
-                    true,
-                    true,
-                    true
-                )
-                streams.resolve(videoId = videoId, hints = directHints)
+                streams.resolve(videoId = videoId, hints = sabrHints)
             }
             when (playable) {
                 is PlayableStream.Direct -> {
