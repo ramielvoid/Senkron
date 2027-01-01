@@ -219,13 +219,6 @@ object YouTubeClient {
             if (!MediaUrlParser.isSafeYouTubeId(videoId)) {
                 throw IllegalArgumentException("Geçersiz YouTube video kimliği.")
             }
-            val directHints = ContentHints(wantVideo = true, sabrFirst = false).withStreamCapabilities(
-                true,
-                false,
-                true,
-                true,
-                true
-            )
             val sabrHints = ContentHints(wantVideo = true, sabrFirst = true).withStreamCapabilities(
                 true,
                 true,
@@ -233,13 +226,46 @@ object YouTubeClient {
                 true,
                 true
             )
+            val directClientIds = listOf("ANDROID_VR_1_65_10", "IOS")
             val playable = try {
-                val direct = streams.resolve(videoId = videoId, hints = directHints)
-                if (direct is PlayableStream.Direct || direct is PlayableStream.Hls) {
-                    direct
-                } else {
-                    throw IllegalStateException("Doğrudan akış bulunamadı.")
+                var directResult: PlayableStream? = null
+                var lastDirectError: Throwable? = null
+                for (clientId in directClientIds) {
+                    try {
+                        val directHints = ContentHints(
+                            wantVideo = true,
+                            sabrFirst = false,
+                            playbackClientOverrideId = clientId
+                        ).withStreamCapabilities(
+                            true,
+                            false,
+                            true,
+                            true,
+                            true
+                        )
+                        val candidate = streams.resolve(videoId = videoId, hints = directHints)
+                        if (candidate is PlayableStream.Direct) {
+                            if (candidate.audioUrl.isNullOrBlank()) {
+                                throw IllegalStateException("Doğrudan ses akışı bulunamadı.")
+                            }
+                            directResult = candidate
+                            break
+                        }
+                        if (candidate is PlayableStream.Hls) {
+                            if (candidate.url.isBlank()) {
+                                throw IllegalStateException("Doğrudan HLS akışı bulunamadı.")
+                            }
+                            directResult = candidate
+                            break
+                        }
+                        throw IllegalStateException("Doğrudan akış bulunamadı.")
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        lastDirectError = e
+                    }
                 }
+                directResult ?: throw (lastDirectError ?: IllegalStateException("Doğrudan akış bulunamadı."))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {
