@@ -11,7 +11,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,6 +35,7 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Sync
@@ -125,6 +129,7 @@ fun YouTubeDashPlayer(
     onSeekTo: (positionMs: Long) -> Unit,
     onProgress: (positionMs: Long, durationMs: Long) -> Unit,
     persistProgress: Boolean = true,
+    onControlsVisibilityChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -146,6 +151,7 @@ fun YouTubeDashPlayer(
     var playbackError by remember { mutableStateOf<String?>(null) }
     var isMuted by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
+    var showMorePanel by remember { mutableStateOf(false) }
     var localPosMs by remember { mutableLongStateOf(0L) }
     var localDurMs by remember { mutableLongStateOf(0L) }
     var isDraggingSlider by remember { mutableStateOf(false) }
@@ -451,6 +457,7 @@ fun YouTubeDashPlayer(
             controlsVisible = false
         }
     }
+    LaunchedEffect(controlsVisible) { onControlsVisibilityChanged(controlsVisible) }
 
     fun seekToPosition(targetMs: Long) {
         val target = targetMs.coerceAtLeast(0L)
@@ -688,6 +695,7 @@ fun YouTubeDashPlayer(
                             seekToPosition(target)
                         }
                     },
+                    onMoreClick = { showMorePanel = true; controlsVisible = true },
                     onToggleSubtitles = {
                         onToggleSubtitles()
                         controlsVisible = true
@@ -716,6 +724,72 @@ fun YouTubeDashPlayer(
                 triggerKey = doubleTapKey,
                 onDismiss = { doubleTapSide = null }
             )
+        }
+
+        if (showMorePanel && controlsVisible) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showMorePanel = false }
+            ) {
+                Surface(
+                    color = Color(0xE60D1017),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(12.dp)
+                        .width(220.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.ClosedCaption, contentDescription = null, tint = if (subtitlesEnabled) TealSync else Color.White, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Altyazı", color = Color.White, modifier = Modifier.weight(1f))
+                            Text(
+                                text = if (subtitlesEnabled) "Açık" else "Kapalı",
+                                color = TealSync,
+                                modifier = Modifier.clickable { onToggleSubtitles() }
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.VolumeUp, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (isMuted) "Ses aç" else "Sessize al", color = Color.White, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { isMuted = !isMuted }) {
+                                Icon(if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, contentDescription = null, tint = Color.White)
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.FitScreen, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Ekran modu", color = Color.White, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { resizeMode = nextResizeMode(resizeMode); controlsVisible = true }) {
+                                Icon(
+                                    imageVector = when (resizeMode) {
+                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> Icons.Rounded.CropFree
+                                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> Icons.Rounded.AspectRatio
+                                        else -> Icons.Rounded.FitScreen
+                                    },
+                                    contentDescription = null,
+                                    tint = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) Color.White else TealSync
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Kapat",
+                            color = TealSync,
+                            modifier = Modifier.clickable { showMorePanel = false }
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -873,6 +947,7 @@ private fun YouTubeBottomControlBar(
     onDraggingChanged: (Boolean) -> Unit,
     onSeekCommitted: (Float) -> Unit,
     onToggleSubtitles: () -> Unit,
+    onMoreClick: () -> Unit,
     onResync: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleFullscreen: () -> Unit,
@@ -912,18 +987,6 @@ private fun YouTubeBottomControlBar(
 
             if (!trailerMode) {
             IconButton(
-                onClick = onToggleSubtitles,
-                modifier = Modifier.testTag("player_subtitles_button")
-            ) {
-                Icon(
-                    imageVector = if (subtitlesEnabled) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionOff,
-                    contentDescription = stringResource(R.string.cd_subtitles_toggle),
-                    tint = if (subtitlesEnabled) TealSync else Color.White.copy(alpha = 0.78f),
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            IconButton(
                 onClick = onResync,
                 modifier = Modifier.testTag("player_resync_button")
             ) {
@@ -936,33 +999,13 @@ private fun YouTubeBottomControlBar(
             }
 
             IconButton(
-                onClick = onToggleMute,
-                modifier = Modifier.testTag("player_mute_button")
+                onClick = onMoreClick,
+                modifier = Modifier.testTag("player_more_button")
             ) {
                 Icon(
-                    imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                    contentDescription = stringResource(R.string.cd_mute_toggle),
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Daha fazla",
                     tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            IconButton(
-                onClick = onCycleResize,
-                modifier = Modifier.testTag("player_fit_button")
-            ) {
-                Icon(
-                    imageVector = when (resizeMode) {
-                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> Icons.Rounded.CropFree
-                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> Icons.Rounded.AspectRatio
-                        else -> Icons.Rounded.FitScreen
-                    },
-                    contentDescription = when (resizeMode) {
-                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Ekran modu: Doldur"
-                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Ekran modu: Esnet"
-                        else -> "Ekran modu: Sığdır"
-                    },
-                    tint = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) Color.White else TealSync,
                     modifier = Modifier.size(22.dp)
                 )
             }

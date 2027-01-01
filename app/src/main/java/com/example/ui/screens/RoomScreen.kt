@@ -272,6 +272,7 @@ fun RoomScreen(
 
     var currentTab by remember { mutableStateOf(RoomTab.CHAT) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var topControlsVisible by remember { mutableStateOf(true) }
     var subtitlesEnabled by remember { mutableStateOf(false) }
     var showFullscreenChat by remember { mutableStateOf(false) }
     var showFullscreenEmojiPicker by remember { mutableStateOf(false) }
@@ -574,6 +575,7 @@ fun RoomScreen(
                                             sourceStatusMessage = sourceStatusMessage,
                                             onOpenSources = { if (filmSources.isNotEmpty()) showSourceSheet = true },
                                             onTryNextSource = { viewModel.tryNextFilmSource() },
+                                            onControlsVisibilityChanged = { topControlsVisible = it },
                                             modifier = if (isFullscreen || inPip || isWide) {
                                                 Modifier
                                                     .fillMaxWidth()
@@ -693,7 +695,7 @@ fun RoomScreen(
                             }
 
                             // Top-left invite button
-                            if (!showFullscreenChat) {
+                            if (!showFullscreenChat && topControlsVisible) {
                                 Column(
                                     horizontalAlignment = Alignment.Start,
                                     modifier = Modifier
@@ -733,7 +735,7 @@ fun RoomScreen(
                             }
 
                             // Top-right action cluster: Sohbet & Emoji buttons + dropdown reaction tray
-                            if (!showFullscreenChat) {
+                            if (!showFullscreenChat && topControlsVisible) {
                                 Column(
                                     horizontalAlignment = Alignment.End,
                                     modifier = Modifier
@@ -1348,6 +1350,7 @@ private fun RoomVideoViewport(
     sourceStatusMessage: String? = null,
     onOpenSources: (() -> Unit)? = null,
     onTryNextSource: (() -> Unit)? = null,
+    onControlsVisibilityChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val previewPainter = if (LocalInspectionMode.current) {
@@ -1420,6 +1423,7 @@ private fun RoomVideoViewport(
                 onTogglePlayPause = onTogglePlayPause,
                 onSeekTo = onSeekTo,
                 onProgress = onProgress,
+                onControlsVisibilityChanged = onControlsVisibilityChanged,
                 modifier = if (isFullscreen) {
                     Modifier.fillMaxSize()
                 } else {
@@ -1454,6 +1458,7 @@ private fun RoomVideoViewport(
                 onProgress = onProgress,
                 onOpenSources = onOpenSources,
                 onPlaybackFailed = onTryNextSource,
+                onControlsVisibilityChanged = onControlsVisibilityChanged,
                 modifier = if (isFullscreen) {
                     Modifier.fillMaxSize()
                 } else {
