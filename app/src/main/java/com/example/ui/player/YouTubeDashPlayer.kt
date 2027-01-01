@@ -323,6 +323,7 @@ fun YouTubeDashPlayer(
             } else {
                 isPreparing = false
                 isBuffering = false
+                android.util.Log.e("YouTubeDash", "load failed video=$safeVideoId", err)
                 playbackError = err.message?.takeIf { it.isNotBlank() }
                     ?: "YouTube videosu açılamadı. Tekrar dene."
             }

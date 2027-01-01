@@ -542,9 +542,10 @@ private fun FilmDetailView(
                     }
                 }
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     val canQueueTarget = item.mediaType != "tv" || controller.selectedEpisode != null
                     OutlinedButton(
@@ -571,7 +572,7 @@ private fun FilmDetailView(
                         )
                     }
 
-                    controller.selectedTrailerUrl?.let { trailer ->
+                    controller.selectedTrailerUrl?.takeIf { MediaUrlParser.extractYouTubeId(it) != null }?.let { trailer ->
                         OutlinedButton(
                             onClick = { showTrailer.value = true },
                             shape = AddVideoPillShape,
