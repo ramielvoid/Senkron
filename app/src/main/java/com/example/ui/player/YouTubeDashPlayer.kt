@@ -237,10 +237,13 @@ fun YouTubeDashPlayer(
                 lastValidPosMs = savedPos.coerceAtLeast(0L)
                 if (autoRetryCount < MAX_AUTO_RETRIES) {
                     autoRetryCount += 1
-                    requestReload(true)
+                    playerScope.launch {
+                        kotlinx.coroutines.delay(2000L)
+                        com.example.youtube.YouTubeClient.prewarm(context)
+                        requestReload(true)
+                    }
                 } else {
-                    val code = findHttpStatusException(error)?.responseCode
-                    playbackError = "YouTube videosu açılamadı. Tekrar dene."
+                    playbackError = "Video açılamadı."
                 }
             }
         }
@@ -313,17 +316,18 @@ fun YouTubeDashPlayer(
             forceRefresh = force
         )
         if (safeVideoId != lastLoadedVideoId) return@LaunchedEffect
-        fun handleLoadFailure(err: Throwable) {
+        suspend fun handleLoadFailure(err: Throwable) {
             if (err is CancellationException) throw err
-            if (!silentRetryUsed) {
-                silentRetryUsed = true
+            if (autoRetryCount < MAX_AUTO_RETRIES) {
+                autoRetryCount += 1
+                kotlinx.coroutines.delay(2000L)
+                com.example.youtube.YouTubeClient.prewarm(context)
                 requestReload(true)
             } else {
                 isPreparing = false
                 isBuffering = false
                 android.util.Log.e("YouTubeDash", "load failed video=$safeVideoId", err)
-                playbackError = err.message?.takeIf { it.isNotBlank() }
-                    ?: "YouTube videosu açılamadı. Tekrar dene."
+                playbackError = "Video açılamadı."
             }
         }
         result.onSuccess { playback ->
@@ -734,14 +738,13 @@ fun YouTubeDashPlayer(
     }
 }
 
-private const val MAX_AUTO_RETRIES = 2
+private const val MAX_AUTO_RETRIES = 3
 private const val EXPIRY_SAFETY_MS = 60_000L
 
 @OptIn(UnstableApi::class)
 private fun buildYouTubeMediaSource(context: android.content.Context, playback: YouTubePlayback): MediaSource {
-    val session = playback.sabrSession
-    if (session != null) {
-        val extractors = SabrSeekPosition.extractors(playback.durationMs * 1000L)
+    val session = playback.sabrSession ?: throw IllegalStateException("Video açılamadı.")
+    val extractors = SabrSeekPosition.extractors(playback.durationMs * 1000L)
         val audioFactory = SabrExoPlayerDataSource.Factory(session.audioBuffer, session.videoBuffer) { _, pos -> session.seek(pos) }.setAudio(true)
         val videoFactory = SabrExoPlayerDataSource.Factory(session.audioBuffer, session.videoBuffer) { _, pos -> session.seek(pos) }.setAudio(false)
         val audioUri = Uri.parse("sabr://${playback.videoId}/audio")
@@ -766,66 +769,6 @@ private fun buildYouTubeMediaSource(context: android.content.Context, playback: 
         val videoSource = ProgressiveMediaSource.Factory(videoFactory, extractors).createMediaSource(videoItem)
         return MergingMediaSource(true, true, videoSource, audioSource)
     }
-
-    val headers = mutableMapOf<String, String>()
-    headers["Referer"] = "https://www.youtube.com/"
-    headers["Origin"] = "https://www.youtube.com"
-    headers["Accept-Language"] = "tr-TR,tr;q=0.9,en;q=0.8"
-    playback.mediaHeaders.forEach { (k, v) -> headers[k] = v }
-    val httpFactory = DefaultHttpDataSource.Factory()
-        .setUserAgent(playback.userAgent.ifBlank { YouTubeClient.USER_AGENT })
-        .setDefaultRequestProperties(headers)
-    val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-
-    val builder = MediaItem.Builder()
-        .setMediaId(playback.videoId)
-        .setMediaMetadata(
-            MediaMetadata.Builder()
-                .setTitle(playback.title)
-                .build()
-        )
-
-    playback.subtitlePath?.let { path ->
-        val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(File(path)))
-            .setMimeType(MimeTypes.TEXT_VTT)
-            .setLanguage(playback.subtitleLanguage ?: "tr")
-            .setLabel(playback.subtitleLabel ?: "Türkçe")
-            .build()
-        builder.setSubtitleConfigurations(listOf(subConfig))
-    }
-
-    val videoUrl = playback.fallbackUrl
-        ?: throw IllegalStateException("YouTube videosu açılamadı. Tekrar dene.")
-    val isHls = playback.fallbackMime == "application/x-mpegURL" || videoUrl.contains(".m3u8", ignoreCase = true)
-    val mediaItem = if (isHls) {
-        builder.setUri(videoUrl).build()
-    } else {
-        builder.setUri(videoUrl)
-            .setMimeType(
-                when (playback.fallbackMime) {
-                    "video/webm" -> MimeTypes.VIDEO_WEBM
-                    "audio/mp4" -> MimeTypes.AUDIO_MP4
-                    else -> MimeTypes.VIDEO_MP4
-                }
-            )
-            .build()
-    }
-
-    val videoSource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
-    val audioUrl = playback.audioUrl
-    return if (!audioUrl.isNullOrBlank() && audioUrl != videoUrl && !isHls) {
-        val audioItem = MediaItem.Builder()
-            .setUri(audioUrl)
-            .setMimeType(MimeTypes.AUDIO_MP4)
-            .build()
-        val audioSource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(audioItem)
-        MergingMediaSource(true, videoSource, audioSource)
-    } else {
-        videoSource
-    }
-}
-
-
 @OptIn(UnstableApi::class)
 @Composable
 private fun YouTubeExoPlayerHost(
