@@ -62,8 +62,8 @@ object YouTubeClient {
         if (prewarmed.compareAndSet(false, true)) {
             withContext(Dispatchers.IO) {
                 runCatching {
-                    val hints = ContentHints(wantVideo = true, sabrFirst = true, maxVideoHeight = 1080).withStreamCapabilities(
-                        true, true, true, true, true
+                    val hints = ContentHints(wantVideo = true, sabrFirst = false, maxVideoHeight = 1080).withStreamCapabilities(
+                        true, false, true, true, true
                     )
                     streams.prewarm(hints)
                     android.util.Log.d("YouTubePrewarm", "done")
@@ -307,6 +307,37 @@ object YouTubeClient {
         throw IllegalStateException("Trend videolar yüklenemedi: ${errors.joinToString("; ")}")
     }
 
+    private val youtubeClientsToTry = listOf(
+        "ANDROID_VR_NO_AUTH",
+        "ANDROID_VR_1_61_48",
+        "VISIONOS",
+        "TVHTML5_DOWNGRADED",
+        "WEB_REMIX"
+    )
+
+    private fun clientHints(clientId: String): ContentHints {
+        return ContentHints(
+            wantVideo = true,
+            playbackClientOverrideId = clientId,
+            sabrFirst = false,
+            maxVideoHeight = 1080
+        ).withStreamCapabilities(
+            true,   // allowHls
+            false,  // allowSabr
+            true,   // allowBoundedRange
+            true,   // allowProgressive
+            true    // allowWebmVideo
+        )
+    }
+
+    private fun probeUrl(url: String, headers: Map<String, String>): Int {
+        return runCatching {
+            val builder = Request.Builder().url(url).header("Range", "bytes=0-1")
+            headers.forEach { (k, v) -> if (k.isNotBlank()) builder.header(k, v) }
+            okHttpClient.newCall(builder.build()).execute().use { it.code }
+        }.getOrDefault(0)
+    }
+
     suspend fun resolve(
         videoId: String,
         context: Context,
@@ -317,73 +348,79 @@ object YouTubeClient {
             if (!MediaUrlParser.isSafeYouTubeId(videoId)) {
                 throw IllegalArgumentException("Geçersiz YouTube video kimliği.")
             }
-            val sabrHints = ContentHints(wantVideo = true, sabrFirst = true, maxVideoHeight = 1080).withStreamCapabilities(
-                true,
-                true,
-                true,
-                true,
-                true
-            )
             if (prewarmed.compareAndSet(false, true)) {
                 try {
-                    kotlinx.coroutines.runBlocking { streams.prewarm(sabrHints) }
+                    kotlinx.coroutines.runBlocking { streams.prewarm(clientHints(youtubeClientsToTry.first())) }
                 } catch (e: Throwable) {
                     android.util.Log.w("YouTubeResolve", "prewarm failed", e)
                 }
             }
-            val playable = streams.resolve(videoId = videoId, hints = sabrHints)
-            val streamType = when (playable) {
-                is PlayableStream.Direct -> "Direct"
-                is PlayableStream.Hls -> "Hls"
-                is PlayableStream.Sabr -> "Sabr"
-                else -> "Unknown"
+            var bestDirectDash: PlayableStream.Direct? = null
+            var bestDirectDashClient: String = ""
+            var bestProgressive: PlayableStream.Direct? = null
+            var bestProgressiveClient: String = ""
+            var bestHls: PlayableStream.Hls? = null
+            var bestHlsClient: String = ""
+            for (clientId in youtubeClientsToTry) {
+                try {
+                    val playable = streams.resolve(videoId = videoId, hints = clientHints(clientId))
+                    when (playable) {
+                        is PlayableStream.Direct -> {
+                            val videoUrl = playable.videoUrl
+                            val audioUrl = playable.audioUrl
+                            val height = (playable.stream.videoHeight ?: 0).coerceAtMost(1080)
+                            val code = if (!videoUrl.isNullOrBlank()) probeUrl(videoUrl!!, playable.stream.headers) else 0
+                            android.util.Log.d(
+                                "YouTubeResolve",
+                                "videoId=$videoId client=$clientId height=${height}p http=$code videoUrl=${!videoUrl.isNullOrBlank()} audioUrl=${!audioUrl.isNullOrBlank()}"
+                            )
+                            if (!videoUrl.isNullOrBlank() && !audioUrl.isNullOrBlank() && code in 200..299) {
+                                bestDirectDash = playable
+                                bestDirectDashClient = clientId
+                            } else if (!videoUrl.isNullOrBlank() && bestDirectDash == null && bestProgressive == null) {
+                                bestProgressive = playable
+                                bestProgressiveClient = clientId
+                            }
+                        }
+                        is PlayableStream.Hls -> {
+                            android.util.Log.d(
+                                "YouTubeResolve",
+                                "videoId=$videoId client=$clientId height=${playable.stream.videoHeight}p http=0 hls=true"
+                            )
+                            if (bestDirectDash == null && bestProgressive == null && bestHls == null) {
+                                bestHls = playable
+                                bestHlsClient = clientId
+                            }
+                        }
+                        else -> {
+                            android.util.Log.d("YouTubeResolve", "videoId=$videoId client=$clientId type=other")
+                        }
+                    }
+                    if (bestDirectDash != null) break
+                } catch (e: Throwable) {
+                    android.util.Log.w("YouTubeResolve", "videoId=$videoId client=$clientId failed: ${e.message}")
+                }
             }
-            val profileId = when (playable) {
-                is PlayableStream.Direct -> playable.stream.profileId
-                is PlayableStream.Hls -> playable.stream.profileId
-                is PlayableStream.Sabr -> playable.stream.profileId
-                else -> null
-            }
-            val streamHeight = when (playable) {
-                is PlayableStream.Direct -> playable.stream.videoHeight
-                is PlayableStream.Hls -> playable.stream.videoHeight
-                is PlayableStream.Sabr -> playable.bootstrap.selectedVideoHeight
-                else -> null
-            }
-            val hasVideoUrl = when (playable) {
-                is PlayableStream.Direct -> !playable.videoUrl.isNullOrBlank()
-                is PlayableStream.Hls -> true
-                is PlayableStream.Sabr -> false
-                else -> false
-            }
-            val hasAudioUrl = when (playable) {
-                is PlayableStream.Direct -> !playable.audioUrl.isNullOrBlank()
-                is PlayableStream.Sabr -> true
-                else -> false
-            }
-            android.util.Log.d(
-                "YouTubeResolve",
-                "videoId=$videoId type=$streamType profile=$profileId height=$streamHeight videoUrl=$hasVideoUrl audioUrl=$hasAudioUrl"
-            )
-            YouTubePlaybackDiagnostics.line = "$streamType · ${profileId ?: "?"} · ${streamHeight ?: "?"}p"
-            when (playable) {
-                is PlayableStream.Direct -> {
-                    val audioUrl = playable.audioUrl
-                        ?: throw IllegalStateException("YouTube ses akışı bulunamadı.")
-                    val videoUrl = playable.videoUrl
+            val subtitlePath = writeSubtitleFile(context, videoId)
+            when {
+                bestDirectDash != null -> {
+                    val playable = bestDirectDash!!
                     val headers = playable.stream.headers
-                    val subtitlePath = writeSubtitleFile(context, videoId)
+                    val videoUrl = playable.videoUrl!!
+                    val audioUrl = playable.audioUrl!!
+                    val height = (playable.stream.videoHeight ?: 1080).coerceAtMost(1080)
+                    YouTubePlaybackDiagnostics.line = "Direct · $bestDirectDashClient · ${height}p"
                     YouTubePlayback(
                         videoId = videoId,
                         title = FALLBACK_VIDEO_TITLE,
                         durationMs = 0L,
                         expiresAtMs = System.currentTimeMillis() + 3600_000L,
                         userAgent = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: USER_AGENT,
-                        height = (playable.stream.videoHeight ?: 1080).coerceAtMost(1080),
+                        height = height,
                         mpdPath = null,
-                        fallbackUrl = if (videoUrl.isNullOrBlank()) audioUrl else videoUrl,
-                        fallbackMime = if (videoUrl.isNullOrBlank()) "audio/mp4" else "video/mp4",
-                        audioUrl = if (videoUrl.isNullOrBlank()) null else audioUrl,
+                        fallbackUrl = videoUrl,
+                        fallbackMime = playable.stream.videoMimeType ?: "video/mp4",
+                        audioUrl = audioUrl,
                         subtitlePath = subtitlePath,
                         subtitleLanguage = "tr",
                         subtitleLabel = "Türkçe",
@@ -391,9 +428,33 @@ object YouTubeClient {
                         isLive = false
                     )
                 }
-
-                is PlayableStream.Hls -> {
-                    val subtitlePath = writeSubtitleFile(context, videoId)
+                bestProgressive != null -> {
+                    val playable = bestProgressive!!
+                    val headers = playable.stream.headers
+                    val videoUrl = playable.videoUrl!!
+                    val height = (playable.stream.videoHeight ?: 0).coerceAtMost(1080).let { if (it <= 0) 720 else it }
+                    YouTubePlaybackDiagnostics.line = "Progressive · $bestProgressiveClient · ${height}p"
+                    YouTubePlayback(
+                        videoId = videoId,
+                        title = FALLBACK_VIDEO_TITLE,
+                        durationMs = 0L,
+                        expiresAtMs = System.currentTimeMillis() + 3600_000L,
+                        userAgent = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: USER_AGENT,
+                        height = height,
+                        mpdPath = null,
+                        fallbackUrl = videoUrl,
+                        fallbackMime = playable.stream.videoMimeType ?: "video/mp4",
+                        audioUrl = null,
+                        subtitlePath = subtitlePath,
+                        subtitleLanguage = "tr",
+                        subtitleLabel = "Türkçe",
+                        mediaHeaders = headers,
+                        isLive = false
+                    )
+                }
+                bestHls != null -> {
+                    val playable = bestHls!!
+                    YouTubePlaybackDiagnostics.line = "Hls · $bestHlsClient"
                     YouTubePlayback(
                         videoId = videoId,
                         title = FALLBACK_VIDEO_TITLE,
@@ -411,34 +472,11 @@ object YouTubeClient {
                         isLive = true
                     )
                 }
-
-                is PlayableStream.Sabr -> {
-                    val session = SabrSession(playable)
-                    val headers = playable.stream.headers
-                    val subtitlePath = writeSubtitleFile(context, videoId)
-                    return@runCatching YouTubePlayback(
-                        videoId = videoId,
-                        title = FALLBACK_VIDEO_TITLE,
-                        durationMs = playable.bootstrap.durationMs,
-                        expiresAtMs = System.currentTimeMillis() + 3600_000L,
-                        userAgent = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: USER_AGENT,
-                        height = (playable.bootstrap.selectedVideoHeight?.takeIf { it > 0 } ?: 1080).coerceAtMost(1080),
-                        mpdPath = null,
-                        fallbackUrl = null,
-                        fallbackMime = null,
-                        audioUrl = null,
-                        subtitlePath = subtitlePath,
-                        subtitleLanguage = "tr",
-                        subtitleLabel = "Türkçe",
-                        mediaHeaders = headers,
-                        isLive = false,
-                        sabrSession = session
-                    )
-                }
+                else -> throw IllegalStateException("Video şu an açılamıyor, tekrar dene")
             }
         }.recoverCatching { err ->
             if (err is kotlinx.coroutines.CancellationException) throw err
-            throw IllegalStateException("Video açılamadı.", err)
+            throw IllegalStateException("Video şu an açılamıyor, tekrar dene", err)
         }
     }
 
