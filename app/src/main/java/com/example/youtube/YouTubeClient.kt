@@ -305,35 +305,78 @@ object YouTubeClient {
 
             // Subtitles: pick Turkish if available, otherwise original language.
             val subtitles = info.subtitles.orEmpty()
+            android.util.Log.d("YouTubeSubs", "videoId=$videoId subtitleCount=${subtitles.size} langs=${subtitles.map { it.languageTag }}")
             val baseSub: SubtitlesStream? = subtitles.firstOrNull { it.languageTag.startsWith("tr", ignoreCase = true) }
                 ?: subtitles.firstOrNull()
+
+            fun withFmt(url: String, fmt: String): String =
+                if (url.contains("fmt=")) url.replace(Regex("fmt=[^&]*"), "fmt=$fmt") else "$url&fmt=$fmt"
+
+            fun withTlang(url: String, tlang: String): String =
+                if (url.contains("tlang=")) url.replace(Regex("tlang=[^&]*"), "tlang=$tlang") else "$url&tlang=$tlang"
+
+            fun detectMime(body: String): String = when {
+                body.trimStart().startsWith("WEBVTT") -> "text/vtt"
+                body.contains("<tt") -> "application/ttml+xml"
+                else -> "application/ttml+xml"
+            }
 
             fun downloadSubtitle(url: String, lang: String, label: String): YouTubeSubtitleCandidate? {
                 return try {
                     val safeLang = lang.replace(Regex("[^a-zA-Z0-9_-]"), "")
                     val dir = java.io.File(context.cacheDir, "yt_subs")
                     dir.mkdirs()
-                    val file = java.io.File(dir, "${videoId}_${safeLang}.ttml")
-                    if (!file.exists() || file.length() == 0L) {
-                        val request = okhttp3.Request.Builder()
-                            .url(url)
-                            .header("User-Agent", USER_AGENT)
-                            .build()
-                        okHttpClient.newCall(request).execute().use { response ->
-                            if (!response.isSuccessful) return null
-                            val body = response.body?.string().orEmpty()
-                            if (!body.contains("<tt")) return null
-                            file.writeText(body)
+                    // Try TTML first (ExoPlayer stable), then VTT.
+                    for (fmt in listOf("ttml", "vtt")) {
+                        val targetUrl = withFmt(url, fmt)
+                        val ext = if (fmt == "vtt") "vtt" else "ttml"
+                        val file = java.io.File(dir, "${videoId}_${safeLang}.$ext")
+                        var body = ""
+                        if (file.exists() && file.length() > 0L) {
+                            body = file.readText()
+                            val cachedMime = detectMime(body)
+                            val cachedValid = (cachedMime == "application/ttml+xml" && body.contains("<tt")) ||
+                                (cachedMime == "text/vtt" && body.trimStart().startsWith("WEBVTT"))
+                            if (!cachedValid) {
+                                file.delete()
+                                body = ""
+                            }
+                        }
+                        if (body.isBlank()) {
+                            val request = okhttp3.Request.Builder()
+                                .url(targetUrl)
+                                .header("User-Agent", USER_AGENT)
+                                .build()
+                            okHttpClient.newCall(request).execute().use { response ->
+                                if (!response.isSuccessful) return@use
+                                body = response.body?.string().orEmpty()
+                                if (body.isNotBlank()) {
+                                    val mime = detectMime(body)
+                                    val valid = (mime == "application/ttml+xml" && body.contains("<tt")) ||
+                                        (mime == "text/vtt" && body.trimStart().startsWith("WEBVTT"))
+                                    if (!valid) return@use
+                                    file.writeText(body)
+                                }
+                            }
+                        }
+                        if (body.isNotBlank()) {
+                            val mime = detectMime(body)
+                            android.util.Log.d("YouTubeSubs", "downloaded lang=$lang fmt=$fmt size=${body.length} mime=$mime preview=${body.take(120).replace('\n', ' ')}")
+                            return YouTubeSubtitleCandidate(
+                                languageCode = lang,
+                                label = label,
+                                path = file.absolutePath,
+                                url = targetUrl,
+                                mimeType = mime
+                            )
                         }
                     }
-                    YouTubeSubtitleCandidate(languageCode = lang, label = label, path = file.absolutePath)
+                    null
                 } catch (e: Exception) {
+                    android.util.Log.w("YouTubeSubs", "download failed lang=$lang", e)
                     null
                 }
             }
-
-            fun withTlang(url: String, tlang: String): String =
-                if (url.contains("tlang=")) url.replace(Regex("tlang=[^&]*"), "tlang=$tlang") else "$url&tlang=$tlang"
 
             val subtitleCandidates = mutableListOf<YouTubeSubtitleCandidate>()
             baseSub?.let { sub ->
@@ -356,6 +399,17 @@ object YouTubeClient {
                     downloadSubtitle(sub.content, sub.languageTag, sub.displayLanguageName)
                         ?.let { subtitleCandidates.add(0, it) }
                 }
+
+            // Fallback: YouTube timedtext API (may be empty without PO token, but try)
+            if (subtitleCandidates.isEmpty()) {
+                for (lang in listOf("tr", "en")) {
+                    val tlang = if (lang == "tr") null else "tr"
+                    val urlBase = "https://www.youtube.com/api/timedtext?v=$videoId&lang=$lang" +
+                        (if (tlang != null) "&tlang=$tlang" else "")
+                    downloadSubtitle(urlBase, if (tlang == null) "tr" else "tr", if (tlang == null) "Türkçe" else "Türkçe (çeviri)")
+                        ?.let { subtitleCandidates.add(0, it) }
+                }
+            }
 
             val selectedSubtitle = subtitleCandidates.firstOrNull { it.languageCode.startsWith("tr", ignoreCase = true) }
                 ?: subtitleCandidates.firstOrNull()

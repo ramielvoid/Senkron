@@ -1641,7 +1641,7 @@ private fun RoomSocialPanel(
             }
 
             Surface(
-                color = ObsidianCard,
+                color = CoralPrimary,
                 shape = CircleShape,
                 modifier = Modifier
                     .size(48.dp)
@@ -1653,7 +1653,7 @@ private fun RoomSocialPanel(
                     Icon(
                         imageVector = Icons.Rounded.Add,
                         contentDescription = stringResource(R.string.cd_add_video),
-                        tint = CoralPrimary,
+                        tint = Color.White,
                         modifier = Modifier.size(22.dp)
                     )
                 }
