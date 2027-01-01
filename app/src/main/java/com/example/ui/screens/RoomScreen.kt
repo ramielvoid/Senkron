@@ -505,12 +505,20 @@ fun RoomScreen(
                             { viewModel.togglePlayPause(viewModel.localPositionMs.value) }
                         } else null
                         PipController.stopPlayback = if (active) {
-                            { if (room.playing) viewModel.togglePlayPause(viewModel.localPositionMs.value) }
+                            {
+                                PipController.pauseActivePlayback?.invoke()
+                                viewModel.pausePlaybackForPip()
+                            }
                         } else null
                         (activity as? MainActivity)?.updatePipAvailability(active)
                         onDispose {
                             PipController.hasActiveVideo = false
                             PipController.togglePlayPause = null
+                            if (activity?.isFinishing == true) {
+                                PipController.pauseActivePlayback?.invoke()
+                                viewModel.pausePlaybackForPip()
+                            }
+                            PipController.pauseActivePlayback = null
                             (activity as? MainActivity)?.updatePipAvailability(false)
                         }
                     }
