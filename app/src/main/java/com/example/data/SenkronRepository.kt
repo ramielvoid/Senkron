@@ -335,6 +335,8 @@ class SenkronRepository(
                 "sourceType" to (initialMedia?.sourceType?.name ?: VideoSourceType.YOUTUBE.name),
                 "mediaUrl" to (initialMedia?.canonicalUrl ?: ""),
                 "mediaTitle" to (initialMedia?.title ?: ""),
+                "backdropUrl" to initialMedia?.backdropUrl,
+                "posterUrl" to initialMedia?.posterUrl,
                 "mediaHeaders" to (initialMedia?.headers ?: emptyMap()),
                 "isLive" to (initialMedia?.isLive == true),
                 "youtubeId" to initialMedia?.youtubeId,
@@ -911,6 +913,10 @@ class SenkronRepository(
             } else {
                 payload["youtubeId"] = FieldValue.delete()
             }
+            if (media.backdropUrl != null) payload["backdropUrl"] = media.backdropUrl
+            else payload["backdropUrl"] = FieldValue.delete()
+            if (media.posterUrl != null) payload["posterUrl"] = media.posterUrl
+            else payload["posterUrl"] = FieldValue.delete()
             db.collection("rooms").document(room.id).update(payload).await()
 
             runCatching {
@@ -997,6 +1003,8 @@ class SenkronRepository(
                 "mediaHeaders" to media.headers,
                 "isLive" to media.isLive,
                 "youtubeId" to media.youtubeId,
+                "backdropUrl" to media.backdropUrl,
+                "posterUrl" to media.posterUrl,
                 "visibility" to room.visibility,
                 "memberUids" to memberList,
                 "createdAt" to FieldValue.serverTimestamp()

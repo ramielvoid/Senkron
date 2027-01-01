@@ -12,7 +12,9 @@ data class ParsedMedia(
     val durationSeconds: Long = 0L,
     val description: String? = null,
     val headers: Map<String, String> = emptyMap(),
-    val isLive: Boolean = false
+    val isLive: Boolean = false,
+    val backdropUrl: String? = null,
+    val posterUrl: String? = null
 )
 
 object MediaUrlParser {

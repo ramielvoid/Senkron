@@ -67,6 +67,8 @@ class FilmEkleController(
     var selectedRuntime by mutableStateOf<String?>(null)
     var selectedLanguage by mutableStateOf<String?>(null)
     var selectedTrailerUrl by mutableStateOf<String?>(null)
+    var selectedBackdropUrl by mutableStateOf<String?>(null)
+    private var selectedItemBackdropUrl: String? = null
 
     // Series season/episode state. Only filled from reported metadata; never invented.
     val seasons = mutableStateListOf<NuvioSeason>()
@@ -346,6 +348,7 @@ class FilmEkleController(
         selectedRuntime = null
         selectedLanguage = null
         selectedTrailerUrl = null
+        selectedBackdropUrl = null
         genresJob?.cancel()
         genresJob = scope.launch {
             try {
@@ -356,6 +359,8 @@ class FilmEkleController(
                     selectedRuntime = details.runtimeText
                     selectedLanguage = details.language
                     selectedTrailerUrl = details.trailerUrl
+                    selectedBackdropUrl = details.backdropUrl
+                    selectedItemBackdropUrl = details.backdropUrl
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -373,6 +378,7 @@ class FilmEkleController(
         selectedRuntime = null
         selectedLanguage = null
         selectedTrailerUrl = null
+        selectedBackdropUrl = null
         genresJob?.cancel()
         cancelEpisodes()
         lastAction = null
@@ -536,6 +542,8 @@ class FilmEkleController(
         cancelAutoPick()
         lastAction = null
         selectedEpisode = episode
+        selectedBackdropUrl = episode.stillPath?.takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w780$it" }
+            ?: selectedItemBackdropUrl
     }
 
     fun playEpisode(
@@ -638,6 +646,8 @@ class FilmEkleController(
             FilmSourceCache.sources.addAll(sortedSources)
             FilmSourceCache.currentUrl = stream.url
             FilmSourceCache.baseTitle = baseTitle
+            FilmSourceCache.backdropUrl = selectedBackdropUrl
+            FilmSourceCache.posterUrl = item.posterPath?.let { "https://image.tmdb.org/t/p/w342$it" }
             if (targetEpisode != null) {
                 progressPrefs.edit()
                     .putInt(progressKey(item.id, "season"), targetEpisode.season)
@@ -719,10 +729,14 @@ object FilmSourceCache {
     val sources = mutableListOf<Pair<NuvioScraper, NuvioStream>>()
     var currentUrl: String = ""
     var baseTitle: String = ""
+    var backdropUrl: String? = null
+    var posterUrl: String? = null
 
     fun clear() {
         sources.clear()
         currentUrl = ""
         baseTitle = ""
+        backdropUrl = null
+        posterUrl = null
     }
 }

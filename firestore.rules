@@ -131,6 +131,8 @@ service cloud.firestore {
              data.mediaUrl is string && data.mediaUrl.size() <= 2000 &&
              data.mediaTitle is string && data.mediaTitle.size() <= 160 &&
              isOptionalString(data, 'youtubeId', 32) &&
+             isOptionalString(data, 'backdropUrl', 1000) &&
+             isOptionalString(data, 'posterUrl', 1000) &&
              data.playing is bool &&
              data.positionMs is int && data.positionMs >= 0 && data.positionMs <= 864000000 &&
              (!('durationMs' in data) || (data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 864000000)) &&
@@ -179,6 +181,8 @@ service cloud.firestore {
              data.url is string && data.url.size() >= 1 && data.url.size() <= 2000 &&
              (data.sourceType == 'YOUTUBE' || data.sourceType == 'DIRECT') &&
              isOptionalString(data, 'youtubeId', 32) &&
+             isOptionalString(data, 'backdropUrl', 1000) &&
+             isOptionalString(data, 'posterUrl', 1000) &&
              (data.visibility == 'PRIVATE' || data.visibility == 'PUBLIC') &&
              isValidMemberList(data.memberUids) &&
              (!('mediaHeaders' in data) || (data.mediaHeaders is map && data.mediaHeaders.size() <= 20)) &&
@@ -363,6 +367,7 @@ service cloud.firestore {
              next.updatedByUid == uid &&
              next.diff(room).affectedKeys().hasOnly([
                'sourceType', 'mediaUrl', 'mediaTitle', 'youtubeId',
+               'backdropUrl', 'posterUrl',
                'mediaHeaders', 'isLive',
                'playing', 'positionMs', 'durationMs', 'playbackRate',
                'syncNonce', 'updatedByUid', 'updatedByName', 'updatedAt'
@@ -475,7 +480,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'hostId', 'hostName', 'hostPhotoUrl', 'title', 'description',
                          'roomCode', 'visibility', 'controlMode', 'sourceType', 'mediaUrl',
-                         'mediaTitle', 'youtubeId', 'mediaHeaders', 'isLive', 'playing', 'positionMs', 'durationMs',
+                         'mediaTitle', 'youtubeId', 'backdropUrl', 'posterUrl', 'mediaHeaders', 'isLive', 'playing', 'positionMs', 'durationMs',
                          'playbackRate', 'syncNonce', 'updatedByUid', 'updatedByName',
                          'memberUids', 'memberCount', 'moderatorIds', 'mutedUserIds',
                          'createdAt', 'updatedAt'
@@ -553,7 +558,7 @@ service cloud.firestore {
                          incoming().roomId == roomId &&
                          incoming().addedByUid == request.auth.uid &&
                          incoming().keys().hasAll(['roomId', 'addedByUid', 'addedByName', 'title', 'url', 'sourceType', 'visibility', 'memberUids', 'createdAt']) &&
-                         incoming().keys().hasOnly(['roomId', 'addedByUid', 'addedByName', 'title', 'url', 'sourceType', 'youtubeId', 'mediaHeaders', 'isLive', 'visibility', 'memberUids', 'createdAt']) &&
+                         incoming().keys().hasOnly(['roomId', 'addedByUid', 'addedByName', 'title', 'url', 'sourceType', 'youtubeId', 'backdropUrl', 'posterUrl', 'mediaHeaders', 'isLive', 'visibility', 'memberUids', 'createdAt']) &&
                          isValidQueueItem(incoming()) &&
                          request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
                          incoming().visibility == get(/databases/$(database)/documents/rooms/$(roomId)).data.visibility;

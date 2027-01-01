@@ -84,7 +84,8 @@ data class TmdbDetail(
     val runtimeText: String? = null,
     val language: String? = null,
     val genres: List<String> = emptyList(),
-    val trailerUrl: String? = null
+    val trailerUrl: String? = null,
+    val backdropUrl: String? = null
 )
 
 fun parseNuvioManifest(json: String): NuvioManifest {

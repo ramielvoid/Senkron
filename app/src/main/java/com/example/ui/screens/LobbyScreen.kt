@@ -768,7 +768,10 @@ private fun RoomCard(
 ) {
     val thumbUrl = if (room.sourceTypeEnum == VideoSourceType.YOUTUBE) {
         MediaUrlParser.youtubeThumbnailUrl(room.youtubeId)
-    } else null
+    } else {
+        room.backdropUrl?.takeIf { it.isNotBlank() }
+            ?: room.posterUrl?.takeIf { it.isNotBlank() }
+    }
     val previewPainter = if (LocalInspectionMode.current) {
         painterResource(R.drawable.img_player_placeholder)
     } else null

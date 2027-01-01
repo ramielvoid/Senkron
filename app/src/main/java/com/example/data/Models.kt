@@ -82,6 +82,8 @@ data class Room(
     val mediaHeaders: Map<String, String> = emptyMap(),
     val isLive: Boolean = false,
     val youtubeId: String? = null,
+    val backdropUrl: String? = null,
+    val posterUrl: String? = null,
     val playing: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -171,6 +173,8 @@ data class QueueItem(
     val mediaHeaders: Map<String, String> = emptyMap(),
     val isLive: Boolean = false,
     val youtubeId: String? = null,
+    val backdropUrl: String? = null,
+    val posterUrl: String? = null,
     val visibility: String = RoomVisibility.PRIVATE.name,
     val memberUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null

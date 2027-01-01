@@ -313,7 +313,9 @@ class NuvioSearchService(
                     val langCode = if (spoken.any { it.equals("tr", true) }) "tr" else (root.optString("original_language").ifBlank { item.originalLanguage }.orEmpty())
                     val language = languageNames[langCode] ?: langCode.takeIf { it.isNotBlank() }
                     val trailerUrl = fetchTrailerUrl(item)
-                    TmdbDetail(runtimeText = runtimeText, language = language, genres = genres, trailerUrl = trailerUrl)
+                    val backdropPath = root.optString("backdrop_path").takeIf { it.isNotBlank() }
+                    val backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w780$it" }
+                    TmdbDetail(runtimeText = runtimeText, language = language, genres = genres, trailerUrl = trailerUrl, backdropUrl = backdropUrl)
                 }
             } catch (e: Exception) {
                 TmdbDetail()

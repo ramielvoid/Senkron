@@ -291,11 +291,11 @@ class RoomViewModel(
         setParsedMedia(room, media)
     }
 
-    fun setMediaAndPlay(rawUrl: String, customTitle: String) {
+    fun setMediaAndPlay(rawUrl: String, customTitle: String, backdropUrl: String? = null, posterUrl: String? = null) {
         val parsed = MediaUrlParser.parse(rawUrl, customTitle).getOrElse { err ->
             _events.tryEmit(RoomEvent.ShowMessage(err.message ?: "Geçersiz bağlantı.", isError = true))
             return
-        }
+        }.copy(backdropUrl = backdropUrl, posterUrl = posterUrl)
         playMedia(parsed)
     }
 
@@ -321,7 +321,9 @@ class RoomViewModel(
             title = item.title,
             youtubeId = item.youtubeId,
             headers = item.mediaHeaders,
-            isLive = item.isLive
+            isLive = item.isLive,
+            backdropUrl = item.backdropUrl,
+            posterUrl = item.posterUrl
         )
         setParsedMedia(room, parsed)
         viewModelScope.launch {
@@ -440,7 +442,9 @@ class RoomViewModel(
         val parsed = com.example.data.ParsedMedia(
             sourceType = com.example.data.VideoSourceType.DIRECT,
             canonicalUrl = option.url,
-            title = title
+            title = title,
+            backdropUrl = room.backdropUrl,
+            posterUrl = room.posterUrl
         )
         playMedia(parsed)
     }
@@ -466,7 +470,9 @@ class RoomViewModel(
         val parsed = com.example.data.ParsedMedia(
             sourceType = com.example.data.VideoSourceType.DIRECT,
             canonicalUrl = next.url,
-            title = title
+            title = title,
+            backdropUrl = room.backdropUrl,
+            posterUrl = room.posterUrl
         )
         playMedia(parsed)
     }
@@ -475,12 +481,12 @@ class RoomViewModel(
         _sourceStatusMessage.value = null
     }
 
-    fun addVideoToQueue(rawUrl: String, customTitle: String) {
+    fun addVideoToQueue(rawUrl: String, customTitle: String, backdropUrl: String? = null, posterUrl: String? = null) {
         val room = currentRoom() ?: return
         val parsed = MediaUrlParser.parse(rawUrl, customTitle).getOrElse { err ->
             _events.tryEmit(RoomEvent.ShowMessage(err.message ?: "Geçersiz bağlantı.", isError = true))
             return
-        }
+        }.copy(backdropUrl = backdropUrl, posterUrl = posterUrl)
         viewModelScope.launch {
             _isBusy.value = true
             val result = repository.addToQueue(room, userDisplayName, parsed)

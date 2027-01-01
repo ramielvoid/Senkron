@@ -960,7 +960,7 @@ fun RoomScreen(
                             onDismiss = { showAddVideoSheet = false },
                             onPlayNow = { url, title ->
                                 viewModel.setFilmSources(FilmSourceCache.sources.toList(), FilmSourceCache.currentUrl, FilmSourceCache.baseTitle)
-                                viewModel.setMediaAndPlay(url, title)
+                                viewModel.setMediaAndPlay(url, title, FilmSourceCache.backdropUrl, FilmSourceCache.posterUrl)
                                 showAddVideoSheet = false
                             },
                             onPlayYouTube = { videoId, title ->
@@ -968,7 +968,7 @@ fun RoomScreen(
                                 showAddVideoSheet = false
                             },
                             onAddToQueue = { url, title ->
-                                viewModel.addVideoToQueue(url, title)
+                                viewModel.addVideoToQueue(url, title, FilmSourceCache.backdropUrl, FilmSourceCache.posterUrl)
                                 showAddVideoSheet = false
                             },
                             onPlayLiveNow = { url, title, headers ->
@@ -2478,6 +2478,19 @@ private fun QueuePanel(
                                         .padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    val qThumb = item.backdropUrl?.takeIf { it.isNotBlank() }
+                                        ?: item.posterUrl?.takeIf { it.isNotBlank() }
+                                    if (qThumb != null) {
+                                        AsyncImage(
+                                            model = qThumb,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         SourceTypeBadge(item.sourceTypeEnum)
                                         Spacer(modifier = Modifier.height(4.dp))
