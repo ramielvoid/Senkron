@@ -21,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -292,6 +293,7 @@ fun WebVideoSyncPlayer(
     var localPosMs by remember(targetUrl) { mutableLongStateOf(0L) }
     var localDurMs by remember(targetUrl) { mutableLongStateOf(0L) }
     var sliderPosition by remember(targetUrl) { mutableFloatStateOf(0f) }
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var doubleTapSide by remember { mutableStateOf<DoubleTapSeekSide?>(null) }
     var doubleTapKey by remember { mutableIntStateOf(0) }
@@ -676,6 +678,14 @@ fun WebVideoSyncPlayer(
                     iconSize = 34.dp
                 )
 
+                if (isDraggingSlider) {
+                    val dragPosMs = scrubFraction?.let { (it * localDurMs).toLong() } ?: localPosMs
+                    SeekTimeIndicator(
+                        text = MediaUrlParser.formatDuration(dragPosMs),
+                        modifier = Modifier.align(Alignment.Center).offset(y = (-72).dp)
+                    )
+                }
+
                 // Compact bottom seekbar & utilities hugging the bottom edge
                 Column(
                     modifier = Modifier
@@ -687,8 +697,10 @@ fun WebVideoSyncPlayer(
                         value = sliderPosition,
                         enabled = localDurMs > 0L,
                         onScrubChanged = { fraction ->
+                            scrubFraction = fraction
                             isDraggingSlider = fraction != null
                             if (fraction != null) controlsVisible = true
+                            if (fraction == null) scrubFraction = null
                         },
                         onSeekCommitted = { fraction ->
                             if (localDurMs > 0L) {
