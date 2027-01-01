@@ -386,7 +386,7 @@ fun YouTubeDashPlayer(
         val mediaChanged = progressKey != lastSyncMediaKey
         lastSyncMediaKey = progressKey
         val drift = abs(exoPlayer.currentPosition - targetPos)
-        val keepLocalResume = mediaChanged && targetPos <= 0L && exoPlayer.currentPosition > 2000L
+        val keepLocalResume = !mediaChanged && targetPos <= 0L && exoPlayer.currentPosition > 2000L
         val nowMs = System.currentTimeMillis()
         // Firestore echoes our own seek back; avoid seeking a second time to the estimated position
         // while the first seek is still fetching its target segment.
