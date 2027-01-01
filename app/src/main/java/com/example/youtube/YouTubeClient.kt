@@ -4,6 +4,8 @@ import android.content.Context
 import com.example.Net
 import com.example.data.MediaUrlParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -33,6 +35,12 @@ object YouTubeClient {
 
     @Volatile
     private var appContext: Context? = null
+
+    private data class ResolveCacheEntry(val playback: YouTubePlayback, val cachedAtMs: Long)
+    @Volatile
+    private var resolveCache: ResolveCacheEntry? = null
+    @Volatile
+    private var resolveCacheVideoId: String? = null
 
     fun init(context: Context) {
         if (appContext == null) appContext = context.applicationContext
@@ -69,20 +77,25 @@ object YouTubeClient {
 
     suspend fun trending(): Result<List<YouTubeSearchResult>> = withContext(Dispatchers.IO) {
         runCatching {
-            val errors = mutableListOf<String>()
-            val ytop = runCatching { kotlinx.coroutines.withTimeout(8000L) { trendingFromYtop() } }
-                .getOrElse { e -> errors += "ytop: ${e.message}"; null }
-            if (!ytop.isNullOrEmpty()) {
-                saveTrendingCache(ytop)
-                return@runCatching ytop
-            }
-            errors += "ytop: boş sayfa"
             val cached = loadTrendingCache()
-            if (cached.isNotEmpty()) {
-                android.util.Log.w("YouTubeTrending", "using cached list: ${errors.joinToString("; ")}")
+            val today = todayKey()
+            val lastDate = trendingPrefs()?.getString("date", null)
+            val needFetch = lastDate != today || cached.isEmpty()
+            if (!needFetch) {
                 return@runCatching cached
             }
-            throw IllegalStateException("Trend videolar yüklenemedi: ${errors.joinToString("; ")}")
+            val fresh = runCatching { fetchTrendingFromNewPipe() }.getOrNull()
+            if (fresh.isNullOrEmpty()) {
+                if (cached.isNotEmpty()) {
+                    android.util.Log.w("YouTubeTrending", "fresh list empty, using cache")
+                    return@runCatching cached
+                }
+                throw IllegalStateException("Trend videolar yüklenemedi.")
+            }
+            val merged = mergeTrendingDaily(cached, fresh)
+            saveTrendingCache(merged, today)
+            warmUpAsync(fresh.firstOrNull()?.videoId)
+            return@runCatching merged
         }.recoverCatching { err ->
             val cached = loadTrendingCache()
             if (cached.isNotEmpty()) {
@@ -90,6 +103,20 @@ object YouTubeClient {
                 return@recoverCatching cached
             }
             throw IllegalStateException("Trend videolar yüklenemedi.", err)
+        }
+    }
+
+    fun isTrendingStale(): Boolean {
+        val prefs = trendingPrefs() ?: return true
+        val today = todayKey()
+        return prefs.getString("date", null) != today
+    }
+
+    fun warmUpAsync(videoId: String?) {
+        if (videoId.isNullOrBlank()) return
+        val ctx = appContext ?: return
+        kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+            runCatching { resolve(videoId, ctx) }
         }
     }
 
@@ -120,7 +147,7 @@ object YouTubeClient {
         }.getOrDefault(emptyList())
     }
 
-    private fun saveTrendingCache(list: List<YouTubeSearchResult>) {
+    private fun saveTrendingCache(list: List<YouTubeSearchResult>, date: String = todayKey()) {
         val prefs = trendingPrefs() ?: return
         val arr = org.json.JSONArray()
         list.forEach { item ->
@@ -133,51 +160,51 @@ object YouTubeClient {
             o.put("live", item.isLive)
             arr.put(o)
         }
-        prefs.edit().putString("list", arr.toString()).apply()
+        prefs.edit()
+            .putString("list", arr.toString())
+            .putString("date", date)
+            .apply()
     }
 
-    private fun trendingFromYtop(): List<YouTubeSearchResult> {
-        val request = Request.Builder()
-            .url("https://www.ytop.lt/trending/tr")
-            .header("User-Agent", USER_AGENT)
-            .header("Accept-Language", "tr-TR,tr;q=0.9,en;q=0.8")
-            .build()
-        okHttpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IllegalStateException("ytop trend sayfası açılamadı (${response.code}).")
-            val body = response.body?.string().orEmpty()
-            val results = parseYtopTrending(body)
-            if (results.isEmpty()) throw IllegalStateException("Gaming videosu bulunamadı.")
-            return results
-        }
+    private fun todayKey(): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+            .format(java.util.Date())
+
+    private fun mergeTrendingDaily(existing: List<YouTubeSearchResult>, fresh: List<YouTubeSearchResult>): List<YouTubeSearchResult> {
+        val seen = linkedSetOf<String>()
+        val result = mutableListOf<YouTubeSearchResult>()
+        for (item in fresh) if (seen.add(item.videoId)) result.add(item)
+        for (item in existing) if (seen.add(item.videoId)) result.add(item)
+        return if (result.size > 200) result.take(200) else result
     }
 
-    internal fun parseYtopTrending(html: String): List<YouTubeSearchResult> {
-        val sectionStart = html.indexOf("<h3>Most Popular Gaming</h3>")
-        if (sectionStart < 0) throw IllegalStateException("Gaming bölümü bulunamadı.")
-        val nextHeading = html.indexOf("<h3>", sectionStart + 1)
-        val sectionEnd = if (nextHeading >= 0) nextHeading else html.length
-        val section = html.substring(sectionStart, sectionEnd)
-        val entryRegex = Regex(
-            """<a class="yt-video" href="https://www\.youtube\.com/watch\?v=([A-Za-z0-9_-]{11})">\s*<strong>\s*([^<]+?)\s*</strong></a><br\s*/?>\s*<a class="yt-video" href="https://www\.youtube\.com/watch\?v=\1">([^<]+)</a>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        )
+    private fun fetchTrendingFromNewPipe(): List<YouTubeSearchResult> {
+        val ctx = appContext
+        if (ctx != null) init(ctx)
+        val service = ServiceList.YouTube
+        val kioskList = service.kioskList
+        kioskList.forceContentCountry(org.schabi.newpipe.extractor.localization.ContentCountry("TR"))
+        kioskList.forceLocalization(org.schabi.newpipe.extractor.localization.Localization("tr"))
+        val extractor = kioskList.getExtractorById("trending_gaming", null)
+        extractor.fetchPage()
+        val items = extractor.initialPage.items
         val seen = mutableSetOf<String>()
-        return entryRegex.findAll(section).mapNotNull { match ->
-            val videoId = match.groupValues[1]
-            if (!MediaUrlParser.isSafeYouTubeId(videoId)) return@mapNotNull null
-            val channel = match.groupValues[2].trim().ifBlank { "YouTube" }
-            val title = match.groupValues[3].trim().ifBlank { FALLBACK_VIDEO_TITLE }
-            if (!seen.add(videoId)) return@mapNotNull null
+        return items.mapNotNull { item ->
+            val streamItem = item as? org.schabi.newpipe.extractor.stream.StreamInfoItem ?: return@mapNotNull null
+            val id = runCatching { service.streamLHFactory.getId(streamItem.url) }.getOrNull()
+                ?: return@mapNotNull null
+            if (!MediaUrlParser.isSafeYouTubeId(id)) return@mapNotNull null
+            if (!seen.add(id)) return@mapNotNull null
             YouTubeSearchResult(
-                videoId = videoId,
-                title = title,
-                channel = channel,
-                durationSeconds = 0L,
-                thumbnailUrl = MediaUrlParser.youtubeThumbnailUrl(videoId),
-                url = "https://www.youtube.com/watch?v=$videoId",
-                isLive = false
+                videoId = id,
+                title = streamItem.name.ifBlank { FALLBACK_VIDEO_TITLE },
+                channel = streamItem.uploaderName?.toString()?.trim()?.ifBlank { "YouTube" } ?: "YouTube",
+                durationSeconds = streamItem.duration,
+                thumbnailUrl = streamItem.thumbnails.bestUrl() ?: MediaUrlParser.youtubeThumbnailUrl(id),
+                url = "https://www.youtube.com/watch?v=$id",
+                isLive = streamItem.streamType == org.schabi.newpipe.extractor.stream.StreamType.LIVE_STREAM
             )
-        }.toList()
+        }
     }
 
     suspend fun fetchLinkPreview(videoId: String, force: Boolean = false): Result<YouTubeSearchResult> =
@@ -215,6 +242,13 @@ object YouTubeClient {
         forceRefresh: Boolean = false
     ): Result<YouTubePlayback> = withContext(Dispatchers.IO) {
         init(context)
+        if (!forceRefresh) {
+            val cached = resolveCache
+            if (cached != null && resolveCacheVideoId == videoId &&
+                System.currentTimeMillis() - cached.cachedAtMs < 30_000L) {
+                return@withContext Result.success(cached.playback)
+            }
+        }
         runCatching {
             if (!MediaUrlParser.isSafeYouTubeId(videoId)) {
                 throw IllegalArgumentException("Geçersiz YouTube video kimliği.")
@@ -291,6 +325,9 @@ object YouTubeClient {
         }.recoverCatching { err ->
             if (err is kotlinx.coroutines.CancellationException) throw err
             throw IllegalStateException("Video şu an açılamıyor, tekrar dene", err)
+        }.onSuccess { playback ->
+            resolveCacheVideoId = videoId
+            resolveCache = ResolveCacheEntry(playback, System.currentTimeMillis())
         }
     }
 

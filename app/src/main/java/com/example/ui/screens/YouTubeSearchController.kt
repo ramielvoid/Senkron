@@ -54,7 +54,16 @@ class YouTubeSearchController(
             if (cached.isNotEmpty()) {
                 trendingCache = cached
                 results = cached
+                com.example.youtube.YouTubeClient.warmUpAsync(cached.firstOrNull()?.videoId)
             }
+        }
+        if (trendingCache.isNotEmpty()) {
+            showTrending()
+            if (com.example.youtube.YouTubeClient.isTrendingStale()) {
+                // background daily refresh; do not block the cached list
+                refreshTrendingSilently()
+            }
+            return
         }
         if (trendingLoaded) {
             showTrending()
@@ -92,6 +101,7 @@ class YouTubeSearchController(
                     .onSuccess { list ->
                         results = list.distinctBy { it.videoId }
                         searchError = if (list.isEmpty()) "Sonuç bulunamadı." else null
+                        com.example.youtube.YouTubeClient.warmUpAsync(list.firstOrNull()?.videoId)
                     }
                     .onFailure { err ->
                         results = emptyList()
@@ -117,6 +127,34 @@ class YouTubeSearchController(
 
     fun refresh() {
         if (isTrending && query.isBlank()) loadTrending(force = true) else search()
+    }
+
+    fun refreshTrendingSilently() {
+        val token = ++searchToken
+        scope.launch {
+            try {
+                val outcome = try {
+                    trendingProvider()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Result.failure(e)
+                }
+                if (token != searchToken) return@launch
+                outcome.onSuccess { list ->
+                    val unique = list.distinctBy { it.videoId }
+                    trendingCache = unique
+                    trendingLoaded = true
+                    results = unique
+                    searchError = if (unique.isEmpty()) "Trend video bulunamadı." else null
+                    com.example.youtube.YouTubeClient.warmUpAsync(unique.firstOrNull()?.videoId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // keep cached list on failure
+            }
+        }
     }
 
     fun loadTrending(force: Boolean = false) {
@@ -145,6 +183,7 @@ class YouTubeSearchController(
                         trendingLoaded = true
                         results = unique
                         searchError = if (unique.isEmpty()) "Trend video bulunamadı." else null
+                        com.example.youtube.YouTubeClient.warmUpAsync(unique.firstOrNull()?.videoId)
                     }
                     .onFailure { err ->
                         if (trendingCache.isNotEmpty()) {
