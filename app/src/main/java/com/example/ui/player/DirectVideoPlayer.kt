@@ -12,6 +12,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -131,6 +132,7 @@ fun DirectVideoPlayer(
     var localDurMs by remember { mutableLongStateOf(0L) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderPosition by remember { mutableFloatStateOf(0f) }
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
     var seekLockUntilMs by remember { mutableLongStateOf(0L) }
     var lastLoadedUrl by remember { mutableStateOf("") }
     var lastValidPosMs by remember { mutableLongStateOf(0L) }
@@ -562,6 +564,15 @@ fun DirectVideoPlayer(
                     iconSize = 34.dp
                 )
 
+                if (isDraggingSlider) {
+                    val dragDurMs = if (localDurMs > 0L) localDurMs else room.durationMs
+                    val dragPosMs = scrubFraction?.let { (it * dragDurMs).toLong() } ?: localPosMs
+                    SeekTimeIndicator(
+                        text = MediaUrlParser.formatDuration(dragPosMs),
+                        modifier = Modifier.align(Alignment.Center).offset(y = (-72).dp)
+                    )
+                }
+
                 val effectiveDurMs = if (localDurMs > 0L) localDurMs else room.durationMs
 
                 // Bottom seekbar & utilities (isolated scrub state so dragging never recomposes PlayerView)
@@ -584,7 +595,9 @@ fun DirectVideoPlayer(
                             isDraggingSlider = dragging
                         }
                         if (dragging) controlsVisible = true
+                        if (!dragging) scrubFraction = null
                     },
+                    onScrubFractionChanged = { fraction -> scrubFraction = fraction },
                     onSeekCommitted = { fraction ->
                         if (canControl && effectiveDurMs > 0L) {
                             val target = (fraction * effectiveDurMs).toLong().coerceIn(0L, effectiveDurMs)
@@ -768,6 +781,7 @@ private fun DirectBottomControlBar(
     resizeMode: Int,
     onCycleResize: () -> Unit,
     onDraggingChanged: (Boolean) -> Unit,
+    onScrubFractionChanged: (Float?) -> Unit = {},
     onSeekCommitted: (Float) -> Unit,
     onToggleSubtitles: () -> Unit,
     onMoreClick: () -> Unit,
@@ -787,6 +801,7 @@ private fun DirectBottomControlBar(
                     val wasDragging = scrubFraction != null
                     val nowDragging = fraction != null
                     scrubFraction = fraction
+                    onScrubFractionChanged(fraction)
                     if (wasDragging != nowDragging) {
                         onDraggingChanged(nowDragging)
                     }
