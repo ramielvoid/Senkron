@@ -368,9 +368,11 @@ private fun FilmDetailView(
 ) {
     val colors = MaterialTheme.colorScheme
     val showTrailer = remember { mutableStateOf(false) }
+    val trailerFullscreen = remember { mutableStateOf(false) }
     val hasManifest = controller.manifest?.scrapers?.isNotEmpty() == true
     Column(modifier = Modifier.fillMaxSize()) {
         // Top bar: back arrow + title
+        if (!trailerFullscreen.value) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -389,56 +391,89 @@ private fun FilmDetailView(
                 modifier = Modifier.weight(1f)
             )
         }
+        }
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 28.dp)
+                .then(if (trailerFullscreen.value) Modifier else Modifier.verticalScroll(rememberScrollState()))
+                .padding(bottom = if (trailerFullscreen.value) 0.dp else 28.dp)
         ) {
             if (showTrailer.value && !controller.selectedTrailerUrl.isNullOrBlank()) {
                 val trailerUrl = controller.selectedTrailerUrl!!
-                val trailerRoom = remember(trailerUrl) {
-                    Room(
-                        sourceType = VideoSourceType.YOUTUBE.name,
-                        mediaUrl = trailerUrl,
-                        mediaTitle = "${item.title} Fragman",
-                        youtubeId = MediaUrlParser.extractYouTubeId(trailerUrl),
-                        playing = true
+                val trailerRoomState = remember(trailerUrl) {
+                    mutableStateOf(
+                        Room(
+                            sourceType = VideoSourceType.YOUTUBE.name,
+                            mediaUrl = trailerUrl,
+                            mediaTitle = "${item.title} Fragman",
+                            youtubeId = MediaUrlParser.extractYouTubeId(trailerUrl),
+                            playing = true
+                        )
                     )
                 }
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                        .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF0B0E14))
+                    modifier = if (trailerFullscreen.value) {
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF0B0E14))
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF0B0E14))
+                    }
                 ) {
                     YouTubeDashPlayer(
-                        room = trailerRoom,
-                        canControl = false,
-                        isFullscreen = false,
+                        room = trailerRoomState.value,
+                        canControl = true,
+                        isFullscreen = trailerFullscreen.value,
                         subtitlesEnabled = false,
                         onToggleSubtitles = {},
-                        onToggleFullscreen = {},
-                        onTogglePlayPause = {},
-                        onSeekTo = {},
-                        onProgress = { _, _ -> },
+                        onToggleFullscreen = { trailerFullscreen.value = !trailerFullscreen.value },
+                        onTogglePlayPause = { pos ->
+                            val r = trailerRoomState.value
+                            trailerRoomState.value = r.copy(
+                                playing = !r.playing,
+                                positionMs = pos,
+                                syncNonce = r.syncNonce + 1,
+                                updatedAt = null
+                            )
+                        },
+                        onSeekTo = { pos ->
+                            val r = trailerRoomState.value
+                            trailerRoomState.value = r.copy(
+                                positionMs = pos,
+                                syncNonce = r.syncNonce + 1,
+                                updatedAt = null
+                            )
+                        },
+                        onProgress = { pos, dur ->
+                            val r = trailerRoomState.value
+                            if (dur > 0L && r.durationMs != dur) {
+                                trailerRoomState.value = r.copy(durationMs = dur)
+                            }
+                        },
+                        persistProgress = false,
                         modifier = Modifier.fillMaxSize()
                     )
-                    IconButton(
-                        onClick = { showTrailer.value = false },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .background(Color(0x80000000), CircleShape)
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Kapat", tint = Color.White)
+                    if (!trailerFullscreen.value) {
+                        IconButton(
+                            onClick = { showTrailer.value = false; trailerFullscreen.value = false },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp)
+                                .background(Color(0x80000000), CircleShape)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Kapat", tint = Color.White)
+                        }
                     }
                 }
             }
 
+            if (!trailerFullscreen.value) {
             // Hero: poster left, title + badges + genre chips right
             Row(
                 modifier = Modifier
@@ -646,6 +681,7 @@ private fun FilmDetailView(
                         onPlayNow = onPlayNow
                     )
                 }
+            }
             }
         }
     }

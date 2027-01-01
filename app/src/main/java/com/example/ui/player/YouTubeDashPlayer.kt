@@ -122,6 +122,7 @@ fun YouTubeDashPlayer(
     onTogglePlayPause: (positionMs: Long) -> Unit,
     onSeekTo: (positionMs: Long) -> Unit,
     onProgress: (positionMs: Long, durationMs: Long) -> Unit,
+    persistProgress: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -288,7 +289,7 @@ fun YouTubeDashPlayer(
         playbackError = null
 
         val resumePos = if (isNewVideo) {
-            PlaybackProgressStore.resumePositionMs(context, room, progressKey)
+            if (persistProgress) PlaybackProgressStore.resumePositionMs(context, room, progressKey) else 0L
         } else {
             lastValidPosMs.coerceAtLeast(localPosMs).coerceAtLeast(0L)
         }
@@ -431,7 +432,7 @@ fun YouTubeDashPlayer(
                     sliderPosition = (pos.toFloat() / effectiveDur.toFloat()).coerceIn(0f, 1f)
                 }
             }
-            if (pos > 0L && progressKey.isNotBlank() && abs(pos - lastSavedPos) >= 1000L) {
+            if (persistProgress && pos > 0L && progressKey.isNotBlank() && abs(pos - lastSavedPos) >= 1000L) {
                 lastSavedPos = pos
                 PlaybackProgressStore.savePosition(context, progressKey, pos, effectiveDur)
             }
