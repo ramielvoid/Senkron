@@ -215,9 +215,8 @@ Column(
         ) {
             // Top segmented tab switcher: Link Ekle | Film Ekle
             Surface(
-                color = MaterialTheme.colorScheme.background,
+                color = Color.Transparent,
                 shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp)

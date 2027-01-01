@@ -571,7 +571,7 @@ private fun LiveChannelDetail(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
+                    OutlinedButton(
                         onClick = {
                             controller.playSelected { resolvedChannel, stream ->
                                 onPlayNow(stream.url, resolvedChannel.name, stream.headers)
@@ -579,10 +579,7 @@ private fun LiveChannelDetail(
                         },
                         enabled = !isBusy && canPlayImmediately && !controller.isResolving,
                         shape = AddVideoPillShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.onPrimary
-                        ),
+                        border = BorderStroke(1.dp, colors.primary),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
@@ -605,7 +602,7 @@ private fun LiveChannelDetail(
                         },
                         enabled = !isBusy && canPlayImmediately && !controller.isResolving,
                         shape = AddVideoPillShape,
-                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                        border = BorderStroke(1.dp, colors.primary),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
@@ -628,7 +625,7 @@ private fun LiveChannelDetail(
                         },
                         enabled = !isBusy && !controller.isResolving,
                         shape = AddVideoPillShape,
-                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                        border = BorderStroke(1.dp, colors.primary),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)

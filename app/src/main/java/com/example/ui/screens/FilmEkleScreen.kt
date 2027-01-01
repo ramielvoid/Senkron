@@ -541,7 +541,7 @@ private fun FilmDetailView(
                     }
 
                     controller.selectedTrailerUrl?.takeIf { MediaUrlParser.extractYouTubeId(it) != null }?.let { trailer ->
-                        Button(
+                        OutlinedButton(
                             onClick = {
                                 if (showTrailer.value) {
                                     showTrailer.value = false
@@ -551,17 +551,14 @@ private fun FilmDetailView(
                                 }
                             },
                             shape = AddVideoPillShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = TealSync,
-                                contentColor = Color.White
-                            ),
+                            border = BorderStroke(1.dp, TealSync),
                             modifier = Modifier
                                 .fillMaxWidth(0.85f)
                                 .height(50.dp)
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = TealSync, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Fragman", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text("Fragman", color = TealSync, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -601,20 +598,18 @@ private fun FilmDetailView(
                 ) {
                     val hasSeriesEpisode = item.mediaType != "tv" || controller.selectedEpisode != null
                     val canQueueTarget = item.mediaType != "tv" || controller.selectedEpisode != null
-                    Button(
+                    OutlinedButton(
                         onClick = { controller.pickAndPlay(onPlayNow) },
                         enabled = !isBusy && canPlayImmediately && hasSeriesEpisode && !controller.isFindingSource,
                         shape = AddVideoPillShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.onPrimary
-                        ),
+                        border = BorderStroke(1.dp, colors.primary),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
                     ) {
                         Text(
                             text = "Senkronize Oynat",
+                            color = colors.primary,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center,
@@ -626,7 +621,7 @@ private fun FilmDetailView(
                         onClick = { controller.pickAndPlay(onPlayFullscreen) },
                         enabled = !isBusy && canPlayImmediately && hasSeriesEpisode && !controller.isFindingSource,
                         shape = AddVideoPillShape,
-                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                        border = BorderStroke(1.dp, colors.primary),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
@@ -645,7 +640,7 @@ private fun FilmDetailView(
                         onClick = { controller.pickAndQueue(onAddToQueue) },
                         enabled = !isBusy && canQueueTarget && !controller.isFindingSource,
                         shape = AddVideoPillShape,
-                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                        border = BorderStroke(1.dp, colors.primary),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)

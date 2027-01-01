@@ -324,14 +324,11 @@ private fun YouTubeDetailView(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
+                    OutlinedButton(
                         onClick = { onPlayYouTube(item.videoId, displayTitle) },
                         enabled = canPlayImmediately && !isBusy,
                         shape = AddVideoPillShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.onPrimary
-                        ),
+                        border = BorderStroke(1.dp, colors.primary),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
@@ -339,6 +336,7 @@ private fun YouTubeDetailView(
                     ) {
                         Text(
                             text = "Senkronize Oynat",
+                            color = colors.primary,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center,
@@ -350,7 +348,7 @@ private fun YouTubeDetailView(
                         onClick = { onPlayYouTubeFullscreen(item.videoId, displayTitle) },
                         enabled = canPlayImmediately && !isBusy,
                         shape = AddVideoPillShape,
-                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                        border = BorderStroke(1.dp, colors.primary),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
@@ -369,7 +367,7 @@ private fun YouTubeDetailView(
                         onClick = { onAddToQueue("https://www.youtube.com/watch?v=${item.videoId}", displayTitle) },
                         enabled = !isBusy,
                         shape = AddVideoPillShape,
-                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                        border = BorderStroke(1.dp, colors.primary),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
