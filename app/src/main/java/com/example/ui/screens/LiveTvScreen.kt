@@ -587,6 +587,7 @@ private fun LiveChannelDetail(
                     ) {
                         Text(
                             text = "Senkronize Oynat",
+                            color = colors.primary,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center,
