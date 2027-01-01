@@ -277,6 +277,7 @@ private fun buildWebVideoCommandJs(action: String, value: Double = 0.0): String 
 fun WebVideoSyncPlayer(
     room: Room,
     isFullscreen: Boolean,
+    fullscreenLocked: Boolean = false,
     onToggleFullscreen: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -788,13 +789,14 @@ fun WebVideoSyncPlayer(
                         }
 
                         IconButton(
-                            onClick = onToggleFullscreen,
+                            onClick = { if (!fullscreenLocked) onToggleFullscreen() },
+                            enabled = !fullscreenLocked,
                             modifier = Modifier.testTag("web_player_fullscreen_button")
                         ) {
                             Icon(
                                 imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                                 contentDescription = if (isFullscreen) "Tam ekrandan çık" else "Tam ekran",
-                                tint = Color.White,
+                                tint = Color.White.copy(alpha = if (fullscreenLocked) 0.4f else 1f),
                                 modifier = Modifier.size(22.dp)
                             )
                         }
