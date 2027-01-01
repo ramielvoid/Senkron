@@ -186,6 +186,7 @@ fun SenkronSeekBar(
     enabled: Boolean,
     onScrubChanged: ((Float?) -> Unit)? = null,
     onSeekCommitted: (Float) -> Unit,
+    activeColor: Color = if (enabled) CoralPrimary else TealSync.copy(alpha = 0.72f),
     modifier: Modifier = Modifier
 ) {
     var dragFraction by remember { mutableStateOf<Float?>(null) }
@@ -263,7 +264,7 @@ fun SenkronSeekBar(
             val trackTop = centerY - trackHeight / 2f
             val activeWidth = usableWidth * drawFraction
             val thumbCenterX = thumbEdgePaddingPx + activeWidth
-            val activeColor = if (enabled) CoralPrimary else TealSync.copy(alpha = 0.72f)
+            val activeColor = activeColor
             val inactiveColor = Color.White.copy(alpha = 0.28f)
             val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
 

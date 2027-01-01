@@ -96,6 +96,7 @@ import com.example.data.MediaUrlParser
 import com.example.data.Room
 import com.example.ui.components.SenkronSeekBar
 import com.example.ui.theme.CoralPrimary
+import com.example.ui.theme.CoralOnPrimary
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianOverlay
 import com.example.ui.theme.TealSync
@@ -525,7 +526,7 @@ fun YouTubeDashPlayer(
                     Spacer(modifier = Modifier.size(10.dp))
                     Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
                         Surface(
-                            color = MaterialTheme.colorScheme.primary,
+                            color = CoralPrimary,
                             shape = RoundedCornerShape(percent = 50),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(percent = 50))
@@ -543,7 +544,7 @@ fun YouTubeDashPlayer(
                             Text(
                                 text = stringResource(R.string.action_retry),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onPrimary,
+                                color = CoralOnPrimary,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                             )
@@ -881,6 +882,7 @@ private fun YouTubeBottomControlBar(
         SenkronSeekBar(
             value = sliderPosition,
             enabled = canControl && effectiveDurMs > 0L,
+            activeColor = if (canControl) CoralPrimary else TealSync.copy(alpha = 0.72f),
             onScrubChanged = { fraction ->
                 val wasDragging = scrubFraction != null
                 val nowDragging = fraction != null

@@ -104,6 +104,8 @@ class FilmEkleController(
     private var searchJob: Job? = null
     private var searchToken = 0
     private val trendingCache = mutableListOf<TmdbSearchItem>()
+    private val trendingPrefs = context.applicationContext
+        .getSharedPreferences("film_trending_cache", Context.MODE_PRIVATE)
 
     private var autoPickJob: Job? = null
     private var autoPickToken = 0
@@ -180,15 +182,33 @@ class FilmEkleController(
         }
     }
 
-    /** Loads TMDB trending movies (tr-TR); uses the cached list unless [force] is true. */
+    /** Loads TMDB trending movies (tr-TR); shows the disk cache instantly, refreshes in background. */
     fun loadTrending(force: Boolean = false) {
-        beginListLoad(isTrending = true)
-        if (!force && trendingCache.isNotEmpty()) {
-            searchResults.addAll(trendingCache)
+        val diskCache = loadTrendingCache()
+        val cache = if (trendingCache.isNotEmpty()) trendingCache else diskCache
+        if (!force && cache.isNotEmpty()) {
+            searchJob?.cancel()
+            searchJob = null
+            searchToken += 1
+            isTrending = true
             isSearching = false
             searchError = null
+            searchResults.clear()
+            trendingCache.clear()
+            trendingCache.addAll(cache)
+            searchResults.addAll(cache)
+            selected = null
+            selectedGenres.clear()
+            lastAction = null
+            availableSources.clear()
+            cancelAutoPick()
+            cancelEpisodes()
+            if (isTrendingStale()) {
+                refreshTrendingSilently()
+            }
             return
         }
+        beginListLoad(isTrending = true)
         val token = searchToken
         searchJob = scope.launch {
             try {
@@ -197,6 +217,7 @@ class FilmEkleController(
                 trendingCache.clear()
                 trendingCache.addAll(items)
                 searchResults.addAll(items)
+                saveTrendingCache(items)
                 if (items.isEmpty()) searchError = "Trend film bulunamadı"
             } catch (e: CancellationException) {
                 throw e
@@ -207,6 +228,87 @@ class FilmEkleController(
             }
         }
     }
+
+    /** Silently refreshes the trending list in the background, keeping the cached list on failure. */
+    fun refreshTrendingSilently() {
+        val token = ++searchToken
+        searchJob?.cancel()
+        searchJob = null
+        scope.launch {
+            try {
+                val items = withContext(Dispatchers.IO) { searchService.trendingMovies() }
+                if (token != searchToken) return@launch
+                if (items.isEmpty()) return@launch
+                trendingCache.clear()
+                trendingCache.addAll(items)
+                searchResults.clear()
+                searchResults.addAll(items)
+                saveTrendingCache(items)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // keep cached list on failure
+            }
+        }
+    }
+
+    fun isTrendingStale(): Boolean = trendingPrefs.getString("date", null) != todayKey()
+
+    private fun loadTrendingCache(): List<TmdbSearchItem> {
+        val raw = trendingPrefs.getString("list", null) ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                TmdbSearchItem(
+                    id = o.getInt("id"),
+                    title = o.optString("title"),
+                    originalTitle = o.optString("originalTitle").takeIf { it.isNotBlank() },
+                    overview = o.optString("overview").takeIf { it.isNotBlank() },
+                    posterPath = o.optString("posterPath").takeIf { it.isNotBlank() },
+                    backdropPath = o.optString("backdropPath").takeIf { it.isNotBlank() },
+                    releaseDate = o.optString("releaseDate").takeIf { it.isNotBlank() },
+                    mediaType = o.optString("mediaType", "movie"),
+                    voteAverage = o.optDouble("voteAverage", 0.0),
+                    originalLanguage = o.optString("originalLanguage").takeIf { it.isNotBlank() },
+                    genreIds = (o.optJSONArray("genreIds") ?: org.json.JSONArray()).let { a ->
+                        (0 until a.length()).mapNotNull { a.optInt(it).takeIf { id -> id > 0 } }
+                    },
+                    genreNames = (o.optJSONArray("genreNames") ?: org.json.JSONArray()).let { a ->
+                        (0 until a.length()).mapNotNull { a.optString(it).takeIf { s -> s.isNotBlank() } }
+                    }
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveTrendingCache(list: List<TmdbSearchItem>) {
+        val arr = org.json.JSONArray()
+        list.forEach { item ->
+            val o = org.json.JSONObject()
+            o.put("id", item.id)
+            o.put("title", item.title)
+            o.put("originalTitle", item.originalTitle ?: "")
+            o.put("overview", item.overview ?: "")
+            o.put("posterPath", item.posterPath ?: "")
+            o.put("backdropPath", item.backdropPath ?: "")
+            o.put("releaseDate", item.releaseDate ?: "")
+            o.put("mediaType", item.mediaType)
+            o.put("voteAverage", item.voteAverage)
+            o.put("originalLanguage", item.originalLanguage ?: "")
+            val gids = org.json.JSONArray(); item.genreIds.forEach { gids.put(it) }; o.put("genreIds", gids)
+            val gnames = org.json.JSONArray(); item.genreNames.forEach { gnames.put(it) }; o.put("genreNames", gnames)
+            arr.put(o)
+        }
+        trendingPrefs.edit()
+            .putString("list", arr.toString())
+            .putString("date", todayKey())
+            .apply()
+    }
+
+    private fun todayKey(): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+            .format(java.util.Date())
 
     fun refresh() {
         if (query.isBlank()) loadTrending(force = true) else search()
