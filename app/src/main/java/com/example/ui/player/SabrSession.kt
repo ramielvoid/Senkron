@@ -75,12 +75,10 @@ class SabrSession(
 
     fun seek(timeMs: Long) {
         playheadMs.set(timeMs)
-        runBlocking {
-            job?.cancelAndJoin()
-            audioBuffer.reset()
-            videoBuffer.reset()
-            job = scope.launch { collect(timeMs) }
-        }
+        job?.cancel()
+        audioBuffer.reset()
+        videoBuffer.reset()
+        job = scope.launch { collect(timeMs) }
     }
 
     fun updatePosition(timeMs: Long) {
