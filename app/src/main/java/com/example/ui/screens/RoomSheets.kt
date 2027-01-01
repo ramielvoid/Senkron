@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -146,7 +148,11 @@ fun AddVideoSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedTab by remember { mutableStateOf(AddVideoTab.FILM_EKLE) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { AddVideoTab.entries.size })
+    var selectedTab by remember { mutableStateOf(AddVideoTab.entries[0]) }
+    LaunchedEffect(pagerState.currentPage) {
+        selectedTab = AddVideoTab.entries[pagerState.currentPage]
+    }
     var url by remember { mutableStateOf("") }
 
     val filmEkleController = remember(scope, context) {
@@ -210,12 +216,12 @@ Column(
             // Top segmented tab switcher: Link Ekle | Film Ekle
             Surface(
                 color = MaterialTheme.colorScheme.background,
-                shape = AddVideoPillShape,
+                shape = RoundedCornerShape(8.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 48.dp, bottom = 12.dp)
+                    .padding(horizontal = 8.dp)
+                    .padding(top = 64.dp, bottom = 12.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -237,7 +243,7 @@ Column(
                                 .height(48.dp)
                                 .clip(AddVideoPillShape)
                                 .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
-                                .clickable { selectedTab = tab }
+                                .clickable { scope.launch { pagerState.animateScrollToPage(AddVideoTab.entries.indexOf(tab)) } }
                                 .testTag("add_video_tab_${tab.name.lowercase()}")
                             ,
                             contentAlignment = Alignment.Center
@@ -265,54 +271,50 @@ Column(
                 }
             }
 
-            if (selectedTab == AddVideoTab.LINK_EKLE) {
-                LinkEkleTabContent(
-                    url = url,
-                    onUrlChange = { url = it },
-                    canPlayImmediately = canPlayImmediately,
-                    isBusy = isBusy,
-                    onPlayNow = onPlayNow,
-                    onAddToQueue = onAddToQueue,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
-            } else if (selectedTab == AddVideoTab.FILM_EKLE) {
-                FilmEkleTabContent(
-                    controller = filmEkleController,
-                    canPlayImmediately = canPlayImmediately,
-                    isBusy = isBusy,
-                    onPlayNow = onPlayNow,
-                    onPlayFullscreen = onPlayFullscreen,
-                    onAddToQueue = onAddToQueue,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
-            } else if (selectedTab == AddVideoTab.LIVE_TV) {
-                LiveTvTabContent(
-                    controller = liveTvController,
-                    canPlayImmediately = canPlayImmediately,
-                    isBusy = isBusy,
-                    onPlayNow = onPlayLiveNow,
-                    onPlayFullscreen = onPlayLiveFullscreen,
-                    onAddToQueue = onAddLiveToQueue,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
-            } else {
-                YouTubeSearchTabContent(
-                    controller = youtubeSearchController,
-                    canPlayImmediately = canPlayImmediately,
-                    isBusy = isBusy,
-                    onPlayYouTube = onPlayYouTube,
-                    onPlayYouTubeFullscreen = onPlayYouTubeFullscreen,
-                    onAddToQueue = onAddToQueue,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) { page ->
+                when (AddVideoTab.entries[page]) {
+                    AddVideoTab.LINK_EKLE -> LinkEkleTabContent(
+                        url = url,
+                        onUrlChange = { url = it },
+                        canPlayImmediately = canPlayImmediately,
+                        isBusy = isBusy,
+                        onPlayNow = onPlayNow,
+                        onAddToQueue = onAddToQueue,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    AddVideoTab.FILM_EKLE -> FilmEkleTabContent(
+                        controller = filmEkleController,
+                        canPlayImmediately = canPlayImmediately,
+                        isBusy = isBusy,
+                        onPlayNow = onPlayNow,
+                        onPlayFullscreen = onPlayFullscreen,
+                        onAddToQueue = onAddToQueue,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    AddVideoTab.LIVE_TV -> LiveTvTabContent(
+                        controller = liveTvController,
+                        canPlayImmediately = canPlayImmediately,
+                        isBusy = isBusy,
+                        onPlayNow = onPlayLiveNow,
+                        onPlayFullscreen = onPlayLiveFullscreen,
+                        onAddToQueue = onAddLiveToQueue,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    AddVideoTab.YOUTUBE -> YouTubeSearchTabContent(
+                        controller = youtubeSearchController,
+                        canPlayImmediately = canPlayImmediately,
+                        isBusy = isBusy,
+                        onPlayYouTube = onPlayYouTube,
+                        onPlayYouTubeFullscreen = onPlayYouTubeFullscreen,
+                        onAddToQueue = onAddToQueue,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
     }
