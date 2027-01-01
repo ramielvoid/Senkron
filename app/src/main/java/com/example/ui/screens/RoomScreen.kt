@@ -962,6 +962,10 @@ fun RoomScreen(
                                 viewModel.setMediaAndPlay(url, title)
                                 showAddVideoSheet = false
                             },
+                            onPlayYouTube = { videoId, title ->
+                                viewModel.playYouTubeVideo(videoId, title)
+                                showAddVideoSheet = false
+                            },
                             onAddToQueue = { url, title ->
                                 viewModel.addVideoToQueue(url, title)
                                 showAddVideoSheet = false

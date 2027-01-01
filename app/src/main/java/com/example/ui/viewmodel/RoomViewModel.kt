@@ -282,17 +282,36 @@ class RoomViewModel(
         }
     }
 
-    fun setMediaAndPlay(rawUrl: String, customTitle: String) {
+    fun playMedia(media: ParsedMedia) {
         val room = currentRoom() ?: return
         if (!room.canControl(currentUserId)) {
             _events.tryEmit(RoomEvent.ShowMessage("Video değiştirme yetkisi kurucu ve moderatörlerde.", isError = true))
             return
         }
+        setParsedMedia(room, media)
+    }
+
+    fun setMediaAndPlay(rawUrl: String, customTitle: String) {
         val parsed = MediaUrlParser.parse(rawUrl, customTitle).getOrElse { err ->
             _events.tryEmit(RoomEvent.ShowMessage(err.message ?: "Geçersiz bağlantı.", isError = true))
             return
         }
-        setParsedMedia(room, parsed)
+        playMedia(parsed)
+    }
+
+    fun playYouTubeVideo(videoId: String, title: String) {
+        if (!MediaUrlParser.isSafeYouTubeId(videoId)) {
+            _events.tryEmit(RoomEvent.ShowMessage("Geçersiz YouTube videosu.", isError = true))
+            return
+        }
+        val cleanTitle = title.trim().ifBlank { "YouTube videosu" }.take(160)
+        val media = ParsedMedia(
+            sourceType = VideoSourceType.YOUTUBE,
+            canonicalUrl = "https://www.youtube.com/watch?v=$videoId",
+            title = cleanTitle,
+            youtubeId = videoId
+        )
+        playMedia(media)
     }
 
     fun playFromQueue(item: QueueItem) {
@@ -423,29 +442,14 @@ class RoomViewModel(
         val title = if (base.isNotBlank()) "$base - ${option.languageLabel}" else room.mediaTitle
         _sourceStatusMessage.value = null
         _currentFilmSourceUrl.value = option.url
-        setMediaAndPlay(room, option.url, title)
-    }
-
-    private fun setMediaAndPlay(room: Room, url: String, title: String) {
         val parsed = com.example.data.ParsedMedia(
             sourceType = com.example.data.VideoSourceType.DIRECT,
-            canonicalUrl = url,
+            canonicalUrl = option.url,
             title = title
         )
-        // Reuse existing setParsedMedia via reflection? call repository directly.
-        viewModelScope.launch {
-            _isBusy.value = true
-            val result = repository.changeMedia(room, parsed, userDisplayName, autoPlay = true)
-            _isBusy.value = false
-            result.onSuccess {
-                _localPositionMs.value = 0L
-                _localDurationMs.value = 0L
-                _events.tryEmit(RoomEvent.ShowMessage("Oynatılıyor: $title"))
-            }.onFailure { err ->
-                _events.tryEmit(RoomEvent.ShowMessage(com.example.data.friendlyFirestoreMessage(err), isError = true))
-            }
-        }
+        playMedia(parsed)
     }
+
 
     fun tryNextFilmSource() {
         val sources = _filmSources.value
@@ -464,7 +468,12 @@ class RoomViewModel(
         val room = currentRoom() ?: return
         val base = _filmBaseTitle.value.ifBlank { room.mediaTitle.substringBefore(" - ").trim() }
         val title = if (base.isNotBlank()) "$base - ${next.languageLabel}" else room.mediaTitle
-        setMediaAndPlay(room, next.url, title)
+        val parsed = com.example.data.ParsedMedia(
+            sourceType = com.example.data.VideoSourceType.DIRECT,
+            canonicalUrl = next.url,
+            title = title
+        )
+        playMedia(parsed)
     }
 
     fun clearSourceStatus() {
