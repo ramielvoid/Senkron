@@ -692,6 +692,46 @@ fun RoomScreen(
                                 )
                             }
 
+                            // Top-left invite button
+                            if (!showFullscreenChat) {
+                                Column(
+                                    horizontalAlignment = Alignment.Start,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout))
+                                        .padding(top = 12.dp, start = 14.dp)
+                                ) {
+                                    Surface(
+                                        color = Color(0x990D1017),
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable { showInviteFriendsSheet = true }
+                                            .testTag("fullscreen_invite_button")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PersonAdd,
+                                                contentDescription = "Davet Et",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Davet Et",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             // Top-right action cluster: Sohbet & Emoji buttons + dropdown reaction tray
                             if (!showFullscreenChat) {
                                 Column(
@@ -733,35 +773,6 @@ fun RoomScreen(
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Text(
                                                     text = "Sohbet",
-                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = Color.White
-                                                )
-                                            }
-                                        }
-
-                                        Surface(
-                                            color = Color(0x990D1017),
-                                            shape = RoundedCornerShape(999.dp),
-                                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .clickable { showInviteFriendsSheet = true }
-                                                .testTag("fullscreen_invite_button")
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.padding(horizontal = 14.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.PersonAdd,
-                                                    contentDescription = "Davet Et",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = "Davet Et",
                                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                                     color = Color.White
                                                 )
