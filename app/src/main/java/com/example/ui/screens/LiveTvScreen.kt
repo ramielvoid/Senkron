@@ -310,6 +310,15 @@ private fun LiveTvChannelListScreen(
             onSearch = { controller.search() }
         )
 
+        if (controller.submittedQuery.isNotBlank()) {
+            AddVideoResultsHeader(
+                title = "Arama Sonuçları",
+                count = visible.size,
+                onRefresh = { controller.search() },
+                refreshEnabled = true
+            )
+        }
+
         if (visible.isEmpty()) {
             LiveTvEmptyMessage(
                 if (controller.submittedQuery.isNotBlank()) "Aranan kanal bulunamadı."
