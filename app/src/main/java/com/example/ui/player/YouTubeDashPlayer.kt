@@ -202,12 +202,7 @@ fun YouTubeDashPlayer(
         isBuffering = true
         playerScope.launch {
             session.seek(targetMs)
-            val source = buildYouTubeMediaSource(context, playback)
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
-            exoPlayer.setMediaSource(source, 0)
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = latestRoom.playing
+            exoPlayer.seekTo(targetMs)
             isPreparing = false
         }
     }
@@ -747,7 +742,7 @@ private const val EXPIRY_SAFETY_MS = 60_000L
 private fun buildYouTubeMediaSource(context: android.content.Context, playback: YouTubePlayback): MediaSource {
     val session = playback.sabrSession
     if (session != null) {
-        val extractors = DefaultExtractorsFactory()
+        val extractors = SabrSeekPosition.extractors(playback.durationMs * 1000L)
         val audioFactory = SabrExoPlayerDataSource.Factory(session.audioBuffer, session.videoBuffer) { _, pos -> session.seek(pos) }.setAudio(true)
         val videoFactory = SabrExoPlayerDataSource.Factory(session.audioBuffer, session.videoBuffer) { _, pos -> session.seek(pos) }.setAudio(false)
         val audioUri = Uri.parse("sabr://${playback.videoId}/audio")

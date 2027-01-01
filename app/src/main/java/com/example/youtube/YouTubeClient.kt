@@ -23,6 +23,11 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
+object YouTubePlaybackDiagnostics {
+    @Volatile
+    var line: String = ""
+}
+
 object YouTubeClient {
 
     const val USER_AGENT =
@@ -324,6 +329,7 @@ object YouTubeClient {
                 "YouTubeResolve",
                 "videoId=$videoId type=$streamType profile=$profileId height=$streamHeight videoUrl=$hasVideoUrl audioUrl=$hasAudioUrl"
             )
+            YouTubePlaybackDiagnostics.line = "$streamType · ${profileId ?: "?"} · ${streamHeight ?: "?"}p"
             when (playable) {
                 is PlayableStream.Direct -> {
                     val audioUrl = playable.audioUrl

@@ -151,6 +151,7 @@ import com.example.ui.components.SourceTypeBadge
 import com.example.ui.components.UserAvatar
 import com.example.ui.player.PipController
 import com.example.ui.player.DirectVideoPlayer
+import com.example.youtube.YouTubePlaybackDiagnostics
 import com.example.ui.player.WebVideoSyncPlayer
 import com.example.ui.player.YouTubeDashPlayer
 import com.example.ui.theme.BorderSubtle
@@ -1070,6 +1071,13 @@ fun RoomScreen(
                                             }
                                         }
                                     }
+                                }
+                                if (YouTubePlaybackDiagnostics.line.isNotBlank()) {
+                                    Text(
+                                        text = YouTubePlaybackDiagnostics.line,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                                 if (filmSources.isEmpty()) {
                                     Text(
