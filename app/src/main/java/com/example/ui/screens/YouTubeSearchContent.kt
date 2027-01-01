@@ -197,12 +197,7 @@ private fun YouTubeSearchView(
                             durationLabel = duration,
                             isLive = item.isLive,
                             onClick = {
-                                val cleanTitle = title
-                                if (controller.isTrending) {
-                                    onPlayYouTube(item.videoId, cleanTitle)
-                                } else {
-                                    controller.select(item)
-                                }
+                                controller.select(item)
                             },
                             testTag = "youtube_result_${item.videoId}"
                         )
