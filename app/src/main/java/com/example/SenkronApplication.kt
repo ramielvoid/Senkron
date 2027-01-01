@@ -15,6 +15,7 @@ class SenkronApplication : Application(), ImageLoaderFactory {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             android.util.Log.e("Senkron", "Uncaught exception on $thread", throwable)
+            android.util.Log.e("Senkron", android.util.Log.getStackTraceString(throwable))
             // Keep the app alive when possible instead of crashing outright.
             runCatching {
                 android.os.Handler(android.os.Looper.getMainLooper()).post {

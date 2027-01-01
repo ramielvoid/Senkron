@@ -54,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -229,11 +230,21 @@ private fun FilmGridCard(
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val year = item.releaseDate?.take(4)?.takeIf { it.length == 4 }
-    val rating = if (item.voteAverage > 0.0) {
-        String.format(java.util.Locale.ROOT, "%.1f", item.voteAverage)
-    } else {
-        null
+    val year = remember(item) { item.releaseDate?.take(4)?.takeIf { it.length == 4 } }
+    val rating = remember(item) {
+        if (item.voteAverage > 0.0) {
+            String.format(java.util.Locale.ROOT, "%.1f", item.voteAverage)
+        } else {
+            null
+        }
+    }
+    val subtitle = remember(item) {
+        buildList {
+            year?.let { add(it) }
+            rating?.let { add("★ $it") }
+            item.genreNames.firstOrNull()?.let { add(it) }
+            languageLabel(item.originalLanguage)?.let { add(it) }
+        }.joinToString(" • ")
     }
     Column(
         modifier = Modifier
@@ -287,15 +298,9 @@ private fun FilmGridCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val subtitleParts = buildList {
-                        year?.let { add(it) }
-                        rating?.let { add("★ $it") }
-                        item.genreNames.firstOrNull()?.let { add(it) }
-                        languageLabel(item.originalLanguage)?.let { add(it) }
-                    }
-                    if (subtitleParts.isNotEmpty()) {
+                    if (subtitle.isNotBlank()) {
                         Text(
-                            text = subtitleParts.joinToString(" • "),
+                            text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.9f),
                             maxLines = 1,
