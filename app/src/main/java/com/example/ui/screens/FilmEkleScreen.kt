@@ -433,6 +433,7 @@ private fun FilmDetailView(
                         room = trailerRoomState.value,
                         canControl = true,
                         isFullscreen = trailerFullscreen.value,
+                        trailerMode = true,
                         subtitlesEnabled = false,
                         onToggleSubtitles = {},
                         onToggleFullscreen = { trailerFullscreen.value = !trailerFullscreen.value },
@@ -462,17 +463,6 @@ private fun FilmDetailView(
                         persistProgress = false,
                         modifier = Modifier.fillMaxSize()
                     )
-                    if (!trailerFullscreen.value) {
-                        IconButton(
-                            onClick = { showTrailer.value = false; trailerFullscreen.value = false },
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(6.dp)
-                                .background(Color(0x80000000), CircleShape)
-                        ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Kapat", tint = Color.White)
-                        }
-                    }
                 }
             }
 
@@ -551,10 +541,23 @@ private fun FilmDetailView(
                     }
 
                     controller.selectedTrailerUrl?.takeIf { MediaUrlParser.extractYouTubeId(it) != null }?.let { trailer ->
-                        OutlinedButton(
-                            onClick = { showTrailer.value = true },
+                        Button(
+                            onClick = {
+                                if (showTrailer.value) {
+                                    showTrailer.value = false
+                                    trailerFullscreen.value = false
+                                } else {
+                                    showTrailer.value = true
+                                }
+                            },
                             shape = AddVideoPillShape,
-                            modifier = Modifier.fillMaxWidth()
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TealSync,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth(0.85f)
+                                .height(50.dp)
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))

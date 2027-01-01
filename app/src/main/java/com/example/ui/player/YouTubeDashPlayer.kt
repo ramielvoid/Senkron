@@ -118,6 +118,7 @@ fun YouTubeDashPlayer(
     canControl: Boolean,
     isFullscreen: Boolean,
     subtitlesEnabled: Boolean,
+    trailerMode: Boolean = false,
     onToggleSubtitles: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onTogglePlayPause: (positionMs: Long) -> Unit,
@@ -608,7 +609,7 @@ fun YouTubeDashPlayer(
                         )
                     )
             ) {
-                if (!isFullscreen) {
+                if (!isFullscreen && !trailerMode) {
                     val heightLabel = if (currentHeight > 0) "$currentHeight" else "1080"
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f),
@@ -670,6 +671,7 @@ fun YouTubeDashPlayer(
                     isMuted = isMuted,
                     isFullscreen = isFullscreen,
                     resizeMode = resizeMode,
+                    trailerMode = trailerMode,
                     onCycleResize = {
                         resizeMode = nextResizeMode(resizeMode)
                         controlsVisible = true
@@ -865,6 +867,7 @@ private fun YouTubeBottomControlBar(
     subtitlesEnabled: Boolean,
     isMuted: Boolean,
     isFullscreen: Boolean,
+    trailerMode: Boolean = false,
     resizeMode: Int,
     onCycleResize: () -> Unit,
     onDraggingChanged: (Boolean) -> Unit,
@@ -907,6 +910,7 @@ private fun YouTubeBottomControlBar(
 
             Spacer(modifier = Modifier.weight(1f))
 
+            if (!trailerMode) {
             IconButton(
                 onClick = onToggleSubtitles,
                 modifier = Modifier.testTag("player_subtitles_button")
@@ -973,6 +977,7 @@ private fun YouTubeBottomControlBar(
                     tint = Color.White,
                     modifier = Modifier.size(22.dp)
                 )
+            }
             }
         }
     }
