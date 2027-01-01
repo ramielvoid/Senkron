@@ -179,6 +179,19 @@ fun AddVideoSheet(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surfaceContainer)
     ) {
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(4.dp)
+                .testTag("add_video_back_button")
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = stringResource(R.string.cd_back),
+                tint = MaterialTheme.colorScheme.onSurface
+            )
+        }
         SheetSoftInputFix()
         // Close button top-right
 Column(
@@ -294,19 +307,6 @@ Column(
                         .weight(1f)
                 )
             }
-        }
-        // Close button (top-right)
-        IconButton(
-            onClick = onDismiss,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Kapat",
-                tint = MaterialTheme.colorScheme.onSurface
-            )
         }
     }
 }
