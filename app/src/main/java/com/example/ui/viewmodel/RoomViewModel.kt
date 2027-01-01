@@ -40,6 +40,7 @@ sealed interface RoomEvent {
     data class ShowMessage(val message: String, val isError: Boolean = false) : RoomEvent
     data class FloatingReaction(val emoji: String, val id: Long) : RoomEvent
     data class NewChatMessage(val message: ChatMessage, val eventId: Long) : RoomEvent
+    data object EnterFullscreen : RoomEvent
 }
 
 class RoomViewModel(
@@ -299,31 +300,31 @@ class RoomViewModel(
         }
     }
 
-    fun playMedia(media: ParsedMedia) {
+    fun playMedia(media: ParsedMedia, autoFullscreen: Boolean = false) {
         val room = currentRoom() ?: return
         if (!room.canControl(currentUserId)) {
             _events.tryEmit(RoomEvent.ShowMessage("Video değiştirme yetkisi kurucu ve moderatörlerde.", isError = true))
             return
         }
-        setParsedMedia(room, media)
+        setParsedMedia(room, media, autoFullscreen)
     }
 
-    fun setMediaAndPlay(rawUrl: String, customTitle: String, backdropUrl: String? = null, posterUrl: String? = null) {
+    fun setMediaAndPlay(rawUrl: String, customTitle: String, backdropUrl: String? = null, posterUrl: String? = null, autoFullscreen: Boolean = false) {
         val parsed = MediaUrlParser.parse(rawUrl, customTitle).getOrElse { err ->
             _events.tryEmit(RoomEvent.ShowMessage(err.message ?: "Geçersiz bağlantı.", isError = true))
             return
         }.copy(backdropUrl = backdropUrl, posterUrl = posterUrl)
-        playMedia(parsed)
+        playMedia(parsed, autoFullscreen)
     }
 
-    fun playYouTubeVideo(videoId: String, title: String) {
+    fun playYouTubeVideo(videoId: String, title: String, autoFullscreen: Boolean = false) {
         if (!MediaUrlParser.isSafeYouTubeId(videoId)) {
             _events.tryEmit(RoomEvent.ShowMessage("Geçersiz YouTube videosu.", isError = true))
             return
         }
         val cleanTitle = title.trim().ifBlank { "YouTube videosu" }.take(160)
         // Use the same parse path as Link Ekle so a YouTube URL is handled like a pasted link.
-        setMediaAndPlay("https://www.youtube.com/watch?v=$videoId", cleanTitle)
+        setMediaAndPlay("https://www.youtube.com/watch?v=$videoId", cleanTitle, autoFullscreen = autoFullscreen)
     }
 
     fun playFromQueue(item: QueueItem) {
@@ -348,7 +349,7 @@ class RoomViewModel(
         }
     }
 
-    private fun setParsedMedia(room: Room, parsed: ParsedMedia) {
+    private fun setParsedMedia(room: Room, parsed: ParsedMedia, autoFullscreen: Boolean = false) {
         viewModelScope.launch {
             _isBusy.value = true
             val result = repository.changeMedia(room, parsed, userDisplayName, autoPlay = true)
@@ -357,13 +358,14 @@ class RoomViewModel(
                 _localPositionMs.value = 0L
                 _localDurationMs.value = 0L
                 _events.tryEmit(RoomEvent.ShowMessage("Oynatılıyor: ${parsed.title}"))
+                if (autoFullscreen) _events.tryEmit(RoomEvent.EnterFullscreen)
             }.onFailure { err ->
                 _events.tryEmit(RoomEvent.ShowMessage(friendlyFirestoreMessage(err), isError = true))
             }
         }
     }
 
-    fun playLiveChannel(url: String, title: String, headers: Map<String, String>) {
+    fun playLiveChannel(url: String, title: String, headers: Map<String, String>, autoFullscreen: Boolean = false) {
         val room = currentRoom() ?: return
         if (!room.canControl(currentUserId)) {
             _events.tryEmit(RoomEvent.ShowMessage("Video değiştirme yetkisi kurucu ve moderatörlere açık.", isError = true))
@@ -382,7 +384,7 @@ class RoomViewModel(
             headers = cleanHeaders,
             isLive = true
         )
-        setParsedMedia(room, parsed)
+        setParsedMedia(room, parsed, autoFullscreen)
     }
 
     fun queueLiveChannel(url: String, title: String, headers: Map<String, String>) {

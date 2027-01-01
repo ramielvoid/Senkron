@@ -373,6 +373,9 @@ fun RoomScreen(
                 is RoomEvent.FloatingReaction -> {
                     activeEmojiBursts = (activeEmojiBursts + EmojiBurstEvent(event.id, event.emoji)).takeLast(6)
                 }
+                is RoomEvent.EnterFullscreen -> {
+                    isFullscreen = true
+                }
                 is RoomEvent.NewChatMessage -> {
                     scope.launch { waterDropPlayer.play() }
                     if (latestIsFullscreen && !latestShowFullscreenChat) {
@@ -1015,8 +1018,7 @@ fun RoomScreen(
                             },
                             onPlayFullscreen = { url, title ->
                                 viewModel.setFilmSources(FilmSourceCache.sources.toList(), FilmSourceCache.currentUrl, FilmSourceCache.baseTitle)
-                                viewModel.setMediaAndPlay(url, title, FilmSourceCache.backdropUrl, FilmSourceCache.posterUrl)
-                                isFullscreen = true
+                                viewModel.setMediaAndPlay(url, title, FilmSourceCache.backdropUrl, FilmSourceCache.posterUrl, autoFullscreen = true)
                                 showAddVideoSheet = false
                             },
                             onPlayYouTube = { videoId, title ->
@@ -1024,8 +1026,7 @@ fun RoomScreen(
                                 showAddVideoSheet = false
                             },
                             onPlayYouTubeFullscreen = { videoId, title ->
-                                viewModel.playYouTubeVideo(videoId, title)
-                                isFullscreen = true
+                                viewModel.playYouTubeVideo(videoId, title, autoFullscreen = true)
                                 showAddVideoSheet = false
                             },
                             onAddToQueue = { url, title ->
@@ -1037,8 +1038,7 @@ fun RoomScreen(
                                 showAddVideoSheet = false
                             },
                             onPlayLiveFullscreen = { url, title, headers ->
-                                viewModel.playLiveChannel(url, title, headers)
-                                isFullscreen = true
+                                viewModel.playLiveChannel(url, title, headers, autoFullscreen = true)
                                 showAddVideoSheet = false
                             },
                             onAddLiveToQueue = { url, title, headers ->
