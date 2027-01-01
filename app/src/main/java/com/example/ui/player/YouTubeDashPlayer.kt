@@ -127,6 +127,7 @@ fun YouTubeDashPlayer(
     isFullscreen: Boolean,
     subtitlesEnabled: Boolean,
     trailerMode: Boolean = false,
+    fullscreenLocked: Boolean = false,
     onToggleSubtitles: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onTogglePlayPause: (positionMs: Long) -> Unit,
@@ -690,6 +691,7 @@ fun YouTubeDashPlayer(
                     isFullscreen = isFullscreen,
                     resizeMode = resizeMode,
                     trailerMode = trailerMode,
+                    fullscreenLocked = fullscreenLocked,
                     onCycleResize = {
                         resizeMode = nextResizeMode(resizeMode)
                         controlsVisible = true
@@ -977,6 +979,7 @@ private fun YouTubeBottomControlBar(
     isMuted: Boolean,
     isFullscreen: Boolean,
     trailerMode: Boolean = false,
+    fullscreenLocked: Boolean = false,
     resizeMode: Int,
     onCycleResize: () -> Unit,
     onDraggingChanged: (Boolean) -> Unit,
@@ -1049,16 +1052,16 @@ private fun YouTubeBottomControlBar(
             }
 
             IconButton(
-                onClick = onToggleFullscreen,
-                enabled = !trailerMode,
+                onClick = { if (!fullscreenLocked && !trailerMode) onToggleFullscreen() },
+                enabled = !trailerMode && !fullscreenLocked,
                 modifier = Modifier
                     .testTag("player_fullscreen_button")
-                    .alpha(if (trailerMode) 0f else 1f)
+                    .alpha(if (trailerMode) 0f else if (fullscreenLocked) 0.4f else 1f)
             ) {
                 Icon(
                     imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                     contentDescription = stringResource(R.string.cd_fullscreen),
-                    tint = Color.White,
+                    tint = Color.White.copy(alpha = if (fullscreenLocked) 0.4f else 1f),
                     modifier = Modifier.size(22.dp)
                 )
             }

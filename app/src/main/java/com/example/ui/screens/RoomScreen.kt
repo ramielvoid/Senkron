@@ -272,6 +272,7 @@ fun RoomScreen(
 
     var currentTab by remember { mutableStateOf(RoomTab.CHAT) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var directFullscreenMode by remember { mutableStateOf(false) }
     var topControlsVisible by remember { mutableStateOf(true) }
     var subtitlesEnabled by remember { mutableStateOf(false) }
     var showFullscreenChat by remember { mutableStateOf(false) }
@@ -310,6 +311,7 @@ fun RoomScreen(
         if (isFullscreen == target) return
         isFullscreen = target
         if (!target) {
+            directFullscreenMode = false
             closeFullscreenOverlays()
             autoFocusFullscreenChat = false
             transientFullscreenMessages = emptyList()
@@ -369,12 +371,19 @@ fun RoomScreen(
         viewModel.events.collect { event ->
             when (event) {
                 is RoomEvent.CloseRoom -> onBack()
-                is RoomEvent.ShowMessage -> snackbarHostState.showSnackbar(event.message)
+                is RoomEvent.ShowMessage -> {
+                    snackbarHostState.showSnackbar(event.message)
+                    if (event.isError && directFullscreenMode) {
+                        directFullscreenMode = false
+                        setFullscreen(false)
+                    }
+                }
                 is RoomEvent.FloatingReaction -> {
                     activeEmojiBursts = (activeEmojiBursts + EmojiBurstEvent(event.id, event.emoji)).takeLast(6)
                 }
                 is RoomEvent.EnterFullscreen -> {
                     isFullscreen = true
+                    // Keep direct-fullscreen mode locked if it was requested.
                 }
                 is RoomEvent.NewChatMessage -> {
                     scope.launch { waterDropPlayer.play() }
@@ -576,7 +585,8 @@ fun RoomScreen(
                                             onBurstFinished = { id ->
                                                 activeEmojiBursts = activeEmojiBursts.filterNot { it.id == id }
                                             },
-                                            onToggleFullscreen = { setFullscreen(!isFullscreen) },
+                                            onToggleFullscreen = { if (!directFullscreenMode) setFullscreen(!isFullscreen) },
+                                            fullscreenLocked = directFullscreenMode,
                                             onTogglePlayPause = { viewModel.togglePlayPause(it) },
                                             onSeekTo = { viewModel.seekTo(it) },
                                             onProgress = { pos, dur -> viewModel.updateLocalProgress(pos, dur) },
@@ -1019,6 +1029,8 @@ fun RoomScreen(
                             onPlayFullscreen = { url, title ->
                                 viewModel.setFilmSources(FilmSourceCache.sources.toList(), FilmSourceCache.currentUrl, FilmSourceCache.baseTitle)
                                 viewModel.setMediaAndPlay(url, title, FilmSourceCache.backdropUrl, FilmSourceCache.posterUrl, autoFullscreen = true)
+                                directFullscreenMode = true
+                                isFullscreen = true
                                 showAddVideoSheet = false
                             },
                             onPlayYouTube = { videoId, title ->
@@ -1027,6 +1039,8 @@ fun RoomScreen(
                             },
                             onPlayYouTubeFullscreen = { videoId, title ->
                                 viewModel.playYouTubeVideo(videoId, title, autoFullscreen = true)
+                                directFullscreenMode = true
+                                isFullscreen = true
                                 showAddVideoSheet = false
                             },
                             onAddToQueue = { url, title ->
@@ -1039,6 +1053,8 @@ fun RoomScreen(
                             },
                             onPlayLiveFullscreen = { url, title, headers ->
                                 viewModel.playLiveChannel(url, title, headers, autoFullscreen = true)
+                                directFullscreenMode = true
+                                isFullscreen = true
                                 showAddVideoSheet = false
                             },
                             onAddLiveToQueue = { url, title, headers ->
@@ -1333,6 +1349,7 @@ private fun RoomVideoViewport(
     room: Room,
     canControl: Boolean,
     isFullscreen: Boolean,
+    fullscreenLocked: Boolean = false,
     subtitlesEnabled: Boolean,
     onToggleSubtitles: () -> Unit,
     emojiBursts: List<EmojiBurstEvent>,
@@ -1415,6 +1432,7 @@ private fun RoomVideoViewport(
                 canControl = canControl,
                 isFullscreen = isFullscreen,
                 subtitlesEnabled = subtitlesEnabled,
+                fullscreenLocked = fullscreenLocked,
                 onToggleSubtitles = onToggleSubtitles,
                 onToggleFullscreen = onToggleFullscreen,
                 onTogglePlayPause = onTogglePlayPause,
@@ -1433,6 +1451,7 @@ private fun RoomVideoViewport(
             WebVideoSyncPlayer(
                 room = room,
                 isFullscreen = isFullscreen,
+                fullscreenLocked = fullscreenLocked,
                 onToggleFullscreen = onToggleFullscreen,
                 modifier = if (isFullscreen) {
                     Modifier.fillMaxSize()
@@ -1448,6 +1467,7 @@ private fun RoomVideoViewport(
                 canControl = canControl,
                 isFullscreen = isFullscreen,
                 subtitlesEnabled = subtitlesEnabled,
+                fullscreenLocked = fullscreenLocked,
                 onToggleSubtitles = onToggleSubtitles,
                 onToggleFullscreen = onToggleFullscreen,
                 onTogglePlayPause = onTogglePlayPause,

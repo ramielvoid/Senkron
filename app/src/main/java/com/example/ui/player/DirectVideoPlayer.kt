@@ -110,6 +110,7 @@ fun DirectVideoPlayer(
     canControl: Boolean,
     isFullscreen: Boolean,
     subtitlesEnabled: Boolean,
+    fullscreenLocked: Boolean = false,
     onToggleSubtitles: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onTogglePlayPause: (positionMs: Long) -> Unit,
@@ -623,6 +624,7 @@ fun DirectVideoPlayer(
                     },
                     onToggleMute = { isMuted = !isMuted },
                     onToggleFullscreen = onToggleFullscreen,
+                    fullscreenLocked = fullscreenLocked,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
@@ -778,6 +780,7 @@ private fun DirectBottomControlBar(
     subtitlesEnabled: Boolean,
     isMuted: Boolean,
     isFullscreen: Boolean,
+    fullscreenLocked: Boolean = false,
     resizeMode: Int,
     onCycleResize: () -> Unit,
     onDraggingChanged: (Boolean) -> Unit,
@@ -847,13 +850,14 @@ private fun DirectBottomControlBar(
             }
 
             IconButton(
-                onClick = onToggleFullscreen,
+                onClick = { if (!fullscreenLocked) onToggleFullscreen() },
+                enabled = !fullscreenLocked,
                 modifier = Modifier.testTag("player_fullscreen_button")
             ) {
                 Icon(
                     imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                     contentDescription = stringResource(R.string.cd_fullscreen),
-                    tint = Color.White,
+                    tint = Color.White.copy(alpha = if (fullscreenLocked) 0.4f else 1f),
                     modifier = Modifier.size(22.dp)
                 )
             }
