@@ -94,6 +94,7 @@ import com.example.data.WatchBuddyProvider
 import com.example.data.WatchBuddyStreamResolver
 import java.net.URLDecoder
 import com.example.ui.components.SenkronSeekBar
+import com.example.ui.player.PipController
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianOverlay
@@ -229,10 +230,15 @@ fun DirectVideoPlayer(
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
+        PipController.pauseActivePlayback = {
+            exoPlayer.playWhenReady = false
+            exoPlayer.pause()
+        }
 
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             exoPlayer.removeListener(listener)
+            if (PipController.pauseActivePlayback != null) PipController.pauseActivePlayback = null
             exoPlayer.release()
         }
     }

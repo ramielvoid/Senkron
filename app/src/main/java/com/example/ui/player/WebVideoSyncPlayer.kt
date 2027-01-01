@@ -76,6 +76,7 @@ import com.example.data.MediaUrlParser
 import com.example.data.Room
 import com.example.data.WebEmbedHelper
 import com.example.ui.components.SenkronSeekBar
+import com.example.ui.player.PipController
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.TealSync
@@ -389,8 +390,13 @@ fun WebVideoSyncPlayer(
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
+        PipController.pauseActivePlayback = {
+            webViewRef?.evaluateJavascript(buildWebVideoCommandJs("pause"), null)
+            isPlaying = false
+        }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            if (PipController.pauseActivePlayback != null) PipController.pauseActivePlayback = null
         }
     }
 

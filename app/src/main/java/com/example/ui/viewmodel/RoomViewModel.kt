@@ -232,6 +232,23 @@ class RoomViewModel(
         }
     }
 
+    fun pausePlaybackForPip() {
+        val room = currentRoom() ?: return
+        if (!room.playing) return
+        if (!room.canControl(currentUserId)) return
+        viewModelScope.launch {
+            repository.updatePlaybackState(
+                roomId = room.id,
+                playing = false,
+                positionMs = _localPositionMs.value,
+                durationMs = _localDurationMs.value.takeIf { it > 0L },
+                playbackRate = room.playbackRate,
+                currentSyncNonce = room.syncNonce,
+                actorName = userDisplayName
+            )
+        }
+    }
+
     fun seekTo(positionMs: Long) {
         val room = currentRoom() ?: return
         if (!room.canControl(currentUserId)) {

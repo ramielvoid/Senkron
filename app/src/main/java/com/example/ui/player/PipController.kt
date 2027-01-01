@@ -25,6 +25,9 @@ object PipController {
     @Volatile
     var stopPlayback: (() -> Unit)? = null
 
+    @Volatile
+    var pauseActivePlayback: (() -> Unit)? = null
+
     val inPip = mutableStateOf(false)
 
     fun toggleFromPip() {
