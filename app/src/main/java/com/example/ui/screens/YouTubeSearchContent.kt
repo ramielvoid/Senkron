@@ -172,7 +172,8 @@ private fun YouTubeSearchView(controller: YouTubeSearchController) {
                 ) {
                     itemsIndexed(
                         items = controller.results,
-                        key = { _, item -> item.videoId }
+                        key = { _, item -> item.videoId },
+                        contentType = { _, _ -> "youtube_card" }
                     ) { _, item ->
                         val title = item.title.trim().ifBlank { "YouTube videosu" }
                         val channel = item.channel.trim()
