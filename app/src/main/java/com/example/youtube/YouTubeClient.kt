@@ -308,9 +308,10 @@ object YouTubeClient {
     }
 
     private val youtubeClientsToTry = listOf(
+        "ANDROID_KIDS",
+        "VISIONOS",
         "ANDROID_VR_NO_AUTH",
         "ANDROID_VR_1_61_48",
-        "VISIONOS",
         "TVHTML5_DOWNGRADED",
         "WEB_REMIX"
     )
@@ -328,6 +329,31 @@ object YouTubeClient {
             true,   // allowProgressive
             true    // allowWebmVideo
         )
+    }
+
+    private fun clientHeaders(clientId: String, base: Map<String, String>): Map<String, String> {
+        val out = base.toMutableMap()
+        if (out.keys.none { it.equals("User-Agent", true) }) {
+            out["User-Agent"] = USER_AGENT
+        }
+        val isTv = clientId.startsWith("TV") || clientId.contains("TVHTML5")
+        if (isTv) {
+            out.putIfAbsent("Origin", "https://www.youtube.com")
+            out.putIfAbsent("Referer", "https://www.youtube.com/")
+            out.putIfAbsent("Sec-Fetch-Mode", "navigate")
+            out.putIfAbsent("Sec-Fetch-Dest", "document")
+        }
+        return out
+    }
+
+    private fun codecScore(codecs: String?): Int {
+        val c = codecs?.lowercase().orEmpty()
+        return when {
+            c.contains("avc1") || c.contains("avc") -> 3
+            c.contains("vp09") || c.contains("vp9") -> 2
+            c.contains("av01") || c.contains("av1") -> 1
+            else -> 0
+        }
     }
 
     private fun probeUrl(url: String, headers: Map<String, String>): Int {
@@ -355,8 +381,12 @@ object YouTubeClient {
                     android.util.Log.w("YouTubeResolve", "prewarm failed", e)
                 }
             }
-            var bestDirectDash: PlayableStream.Direct? = null
-            var bestDirectDashClient: String = ""
+            data class Candidate(
+                val clientId: String,
+                val playable: PlayableStream.Direct,
+                val headers: Map<String, String>
+            )
+            val candidates = mutableListOf<Candidate>()
             var bestProgressive: PlayableStream.Direct? = null
             var bestProgressiveClient: String = ""
             var bestHls: PlayableStream.Hls? = null
@@ -368,16 +398,19 @@ object YouTubeClient {
                         is PlayableStream.Direct -> {
                             val videoUrl = playable.videoUrl
                             val audioUrl = playable.audioUrl
-                            val height = (playable.stream.videoHeight ?: 0).coerceAtMost(1080)
-                            val code = if (!videoUrl.isNullOrBlank()) probeUrl(videoUrl!!, playable.stream.headers) else 0
+                            val heightRaw = playable.stream.videoHeight ?: 0
+                            val headers = clientHeaders(clientId, playable.stream.headers)
+                            val code = if (!videoUrl.isNullOrBlank()) probeUrl(videoUrl!!, headers) else 0
+                            val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: USER_AGENT
                             android.util.Log.d(
                                 "YouTubeResolve",
-                                "videoId=$videoId client=$clientId height=${height}p http=$code videoUrl=${!videoUrl.isNullOrBlank()} audioUrl=${!audioUrl.isNullOrBlank()}"
+                                "videoId=$videoId client=$clientId height=${heightRaw.coerceAtMost(1080)}p http=$code ua=$ua videoUrl=${!videoUrl.isNullOrBlank()} audioUrl=${!audioUrl.isNullOrBlank()}"
                             )
-                            if (!videoUrl.isNullOrBlank() && !audioUrl.isNullOrBlank() && code in 200..299) {
-                                bestDirectDash = playable
-                                bestDirectDashClient = clientId
-                            } else if (!videoUrl.isNullOrBlank() && bestDirectDash == null && bestProgressive == null) {
+                            if (heightRaw > 1080) {
+                                // 1080p cap: skip representations above 1080p.
+                            } else if (!videoUrl.isNullOrBlank() && !audioUrl.isNullOrBlank() && code in 200..299) {
+                                candidates += Candidate(clientId, playable, headers)
+                            } else if (!videoUrl.isNullOrBlank() && bestProgressive == null) {
                                 bestProgressive = playable
                                 bestProgressiveClient = clientId
                             }
@@ -387,7 +420,7 @@ object YouTubeClient {
                                 "YouTubeResolve",
                                 "videoId=$videoId client=$clientId height=${playable.stream.videoHeight}p http=0 hls=true"
                             )
-                            if (bestDirectDash == null && bestProgressive == null && bestHls == null) {
+                            if (bestHls == null) {
                                 bestHls = playable
                                 bestHlsClient = clientId
                             }
@@ -396,20 +429,29 @@ object YouTubeClient {
                             android.util.Log.d("YouTubeResolve", "videoId=$videoId client=$clientId type=other")
                         }
                     }
-                    if (bestDirectDash != null) break
                 } catch (e: Throwable) {
                     android.util.Log.w("YouTubeResolve", "videoId=$videoId client=$clientId failed: ${e.message}")
                 }
             }
+            // Pick best candidate by codec priority avc1 > vp09 > av01, client order on tie.
+            var chosen: Candidate? = null
+            var bestScore = -1
+            for (c in candidates) {
+                val s = codecScore(c.playable.stream.videoCodecs)
+                if (s > bestScore) {
+                    bestScore = s
+                    chosen = c
+                }
+            }
             val subtitlePath = writeSubtitleFile(context, videoId)
             when {
-                bestDirectDash != null -> {
-                    val playable = bestDirectDash!!
-                    val headers = playable.stream.headers
+                chosen != null -> {
+                    val playable = chosen!!.playable
+                    val headers = chosen!!.headers
                     val videoUrl = playable.videoUrl!!
                     val audioUrl = playable.audioUrl!!
-                    val height = (playable.stream.videoHeight ?: 1080).coerceAtMost(1080)
-                    YouTubePlaybackDiagnostics.line = "Direct · $bestDirectDashClient · ${height}p"
+                    val height = (playable.stream.videoHeight ?: 1080).coerceAtMost(1080).let { if (it <= 0) 1080 else it }
+                    YouTubePlaybackDiagnostics.line = "Direct · ${chosen!!.clientId} · ${height}p"
                     YouTubePlayback(
                         videoId = videoId,
                         title = FALLBACK_VIDEO_TITLE,
@@ -430,7 +472,7 @@ object YouTubeClient {
                 }
                 bestProgressive != null -> {
                     val playable = bestProgressive!!
-                    val headers = playable.stream.headers
+                    val headers = clientHeaders(bestProgressiveClient, playable.stream.headers)
                     val videoUrl = playable.videoUrl!!
                     val height = (playable.stream.videoHeight ?: 0).coerceAtMost(1080).let { if (it <= 0) 720 else it }
                     YouTubePlaybackDiagnostics.line = "Progressive · $bestProgressiveClient · ${height}p"
@@ -454,13 +496,14 @@ object YouTubeClient {
                 }
                 bestHls != null -> {
                     val playable = bestHls!!
+                    val headers = clientHeaders(bestHlsClient, playable.stream.headers)
                     YouTubePlaybackDiagnostics.line = "Hls · $bestHlsClient"
                     YouTubePlayback(
                         videoId = videoId,
                         title = FALLBACK_VIDEO_TITLE,
                         durationMs = 0L,
                         expiresAtMs = System.currentTimeMillis() + 3600_000L,
-                        userAgent = USER_AGENT,
+                        userAgent = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: USER_AGENT,
                         height = 0,
                         mpdPath = null,
                         fallbackUrl = playable.url,
@@ -468,7 +511,7 @@ object YouTubeClient {
                         subtitlePath = subtitlePath,
                         subtitleLanguage = "tr",
                         subtitleLabel = "Türkçe",
-                        mediaHeaders = playable.stream.headers,
+                        mediaHeaders = headers,
                         isLive = true
                     )
                 }

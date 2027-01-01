@@ -381,6 +381,18 @@ fun YouTubeDashPlayer(
         }
     }
 
+    // Watchdog: if playback does not become ready within 3s, retry once with a fresh resolve.
+    LaunchedEffect(loadRequest, safeVideoId) {
+        kotlinx.coroutines.delay(3000L)
+        if ((isPreparing || isBuffering) && playbackError == null) {
+            if (!silentRetryUsed) {
+                silentRetryUsed = true
+                android.util.Log.w("YouTubeDash", "watchdog timeout video=$safeVideoId, retrying")
+                requestReload(true)
+            }
+        }
+    }
+
     // When links are about to expire mid-playback, silently refresh before the next failure.
     LaunchedEffect(exoPlayer, currentPlayback, isVideoEnded) {
         while (true) {
