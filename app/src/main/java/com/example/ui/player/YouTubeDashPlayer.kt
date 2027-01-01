@@ -108,6 +108,7 @@ import com.example.ui.theme.ObsidianOverlay
 import com.example.ui.theme.TealSync
 import com.example.youtube.YouTubeClient
 import com.example.youtube.YouTubePlayback
+import com.example.youtube.YouTubeSubtitleCandidate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.io.File
@@ -423,13 +424,18 @@ fun YouTubeDashPlayer(
         exoPlayer.volume = if (isMuted) 0f else 1f
     }
 
+    var selectedSubtitleLanguage by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(currentPlayback) {
+        selectedSubtitleLanguage = currentPlayback?.subtitleLanguage
+    }
+
     // Subtitle toggle drives the Media3 text track selection.
-    LaunchedEffect(exoPlayer, subtitlesEnabled, currentPlayback?.subtitlePath) {
-        val hasSubtitle = currentPlayback?.subtitlePath != null
+    LaunchedEffect(exoPlayer, subtitlesEnabled, currentPlayback?.subtitleCandidates, selectedSubtitleLanguage) {
+        val hasSubtitle = !currentPlayback?.subtitleCandidates.isNullOrEmpty() || currentPlayback?.subtitlePath != null
         val builder = exoPlayer.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !(subtitlesEnabled && hasSubtitle))
         if (subtitlesEnabled && hasSubtitle) {
-            val lang = currentPlayback?.subtitleLanguage ?: "tr"
+            val lang = selectedSubtitleLanguage ?: currentPlayback?.subtitleLanguage ?: "tr"
             builder.setPreferredTextLanguages(lang, "tr", "en")
         }
         exoPlayer.trackSelectionParameters = builder.build()
@@ -758,11 +764,27 @@ fun YouTubeDashPlayer(
                             Icon(Icons.Rounded.ClosedCaption, contentDescription = null, tint = if (subtitlesEnabled) TealSync else Color.White, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("Altyazı", color = Color.White, modifier = Modifier.weight(1f))
+                            val hasSub = !currentPlayback?.subtitleCandidates.isNullOrEmpty() || currentPlayback?.subtitlePath != null
                             Text(
-                                text = if (subtitlesEnabled) "Açık" else "Kapalı",
-                                color = TealSync,
-                                modifier = Modifier.clickable { onToggleSubtitles() }
+                                text = if (!hasSub) "Yok" else if (subtitlesEnabled) "Açık" else "Kapalı",
+                                color = if (hasSub) TealSync else Color.Gray,
+                                modifier = if (hasSub) Modifier.clickable { onToggleSubtitles() } else Modifier
                             )
+                        }
+                        val candidates = currentPlayback?.subtitleCandidates.orEmpty()
+                        if (candidates.size > 1) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                candidates.forEach { c ->
+                                    Text(
+                                        text = c.label,
+                                        color = if (c.languageCode == selectedSubtitleLanguage) TealSync else Color.White,
+                                        modifier = Modifier.clickable {
+                                            selectedSubtitleLanguage = c.languageCode
+                                            if (!subtitlesEnabled) onToggleSubtitles()
+                                        }
+                                    )
+                                }
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.VolumeUp, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
@@ -816,14 +838,20 @@ private fun buildYouTubeMediaSource(context: android.content.Context, playback: 
     val extractors = DefaultExtractorsFactory()
 
     fun subtitleConfigs(builder: MediaItem.Builder) {
-        playback.subtitlePath?.let { path ->
-            val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(File(path)))
-                .setMimeType(MimeTypes.TEXT_VTT)
-                .setLanguage(playback.subtitleLanguage ?: "tr")
-                .setLabel(playback.subtitleLabel ?: "Türkçe")
-                .build()
-            builder.setSubtitleConfigurations(listOf(subConfig))
+        val candidates = playback.subtitleCandidates.ifEmpty {
+            playback.subtitlePath?.let { p ->
+                listOf(YouTubeSubtitleCandidate(playback.subtitleLanguage ?: "tr", playback.subtitleLabel ?: "Türkçe", p))
+            } ?: emptyList()
         }
+        if (candidates.isEmpty()) return
+        val configs = candidates.map { c ->
+            MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(File(c.path)))
+                .setMimeType(MimeTypes.APPLICATION_TTML)
+                .setLanguage(c.languageCode)
+                .setLabel(c.label)
+                .build()
+        }
+        builder.setSubtitleConfigurations(configs)
     }
 
     // DASH manifest generated by NewPipe-style creator: seekable, throttling-resistant.

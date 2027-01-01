@@ -29,7 +29,8 @@ data class YouTubeSearchResult(
 data class YouTubeSubtitleCandidate(
     val languageCode: String,
     val label: String,
-    val url: String
+    val path: String,
+    val url: String = ""
 )
 
 data class YouTubePlayback(
@@ -45,6 +46,7 @@ data class YouTubePlayback(
     val subtitlePath: String?,
     val subtitleLanguage: String?,
     val subtitleLabel: String?,
+    val subtitleCandidates: List<YouTubeSubtitleCandidate> = emptyList(),
     val audioUrl: String? = null,
     val mediaHeaders: Map<String, String> = emptyMap(),
     val isLive: Boolean = false,

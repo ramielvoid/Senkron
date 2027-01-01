@@ -13,6 +13,8 @@ import org.json.JSONObject
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.SubtitlesStream
+import com.example.youtube.YouTubeSubtitleCandidate
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -301,6 +303,63 @@ object YouTubeClient {
             val videoUrl = chosenVideo.content
             val audioUrl = chosenAudio?.content
 
+            // Subtitles: pick Turkish if available, otherwise original language.
+            val subtitles = info.subtitles.orEmpty()
+            val baseSub: SubtitlesStream? = subtitles.firstOrNull { it.languageTag.startsWith("tr", ignoreCase = true) }
+                ?: subtitles.firstOrNull()
+
+            fun downloadSubtitle(url: String, lang: String, label: String): YouTubeSubtitleCandidate? {
+                return try {
+                    val safeLang = lang.replace(Regex("[^a-zA-Z0-9_-]"), "")
+                    val dir = java.io.File(context.cacheDir, "yt_subs")
+                    dir.mkdirs()
+                    val file = java.io.File(dir, "${videoId}_${safeLang}.ttml")
+                    if (!file.exists() || file.length() == 0L) {
+                        val request = okhttp3.Request.Builder()
+                            .url(url)
+                            .header("User-Agent", USER_AGENT)
+                            .build()
+                        okHttpClient.newCall(request).execute().use { response ->
+                            if (!response.isSuccessful) return null
+                            val body = response.body?.string().orEmpty()
+                            if (!body.contains("<tt")) return null
+                            file.writeText(body)
+                        }
+                    }
+                    YouTubeSubtitleCandidate(languageCode = lang, label = label, path = file.absolutePath)
+                } catch (e: Exception) {
+                    null
+                }
+            }
+
+            fun withTlang(url: String, tlang: String): String =
+                if (url.contains("tlang=")) url.replace(Regex("tlang=[^&]*"), "tlang=$tlang") else "$url&tlang=$tlang"
+
+            val subtitleCandidates = mutableListOf<YouTubeSubtitleCandidate>()
+            baseSub?.let { sub ->
+                val isTurkish = sub.languageTag.startsWith("tr", ignoreCase = true)
+                if (isTurkish) {
+                    downloadSubtitle(sub.content, sub.languageTag, sub.displayLanguageName)
+                        ?.let { subtitleCandidates.add(it) }
+                } else {
+                    // translated Turkish version
+                    downloadSubtitle(withTlang(sub.content, "tr"), "tr", "Türkçe (çeviri)")
+                        ?.let { subtitleCandidates.add(0, it) }
+                    // original language
+                    downloadSubtitle(sub.content, sub.languageTag, sub.displayLanguageName)
+                        ?.let { subtitleCandidates.add(it) }
+                }
+            }
+            // Also include any other explicit Turkish subtitle if present and not base
+            subtitles.filter { it.languageTag.startsWith("tr", ignoreCase = true) && it !== baseSub }
+                .forEach { sub ->
+                    downloadSubtitle(sub.content, sub.languageTag, sub.displayLanguageName)
+                        ?.let { subtitleCandidates.add(0, it) }
+                }
+
+            val selectedSubtitle = subtitleCandidates.firstOrNull { it.languageCode.startsWith("tr", ignoreCase = true) }
+                ?: subtitleCandidates.firstOrNull()
+
             YouTubePlaybackDiagnostics.line = "NewPipe · ${height}p"
 
             YouTubePlayback(
@@ -314,9 +373,10 @@ object YouTubeClient {
                 fallbackUrl = videoUrl,
                 fallbackMime = chosenVideo.format?.mimeType ?: "video/mp4",
                 audioUrl = audioUrl,
-                subtitlePath = null,
-                subtitleLanguage = null,
-                subtitleLabel = null,
+                subtitlePath = selectedSubtitle?.path,
+                subtitleLanguage = selectedSubtitle?.languageCode,
+                subtitleLabel = selectedSubtitle?.label,
+                subtitleCandidates = subtitleCandidates,
                 mediaHeaders = emptyMap(),
                 isLive = info.streamType == org.schabi.newpipe.extractor.stream.StreamType.LIVE_STREAM,
                 videoManifestXml = videoManifest,
