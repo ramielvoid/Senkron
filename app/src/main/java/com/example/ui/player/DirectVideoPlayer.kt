@@ -267,6 +267,8 @@ fun DirectVideoPlayer(
             isVideoEnded = false
             playbackError = null
             isBuffering = true
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
             val fallbackUa = WatchBuddyProvider.getClient(context).webBridge?.cachedUserAgent
             val mediaSource = buildSenkronMediaSource(
                 originalRoomUrl = nextUrl,
@@ -300,7 +302,7 @@ fun DirectVideoPlayer(
         val mediaChanged = progressKey != lastSyncMediaKey
         lastSyncMediaKey = progressKey
         val drift = abs(exoPlayer.currentPosition - targetPos)
-        val keepLocalResume = mediaChanged && targetPos <= 0L && exoPlayer.currentPosition > 2000L
+        val keepLocalResume = !mediaChanged && targetPos <= 0L && exoPlayer.currentPosition > 2000L
         // Live HLS streams stay at the live edge; room timeline sync only drives play/pause.
         if (!room.isLive && drift > 1800L && !keepLocalResume) {
             if (targetPos > exoPlayer.bufferedPosition || exoPlayer.playbackState != Player.STATE_READY) {
