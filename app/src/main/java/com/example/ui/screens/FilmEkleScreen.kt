@@ -574,7 +574,7 @@ private fun FilmDetailView(
                         OutlinedButton(
                             onClick = { showTrailer.value = true },
                             shape = AddVideoPillShape,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))

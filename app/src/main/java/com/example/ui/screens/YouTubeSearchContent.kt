@@ -64,7 +64,7 @@ fun YouTubeSearchTabContent(
     Column(modifier = modifier.fillMaxSize()) {
         val selected = controller.selected
         if (selected == null) {
-            YouTubeSearchView(controller)
+            YouTubeSearchView(controller = controller, onPlayYouTube = onPlayYouTube)
         } else {
             YouTubeDetailView(
                 controller = controller,
@@ -79,7 +79,10 @@ fun YouTubeSearchTabContent(
 }
 
 @Composable
-private fun YouTubeSearchView(controller: YouTubeSearchController) {
+private fun YouTubeSearchView(
+    controller: YouTubeSearchController,
+    onPlayYouTube: (videoId: String, title: String) -> Unit
+) {
     val colors = MaterialTheme.colorScheme
     Column(modifier = Modifier.fillMaxSize()) {
         AddVideoSearchRow(
@@ -185,7 +188,15 @@ private fun YouTubeSearchView(controller: YouTubeSearchController) {
                                 ?: MediaUrlParser.youtubeThumbnailUrl(item.videoId),
                             durationLabel = duration,
                             isLive = item.isLive,
-                            onClick = { controller.select(item) },
+                            onClick = {
+                                val cleanTitle = title
+                                if (controller.isTrending) {
+                                    android.util.Log.d("YouTubeKesfet", "Opening ${item.videoId}")
+                                    onPlayYouTube(item.videoId, cleanTitle)
+                                } else {
+                                    controller.select(item)
+                                }
+                            },
                             testTag = "youtube_result_${item.videoId}"
                         )
                     }
