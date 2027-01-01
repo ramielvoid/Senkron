@@ -1,5 +1,6 @@
 package com.example.nuvio
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONObject
 
 data class NuvioScraper(
@@ -63,6 +64,7 @@ data class NuvioEpisode(
 fun episodeFallbackTitle(seriesTitle: String, season: Int, episode: Int): String =
     "$seriesTitle S${season}B$episode"
 
+@Immutable
 data class TmdbSearchItem(
     val id: Int,
     val title: String,
