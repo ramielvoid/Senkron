@@ -136,10 +136,13 @@ fun AddVideoSheet(
     isBusy: Boolean,
     onDismiss: () -> Unit,
     onPlayNow: (url: String, title: String) -> Unit,
+    onPlayFullscreen: (url: String, title: String) -> Unit,
     onAddToQueue: (url: String, title: String) -> Unit,
     onPlayLiveNow: (url: String, title: String, headers: Map<String, String>) -> Unit,
+    onPlayLiveFullscreen: (url: String, title: String, headers: Map<String, String>) -> Unit,
     onAddLiveToQueue: (url: String, title: String, headers: Map<String, String>) -> Unit,
-    onPlayYouTube: (videoId: String, title: String) -> Unit = { _, _ -> }
+    onPlayYouTube: (videoId: String, title: String) -> Unit = { _, _ -> },
+    onPlayYouTubeFullscreen: (videoId: String, title: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -260,6 +263,7 @@ Column(
                     canPlayImmediately = canPlayImmediately,
                     isBusy = isBusy,
                     onPlayNow = onPlayNow,
+                    onPlayFullscreen = onPlayFullscreen,
                     onAddToQueue = onAddToQueue,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -271,6 +275,7 @@ Column(
                     canPlayImmediately = canPlayImmediately,
                     isBusy = isBusy,
                     onPlayNow = onPlayLiveNow,
+                    onPlayFullscreen = onPlayLiveFullscreen,
                     onAddToQueue = onAddLiveToQueue,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -282,6 +287,7 @@ Column(
                     canPlayImmediately = canPlayImmediately,
                     isBusy = isBusy,
                     onPlayYouTube = onPlayYouTube,
+                    onPlayYouTubeFullscreen = onPlayYouTubeFullscreen,
                     onAddToQueue = onAddToQueue,
                     modifier = Modifier
                         .fillMaxWidth()

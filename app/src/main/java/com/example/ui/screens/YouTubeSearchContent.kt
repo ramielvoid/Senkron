@@ -60,6 +60,7 @@ fun YouTubeSearchTabContent(
     canPlayImmediately: Boolean,
     isBusy: Boolean,
     onPlayYouTube: (videoId: String, title: String) -> Unit,
+    onPlayYouTubeFullscreen: (videoId: String, title: String) -> Unit,
     onAddToQueue: (url: String, title: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -78,6 +79,7 @@ fun YouTubeSearchTabContent(
                 canPlayImmediately = canPlayImmediately,
                 isBusy = isBusy,
                 onPlayYouTube = onPlayYouTube,
+                onPlayYouTubeFullscreen = onPlayYouTubeFullscreen,
                 onAddToQueue = onAddToQueue
             )
         }
@@ -219,6 +221,7 @@ private fun YouTubeDetailView(
     canPlayImmediately: Boolean,
     isBusy: Boolean,
     onPlayYouTube: (videoId: String, title: String) -> Unit,
+    onPlayYouTubeFullscreen: (videoId: String, title: String) -> Unit,
     onAddToQueue: (url: String, title: String) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -322,17 +325,58 @@ private fun YouTubeDetailView(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Button(
+                        onClick = { onPlayYouTube(item.videoId, displayTitle) },
+                        enabled = canPlayImmediately && !isBusy,
+                        shape = AddVideoPillShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("youtube_result_play_${item.videoId}")
+                    ) {
+                        Text(
+                            text = "Senkronize Oynat",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { onPlayYouTubeFullscreen(item.videoId, displayTitle) },
+                        enabled = canPlayImmediately && !isBusy,
+                        shape = AddVideoPillShape,
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                    ) {
+                        Text(
+                            text = "Tam Ekran Oynat",
+                            color = colors.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     OutlinedButton(
                         onClick = { onAddToQueue("https://www.youtube.com/watch?v=${item.videoId}", displayTitle) },
                         enabled = !isBusy,
                         shape = AddVideoPillShape,
                         border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .height(50.dp)
                             .testTag("youtube_result_queue_${item.videoId}")
                     ) {
@@ -346,32 +390,6 @@ private fun YouTubeDetailView(
                         Text(
                             text = "Sıraya Ekle",
                             color = colors.primary,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Button(
-                        onClick = { onPlayYouTube(item.videoId, displayTitle) },
-                        enabled = canPlayImmediately && !isBusy,
-                        shape = AddVideoPillShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.onPrimary
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .testTag("youtube_result_play_${item.videoId}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Oynat",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
                         )

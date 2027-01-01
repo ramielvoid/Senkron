@@ -68,6 +68,7 @@ fun LiveTvTabContent(
     canPlayImmediately: Boolean,
     isBusy: Boolean,
     onPlayNow: (url: String, title: String, headers: Map<String, String>) -> Unit,
+    onPlayFullscreen: (url: String, title: String, headers: Map<String, String>) -> Unit,
     onAddToQueue: (url: String, title: String, headers: Map<String, String>) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -96,6 +97,7 @@ fun LiveTvTabContent(
                 canPlayImmediately = canPlayImmediately,
                 isBusy = isBusy,
                 onPlayNow = onPlayNow,
+                onPlayFullscreen = onPlayFullscreen,
                 onAddToQueue = onAddToQueue
             )
 
@@ -421,6 +423,7 @@ private fun LiveChannelDetail(
     canPlayImmediately: Boolean,
     isBusy: Boolean,
     onPlayNow: (url: String, title: String, headers: Map<String, String>) -> Unit,
+    onPlayFullscreen: (url: String, title: String, headers: Map<String, String>) -> Unit,
     onAddToQueue: (url: String, title: String, headers: Map<String, String>) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -553,39 +556,10 @@ private fun LiveChannelDetail(
                     }
                 }
 
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            controller.queueSelected { resolvedChannel, stream ->
-                                onAddToQueue(stream.url, resolvedChannel.name, stream.headers)
-                            }
-                        },
-                        enabled = !isBusy && !controller.isResolving,
-                        shape = AddVideoPillShape,
-                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .testTag("live_queue_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                            contentDescription = null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Sıraya Ekle",
-                            color = colors.primary,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
                     Button(
                         onClick = {
                             controller.playSelected { resolvedChannel, stream ->
@@ -599,18 +573,66 @@ private fun LiveChannelDetail(
                             contentColor = colors.onPrimary
                         ),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .height(50.dp)
                             .testTag("live_play_button")
                     ) {
+                        Text(
+                            text = "Senkronize Oynat",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            controller.playSelected { resolvedChannel, stream ->
+                                onPlayFullscreen(stream.url, resolvedChannel.name, stream.headers)
+                            }
+                        },
+                        enabled = !isBusy && canPlayImmediately && !controller.isResolving,
+                        shape = AddVideoPillShape,
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                    ) {
+                        Text(
+                            text = "Tam Ekran Oynat",
+                            color = colors.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            controller.queueSelected { resolvedChannel, stream ->
+                                onAddToQueue(stream.url, resolvedChannel.name, stream.headers)
+                            }
+                        },
+                        enabled = !isBusy && !controller.isResolving,
+                        shape = AddVideoPillShape,
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("live_queue_button")
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
+                            imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                             contentDescription = null,
+                            tint = colors.primary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Oynat",
+                            text = "Sıraya Ekle",
+                            color = colors.primary,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
                         )

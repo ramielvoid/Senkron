@@ -96,6 +96,7 @@ fun FilmEkleTabContent(
     canPlayImmediately: Boolean,
     isBusy: Boolean,
     onPlayNow: (url: String, title: String) -> Unit,
+    onPlayFullscreen: (url: String, title: String) -> Unit,
     onAddToQueue: (url: String, title: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -128,6 +129,7 @@ fun FilmEkleTabContent(
                 canPlayImmediately = canPlayImmediately,
                 isBusy = isBusy,
                 onPlayNow = onPlayNow,
+                onPlayFullscreen = onPlayFullscreen,
                 onAddToQueue = onAddToQueue
             )
         }
@@ -364,6 +366,7 @@ private fun FilmDetailView(
     canPlayImmediately: Boolean,
     isBusy: Boolean,
     onPlayNow: (url: String, title: String) -> Unit,
+    onPlayFullscreen: (url: String, title: String) -> Unit,
     onAddToQueue: (url: String, title: String) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -589,19 +592,59 @@ private fun FilmDetailView(
                     }
                 }
 
-                FlowRow(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val hasSeriesEpisode = item.mediaType != "tv" || controller.selectedEpisode != null
                     val canQueueTarget = item.mediaType != "tv" || controller.selectedEpisode != null
+                    Button(
+                        onClick = { controller.pickAndPlay(onPlayNow) },
+                        enabled = !isBusy && canPlayImmediately && hasSeriesEpisode && !controller.isFindingSource,
+                        shape = AddVideoPillShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                    ) {
+                        Text(
+                            text = "Senkronize Oynat",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { controller.pickAndPlay(onPlayFullscreen) },
+                        enabled = !isBusy && canPlayImmediately && hasSeriesEpisode && !controller.isFindingSource,
+                        shape = AddVideoPillShape,
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                    ) {
+                        Text(
+                            text = "Tam Ekran Oynat",
+                            color = colors.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     OutlinedButton(
                         onClick = { controller.pickAndQueue(onAddToQueue) },
                         enabled = !isBusy && canQueueTarget && !controller.isFindingSource,
                         shape = AddVideoPillShape,
                         border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .height(50.dp)
                     ) {
                         Icon(
@@ -614,32 +657,6 @@ private fun FilmDetailView(
                         Text(
                             text = "Sıraya Ekle",
                             color = colors.primary,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    val hasSeriesEpisode = item.mediaType != "tv" || controller.selectedEpisode != null
-                    Button(
-                        onClick = { controller.pickAndPlay(onPlayNow) },
-                        enabled = !isBusy && canPlayImmediately && hasSeriesEpisode && !controller.isFindingSource,
-                        shape = AddVideoPillShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.onPrimary
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Oynat",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
                         )

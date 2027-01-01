@@ -739,6 +739,35 @@ fun RoomScreen(
                                             }
                                         }
 
+                                        Surface(
+                                            color = Color(0x990D1017),
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable { showInviteFriendsSheet = true }
+                                                .testTag("fullscreen_invite_button")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 14.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PersonAdd,
+                                                    contentDescription = "Davet Et",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Davet Et",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+
                                         if (!isMuted) {
                                             Surface(
                                                 color = if (showFullscreenEmojiPicker) CoralPrimary else Color(0x990D1017),
@@ -963,8 +992,19 @@ fun RoomScreen(
                                 viewModel.setMediaAndPlay(url, title, FilmSourceCache.backdropUrl, FilmSourceCache.posterUrl)
                                 showAddVideoSheet = false
                             },
+                            onPlayFullscreen = { url, title ->
+                                viewModel.setFilmSources(FilmSourceCache.sources.toList(), FilmSourceCache.currentUrl, FilmSourceCache.baseTitle)
+                                viewModel.setMediaAndPlay(url, title, FilmSourceCache.backdropUrl, FilmSourceCache.posterUrl)
+                                isFullscreen = true
+                                showAddVideoSheet = false
+                            },
                             onPlayYouTube = { videoId, title ->
                                 viewModel.playYouTubeVideo(videoId, title)
+                                showAddVideoSheet = false
+                            },
+                            onPlayYouTubeFullscreen = { videoId, title ->
+                                viewModel.playYouTubeVideo(videoId, title)
+                                isFullscreen = true
                                 showAddVideoSheet = false
                             },
                             onAddToQueue = { url, title ->
@@ -973,6 +1013,11 @@ fun RoomScreen(
                             },
                             onPlayLiveNow = { url, title, headers ->
                                 viewModel.playLiveChannel(url, title, headers)
+                                showAddVideoSheet = false
+                            },
+                            onPlayLiveFullscreen = { url, title, headers ->
+                                viewModel.playLiveChannel(url, title, headers)
+                                isFullscreen = true
                                 showAddVideoSheet = false
                             },
                             onAddLiveToQueue = { url, title, headers ->
