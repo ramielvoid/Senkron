@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -54,8 +55,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,7 +77,11 @@ import com.example.ui.theme.TealSync
 import com.example.nuvio.NuvioEpisode
 import com.example.nuvio.NuvioLanguageFilter
 import com.example.nuvio.NuvioSeason
+import com.example.data.MediaUrlParser
+import com.example.data.Room
+import com.example.data.VideoSourceType
 import com.example.nuvio.TmdbSearchItem
+import com.example.ui.player.YouTubeDashPlayer
 
 // Shared corner shapes for the Add Video panel: pill for controls/chips, 20dp for cards/posters.
 internal val AddVideoPillShape = RoundedCornerShape(percent = 50)
@@ -242,8 +248,6 @@ private fun FilmGridCard(
         buildList {
             year?.let { add(it) }
             rating?.let { add("★ $it") }
-            item.genreNames.firstOrNull()?.let { add(it) }
-            languageLabel(item.originalLanguage)?.let { add(it) }
         }.joinToString(" • ")
     }
     Column(
@@ -339,6 +343,7 @@ private fun FilmDetailView(
     onAddToQueue: (url: String, title: String) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val showTrailer = remember { mutableStateOf(false) }
     val hasManifest = controller.manifest?.scrapers?.isNotEmpty() == true
     Column(modifier = Modifier.fillMaxSize()) {
         // Top bar: back arrow + title
@@ -367,6 +372,49 @@ private fun FilmDetailView(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 28.dp)
         ) {
+            if (showTrailer.value && !controller.selectedTrailerUrl.isNullOrBlank()) {
+                val trailerUrl = controller.selectedTrailerUrl!!
+                val trailerRoom = remember(trailerUrl) {
+                    Room(
+                        sourceType = VideoSourceType.YOUTUBE.name,
+                        mediaUrl = trailerUrl,
+                        mediaTitle = "${item.title} Fragman",
+                        youtubeId = MediaUrlParser.extractYouTubeId(trailerUrl),
+                        playing = true
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF0B0E14))
+                ) {
+                    YouTubeDashPlayer(
+                        room = trailerRoom,
+                        canControl = false,
+                        isFullscreen = false,
+                        subtitlesEnabled = false,
+                        onToggleSubtitles = {},
+                        onToggleFullscreen = {},
+                        onTogglePlayPause = {},
+                        onSeekTo = {},
+                        onProgress = { _, _ -> },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    IconButton(
+                        onClick = { showTrailer.value = false },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .background(Color(0x80000000), CircleShape)
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Kapat", tint = Color.White)
+                    }
+                }
+            }
+
             // Hero: poster left, title + badges + genre chips right
             Row(
                 modifier = Modifier
@@ -426,9 +474,6 @@ private fun FilmDetailView(
                         }
                         controller.selectedRuntime?.let { rt ->
                             MetaBadge(icon = Icons.Rounded.Schedule, text = rt, tint = colors.secondary)
-                        }
-                        controller.selectedLanguage?.let { lang ->
-                            MetaBadge(icon = Icons.Rounded.Language, text = lang, tint = colors.secondary)
                         }
                     }
 
@@ -504,7 +549,7 @@ private fun FilmDetailView(
 
                     controller.selectedTrailerUrl?.let { trailer ->
                         OutlinedButton(
-                            onClick = { onPlayNow(trailer, "${item.title} Fragman") },
+                            onClick = { showTrailer.value = true },
                             shape = AddVideoPillShape,
                             modifier = Modifier.fillMaxWidth()
                         ) {
