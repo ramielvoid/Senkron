@@ -361,7 +361,7 @@ object YouTubeClient {
             }
         }.recoverCatching { err ->
             if (err is kotlinx.coroutines.CancellationException) throw err
-            throw IllegalStateException("YouTube videosu açılamadı. Tekrar dene.", err)
+            throw IllegalStateException("Video açılamadı.", err)
         }
     }
 
