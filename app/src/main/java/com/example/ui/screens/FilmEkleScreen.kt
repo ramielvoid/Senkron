@@ -288,7 +288,7 @@ private fun FilmGridCard(
 
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .fillMaxHeight(0.6f)
                     .background(
@@ -297,38 +297,43 @@ private fun FilmGridCard(
                             1.0f to Color(0xF2000000)
                         )
                     )
-                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+            )
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.55f),
+                            offset = Offset(0f, 1f),
+                            blurRadius = 3f
+                        )
+                    ),
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (subtitle.isNotBlank()) {
                     Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(
                             shadow = Shadow(
                                 color = Color.Black.copy(alpha = 0.55f),
                                 offset = Offset(0f, 1f),
                                 blurRadius = 3f
                             )
                         ),
-                        color = Color.White,
-                        maxLines = 2,
+                        color = Color.White.copy(alpha = 0.85f),
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (subtitle.isNotBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                shadow = Shadow(
-                                    color = Color.Black.copy(alpha = 0.55f),
-                                    offset = Offset(0f, 1f),
-                                    blurRadius = 3f
-                                )
-                            ),
-                            color = Color.White.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
             }
         }
