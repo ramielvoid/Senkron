@@ -56,6 +56,20 @@ object YouTubeClient {
     @Volatile
     private var appContext: Context? = null
 
+    suspend fun prewarm(context: Context) {
+        init(context)
+        if (prewarmed.compareAndSet(false, true)) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val hints = ContentHints(wantVideo = true, sabrFirst = true).withStreamCapabilities(
+                        true, true, true, true, true
+                    )
+                    streams.prewarm(hints)
+                }
+            }
+        }
+    }
+
     private val tokenProvider by lazy {
         WebViewTokenProvider(appContext ?: throw IllegalStateException("YouTubeClient not initialized"))
     }

@@ -38,6 +38,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +63,10 @@ fun YouTubeSearchTabContent(
     onAddToQueue: (url: String, title: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        com.example.youtube.YouTubeClient.prewarm(context)
+    }
     Column(modifier = modifier.fillMaxSize()) {
         val selected = controller.selected
         if (selected == null) {
@@ -191,7 +197,6 @@ private fun YouTubeSearchView(
                             onClick = {
                                 val cleanTitle = title
                                 if (controller.isTrending) {
-                                    android.util.Log.d("YouTubeKesfet", "Opening ${item.videoId}")
                                     onPlayYouTube(item.videoId, cleanTitle)
                                 } else {
                                     controller.select(item)

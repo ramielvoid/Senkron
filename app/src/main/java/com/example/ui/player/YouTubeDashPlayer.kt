@@ -191,6 +191,9 @@ fun YouTubeDashPlayer(
             .apply {
                 playWhenReady = false
                 setSeekParameters(SeekParameters.EXACT)
+                trackSelectionParameters = androidx.media3.common.TrackSelectionParameters.Builder()
+                    .setForceHighestSupportedBitrate(true)
+                    .build()
             }
     }
 
@@ -792,7 +795,7 @@ private fun buildYouTubeMediaSource(context: android.content.Context, playback: 
     }
 
     val videoUrl = playback.fallbackUrl
-        ?: throw IllegalStateException("YouTube akışı bulunamadı.")
+        ?: throw IllegalStateException("YouTube videosu açılamadı. Tekrar dene.")
     val isHls = playback.fallbackMime == "application/x-mpegURL" || videoUrl.contains(".m3u8", ignoreCase = true)
     val mediaItem = if (isHls) {
         builder.setUri(videoUrl).build()
