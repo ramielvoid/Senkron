@@ -294,7 +294,7 @@ private fun FilmGridCard(
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
-                            0.7f to Color(0xF2000000),
+                            0.6f to Color(0xF2000000),
                             1.0f to Color(0xF2000000)
                         )
                     )
