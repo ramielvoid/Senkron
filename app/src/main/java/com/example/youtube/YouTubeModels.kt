@@ -1,6 +1,5 @@
 package com.example.youtube
 
-import com.example.ui.player.SabrSession
 
 data class YouTubeSearchResult(
     val videoId: String,
@@ -49,7 +48,8 @@ data class YouTubePlayback(
     val audioUrl: String? = null,
     val mediaHeaders: Map<String, String> = emptyMap(),
     val isLive: Boolean = false,
-    val sabrSession: SabrSession? = null
+    val videoManifestXml: String? = null,
+    val audioManifestXml: String? = null
 ) {
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
         expiresAtMs <= nowMs
