@@ -209,7 +209,8 @@ private fun FilmSearchView(controller: FilmEkleController) {
                 ) {
                     itemsIndexed(
                         items = controller.searchResults,
-                        key = { index, item -> "${item.mediaType}_${item.id}_$index" }
+                        key = { index, item -> "${item.mediaType}_${item.id}_$index" },
+                        contentType = { _, _ -> "film_card" }
                     ) { _, item ->
                         FilmGridCard(
                             item = item,

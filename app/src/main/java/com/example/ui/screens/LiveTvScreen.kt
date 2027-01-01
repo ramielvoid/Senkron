@@ -334,7 +334,7 @@ private fun LiveChannelGrid(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        items(channels, key = { it.id }) { channel ->
+        items(channels, key = { it.id }, contentType = { "live_card" }) { channel ->
             LiveChannelCard(
                 channel = channel,
                 onClick = { onChannelClick(channel) }
