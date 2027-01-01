@@ -259,7 +259,7 @@ fun YouTubeDashPlayer(
                         requestReload(true)
                     }
                 } else {
-                    playbackError = "Video açılamadı."
+                    playbackError = "Video şu an açılamıyor, tekrar dene"
                 }
             }
         }
@@ -343,7 +343,7 @@ fun YouTubeDashPlayer(
                 isPreparing = false
                 isBuffering = false
                 android.util.Log.e("YouTubeDash", "load failed video=$safeVideoId", err)
-                playbackError = "Video açılamadı."
+                playbackError = "Video şu an açılamıyor, tekrar dene"
             }
         }
         result.onSuccess { playback ->
@@ -759,8 +759,9 @@ private const val EXPIRY_SAFETY_MS = 60_000L
 
 @OptIn(UnstableApi::class)
 private fun buildYouTubeMediaSource(context: android.content.Context, playback: YouTubePlayback): MediaSource {
-    val session = playback.sabrSession ?: throw IllegalStateException("Video açılamadı.")
-    val extractors = SabrSeekPosition.extractors(playback.durationMs * 1000L)
+    val session = playback.sabrSession
+    if (session != null) {
+        val extractors = SabrSeekPosition.extractors(playback.durationMs * 1000L)
         val audioFactory = SabrExoPlayerDataSource.Factory(session.audioBuffer, session.videoBuffer) { _, pos -> session.seek(pos) }.setAudio(true)
         val videoFactory = SabrExoPlayerDataSource.Factory(session.audioBuffer, session.videoBuffer) { _, pos -> session.seek(pos) }.setAudio(false)
         val audioUri = Uri.parse("sabr://${playback.videoId}/audio")
@@ -785,6 +786,53 @@ private fun buildYouTubeMediaSource(context: android.content.Context, playback: 
         val videoSource = ProgressiveMediaSource.Factory(videoFactory, extractors).createMediaSource(videoItem)
         return MergingMediaSource(true, true, videoSource, audioSource)
     }
+
+    val httpFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(playback.userAgent)
+        .setConnectTimeoutMs(15000)
+        .setReadTimeoutMs(20000)
+        .apply {
+            setDefaultRequestProperties(playback.mediaHeaders.filterKeys { it.isNotBlank() })
+        }
+    val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+    val extractors = DefaultExtractorsFactory()
+
+    fun subtitleConfigs(builder: MediaItem.Builder) {
+        playback.subtitlePath?.let { path ->
+            val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(File(path)))
+                .setMimeType(MimeTypes.TEXT_VTT)
+                .setLanguage(playback.subtitleLanguage ?: "tr")
+                .setLabel(playback.subtitleLabel ?: "Türkçe")
+                .build()
+            builder.setSubtitleConfigurations(listOf(subConfig))
+        }
+    }
+
+    val isHls = playback.fallbackMime?.contains("mpegURL", ignoreCase = true) == true ||
+        (playback.fallbackUrl?.contains(".m3u8", ignoreCase = true) == true)
+    if (isHls) {
+        val url = playback.fallbackUrl ?: throw IllegalStateException("Video şu an açılamıyor, tekrar dene")
+        val builder = MediaItem.Builder().setUri(url).setMimeType(MimeTypes.APPLICATION_M3U8)
+        subtitleConfigs(builder)
+        return androidx.media3.exoplayer.hls.HlsMediaSource.Factory(dataSourceFactory).createMediaSource(builder.build())
+    }
+
+    val videoUrl = playback.fallbackUrl ?: throw IllegalStateException("Video şu an açılamıyor, tekrar dene")
+    if (!playback.audioUrl.isNullOrBlank()) {
+        val audioUrl = playback.audioUrl!!
+        val audioItem = MediaItem.Builder().setUri(audioUrl).setMimeType(MimeTypes.AUDIO_MP4).build()
+        val videoBuilder = MediaItem.Builder().setUri(videoUrl).setMimeType(playback.fallbackMime ?: "video/mp4")
+        subtitleConfigs(videoBuilder)
+        val videoItem = videoBuilder.build()
+        val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory, extractors).createMediaSource(audioItem)
+        val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory, extractors).createMediaSource(videoItem)
+        return MergingMediaSource(true, true, videoSource, audioSource)
+    }
+
+    val builder = MediaItem.Builder().setUri(videoUrl).setMimeType(playback.fallbackMime ?: "video/mp4")
+    subtitleConfigs(builder)
+    return ProgressiveMediaSource.Factory(dataSourceFactory, extractors).createMediaSource(builder.build())
+}
 @OptIn(UnstableApi::class)
 @Composable
 private fun YouTubeExoPlayerHost(
