@@ -261,7 +261,7 @@ internal fun AddVideoVideoCard(
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
-                            0.6f to Color(0xF2000000),
+                            0.8f to Color(0xF2000000),
                             1.0f to Color(0xF2000000)
                         )
                     )
