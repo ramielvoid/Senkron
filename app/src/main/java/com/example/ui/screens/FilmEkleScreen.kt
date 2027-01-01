@@ -506,7 +506,7 @@ private fun FilmDetailView(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            controller.selectedGenres.take(5).forEach { genre ->
+                            controller.selectedGenres.take(3).forEach { genre ->
                                 GenreChip(genre)
                             }
                         }
