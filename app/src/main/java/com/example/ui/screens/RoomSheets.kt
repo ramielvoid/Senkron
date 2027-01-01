@@ -137,7 +137,8 @@ fun AddVideoSheet(
     onPlayNow: (url: String, title: String) -> Unit,
     onAddToQueue: (url: String, title: String) -> Unit,
     onPlayLiveNow: (url: String, title: String, headers: Map<String, String>) -> Unit,
-    onAddLiveToQueue: (url: String, title: String, headers: Map<String, String>) -> Unit
+    onAddLiveToQueue: (url: String, title: String, headers: Map<String, String>) -> Unit,
+    onPlayYouTube: (videoId: String, title: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -283,7 +284,7 @@ fun AddVideoSheet(
                     controller = youtubeSearchController,
                     canPlayImmediately = canPlayImmediately,
                     isBusy = isBusy,
-                    onPlayNow = onPlayNow,
+                    onPlayYouTube = onPlayYouTube,
                     onAddToQueue = onAddToQueue,
                     modifier = Modifier
                         .fillMaxWidth()

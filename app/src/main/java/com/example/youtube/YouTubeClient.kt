@@ -70,9 +70,10 @@ object YouTubeClient {
                 YouTubeSearchResult(
                     videoId = item.id,
                     title = item.title.ifBlank { FALLBACK_VIDEO_TITLE },
-                    channel = item.channelName.toString(),
+                    channel = item.channelName?.toString()?.trim()?.ifBlank { "YouTube" } ?: "YouTube",
                     durationSeconds = item.durationSeconds?.toLong() ?: 0L,
-                    thumbnailUrl = item.thumbnail.takeIf { it.isNotBlank() },
+                    thumbnailUrl = item.thumbnail?.takeIf { it.isNotBlank() }
+                        ?: MediaUrlParser.youtubeThumbnailUrl(item.id),
                     url = "https://www.youtube.com/watch?v=${item.id}",
                     isLive = item.isLive
                 )
@@ -104,9 +105,10 @@ object YouTubeClient {
                     YouTubeSearchResult(
                         videoId = item.id,
                         title = item.title.ifBlank { FALLBACK_VIDEO_TITLE },
-                        channel = item.channelName.toString(),
+                        channel = item.channelName?.toString()?.trim()?.ifBlank { "YouTube" } ?: "YouTube",
                         durationSeconds = item.durationSeconds?.toLong() ?: 0L,
-                        thumbnailUrl = item.thumbnail.takeIf { it.isNotBlank() },
+                        thumbnailUrl = item.thumbnail?.takeIf { it.isNotBlank() }
+                            ?: MediaUrlParser.youtubeThumbnailUrl(item.id),
                         url = "https://www.youtube.com/watch?v=${item.id}",
                         isLive = item.isLive
                     )
@@ -140,12 +142,12 @@ object YouTubeClient {
             val seen = mutableSetOf<String>()
             val results = entryRegex.findAll(section).mapNotNull { match ->
                 val videoId = match.groupValues[1]
-                val channel = match.groupValues[2].trim()
-                val title = match.groupValues[3].trim()
+                val channel = match.groupValues[2].trim().ifBlank { "YouTube" }
+                val title = match.groupValues[3].trim().ifBlank { FALLBACK_VIDEO_TITLE }
                 if (!seen.add(videoId)) return@mapNotNull null
                 YouTubeSearchResult(
                     videoId = videoId,
-                    title = title.ifBlank { FALLBACK_VIDEO_TITLE },
+                    title = title,
                     channel = channel,
                     durationSeconds = 0L,
                     thumbnailUrl = MediaUrlParser.youtubeThumbnailUrl(videoId),

@@ -57,7 +57,7 @@ fun YouTubeSearchTabContent(
     controller: YouTubeSearchController,
     canPlayImmediately: Boolean,
     isBusy: Boolean,
-    onPlayNow: (url: String, title: String) -> Unit,
+    onPlayYouTube: (videoId: String, title: String) -> Unit,
     onAddToQueue: (url: String, title: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -71,7 +71,7 @@ fun YouTubeSearchTabContent(
                 item = selected,
                 canPlayImmediately = canPlayImmediately,
                 isBusy = isBusy,
-                onPlayNow = onPlayNow,
+                onPlayYouTube = onPlayYouTube,
                 onAddToQueue = onAddToQueue
             )
         }
@@ -202,7 +202,7 @@ private fun YouTubeDetailView(
     item: YouTubeSearchResult,
     canPlayImmediately: Boolean,
     isBusy: Boolean,
-    onPlayNow: (url: String, title: String) -> Unit,
+    onPlayYouTube: (videoId: String, title: String) -> Unit,
     onAddToQueue: (url: String, title: String) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -311,7 +311,7 @@ private fun YouTubeDetailView(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { onAddToQueue(item.url, displayTitle) },
+                        onClick = { onAddToQueue("https://www.youtube.com/watch?v=${item.videoId}", displayTitle) },
                         enabled = !isBusy,
                         shape = AddVideoPillShape,
                         border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
@@ -336,7 +336,7 @@ private fun YouTubeDetailView(
                     }
 
                     Button(
-                        onClick = { onPlayNow(item.url, displayTitle) },
+                        onClick = { onPlayYouTube(item.videoId, displayTitle) },
                         enabled = canPlayImmediately && !isBusy,
                         shape = AddVideoPillShape,
                         colors = ButtonDefaults.buttonColors(
