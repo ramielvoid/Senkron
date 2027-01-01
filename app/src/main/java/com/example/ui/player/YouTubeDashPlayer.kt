@@ -202,12 +202,26 @@ fun YouTubeDashPlayer(
         android.util.Log.d("YouTubeDash", "sabr seek targetMs=$targetMs")
         val playback = currentPlayback ?: return
         val session = playback.sabrSession ?: return
+        val durationMs = playback.durationMs.coerceAtLeast(1L)
+        val clamped = targetMs.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
         isPreparing = true
         isBuffering = true
         playerScope.launch {
-            session.seek(targetMs)
-            exoPlayer.seekTo(targetMs)
+            session.playheadMs.set(clamped)
+            exoPlayer.seekTo(clamped)
             isPreparing = false
+            val previousPos = lastValidPosMs.coerceAtLeast(0L)
+            kotlinx.coroutines.delay(3000L)
+            if (isBuffering) {
+                android.util.Log.w("YouTubeDash", "seek stall, retrying target=$clamped")
+                exoPlayer.seekTo(clamped)
+                kotlinx.coroutines.delay(3000L)
+                if (isBuffering) {
+                    android.util.Log.e("YouTubeDash", "seek failed target=$clamped")
+                    playbackError = "Sarma başarısız"
+                    exoPlayer.seekTo(previousPos)
+                }
+            }
         }
     }
 
@@ -221,6 +235,7 @@ fun YouTubeDashPlayer(
                         autoRetryCount = 0
                         silentRetryUsed = false
                         isVideoEnded = false
+                        lastValidPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                         val d = exoPlayer.duration.coerceAtLeast(0L)
                         if (d > 0L) localDurMs = d
                     }
