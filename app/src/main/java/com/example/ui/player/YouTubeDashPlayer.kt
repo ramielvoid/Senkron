@@ -178,10 +178,10 @@ fun YouTubeDashPlayer(
         // Buffer aggressively ahead (seek target + ~90s) but start playback after ~1s of media.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 24_000,
-                /* maxBufferMs = */ 90_000,
-                /* bufferForPlaybackMs = */ 1_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+                /* minBufferMs = */ 8_000,
+                /* maxBufferMs = */ 30_000,
+                /* bufferForPlaybackMs = */ 500,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_000
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -193,6 +193,7 @@ fun YouTubeDashPlayer(
                 setSeekParameters(SeekParameters.EXACT)
                 trackSelectionParameters = androidx.media3.common.TrackSelectionParameters.Builder()
                     .setForceHighestSupportedBitrate(true)
+                    .setMaxVideoSize(1080, 1920)
                     .build()
             }
     }
