@@ -569,7 +569,7 @@ fun DirectVideoPlayer(
                     val dragPosMs = scrubFraction?.let { (it * dragDurMs).toLong() } ?: localPosMs
                     SeekTimeIndicator(
                         text = MediaUrlParser.formatDuration(dragPosMs),
-                        modifier = Modifier.align(Alignment.Center).offset(y = (-72).dp)
+                        modifier = Modifier.align(Alignment.Center).offset(y = (-24).dp)
                     )
                 }
 

@@ -673,7 +673,7 @@ fun YouTubeDashPlayer(
                     val dragPosMs = scrubFraction?.let { (it * dragDurMs).toLong() } ?: localPosMs
                     SeekTimeIndicator(
                         text = MediaUrlParser.formatDuration(dragPosMs),
-                        modifier = Modifier.align(Alignment.Center).offset(y = (-72).dp)
+                        modifier = Modifier.align(Alignment.Center).offset(y = (-24).dp)
                     )
                 }
 
@@ -846,7 +846,7 @@ private fun buildYouTubeMediaSource(context: android.content.Context, playback: 
         if (candidates.isEmpty()) return
         val configs = candidates.map { c ->
             MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(File(c.path)))
-                .setMimeType(MimeTypes.APPLICATION_TTML)
+                .setMimeType(c.mimeType)
                 .setLanguage(c.languageCode)
                 .setLabel(c.label)
                 .build()

@@ -30,7 +30,8 @@ data class YouTubeSubtitleCandidate(
     val languageCode: String,
     val label: String,
     val path: String,
-    val url: String = ""
+    val url: String = "",
+    val mimeType: String = "application/ttml+xml"
 )
 
 data class YouTubePlayback(
