@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,6 +61,7 @@ import coil.compose.AsyncImage
 import com.example.live.LiveChannel
 import com.example.live.LiveTvCategories
 import com.example.live.LiveTvCategory
+import com.example.ui.theme.CoralPrimary
 import com.example.live.LiveTvStream
 
 @Composable
@@ -233,9 +235,9 @@ private fun LiveCategoryCard(
                 shape = AddVideoPillShape
             ) {
                 Icon(
-                    Icons.Rounded.Tv,
+                    Icons.Rounded.Category,
                     contentDescription = null,
-                    tint = colors.primary,
+                    tint = CoralPrimary,
                     modifier = Modifier
                         .padding(8.dp)
                         .size(20.dp)
