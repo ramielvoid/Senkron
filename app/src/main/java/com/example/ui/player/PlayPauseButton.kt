@@ -3,10 +3,8 @@ package com.example.ui.player
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
+import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,7 +32,7 @@ fun PlayPauseButton(
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            painter = painterResource(if (isPlaying) R.drawable.ic_pause_custom else R.drawable.ic_play_custom),
             contentDescription = stringResource(R.string.cd_play_pause),
             tint = color,
             modifier = Modifier.size(iconSize)
