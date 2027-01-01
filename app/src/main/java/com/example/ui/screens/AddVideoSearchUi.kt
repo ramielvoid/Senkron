@@ -257,10 +257,11 @@ internal fun AddVideoVideoCard(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.6f)
+                    .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
+                            0.3f to Color(0xF2000000),
                             1.0f to Color(0xF2000000)
                         )
                     )
