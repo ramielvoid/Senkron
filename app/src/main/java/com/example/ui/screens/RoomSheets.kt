@@ -61,6 +61,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -142,7 +143,6 @@ fun AddVideoSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableStateOf(AddVideoTab.FILM_EKLE) }
     var url by remember { mutableStateOf("") }
 
@@ -169,21 +169,18 @@ fun AddVideoSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = MaterialTheme.shapes.extraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
+    BackHandler(onBack = onDismiss)
+    // Full-screen page (no bottom-sheet slide). Keeps the same content and IME padding.
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
     ) {
-        // Keep the sheet window full-screen under the IME so the dark sheet surface reaches the
-        // bottom of the display; the content column pads itself above the keyboard.
         SheetSoftInputFix()
-        Column(
+        // Close button top-right
+Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.92f)
+                .fillMaxSize()
                 .navigationBarsPadding()
                 .imePadding()
         ) {
@@ -195,7 +192,7 @@ fun AddVideoSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
-                    .padding(bottom = 12.dp)
+                    .padding(top = 48.dp, bottom = 12.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -291,6 +288,19 @@ fun AddVideoSheet(
                         .weight(1f)
                 )
             }
+        }
+        // Close button (top-right)
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Kapat",
+                tint = MaterialTheme.colorScheme.onSurface
+            )
         }
     }
 }
