@@ -1307,17 +1307,6 @@ private fun RoomTopHeader(
             }
 
             IconButton(
-                onClick = onAddVideoClick,
-                modifier = Modifier.testTag("room_add_video_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AddLink,
-                    contentDescription = stringResource(R.string.cd_add_video),
-                    tint = CoralPrimary
-                )
-            }
-
-            IconButton(
                 onClick = onSettingsClick,
                 modifier = Modifier.testTag("room_settings_button")
             ) {
@@ -1618,7 +1607,7 @@ private fun RoomSocialPanel(
                         val label = when (tab) {
                             RoomTab.CHAT -> "Sohbet"
                             RoomTab.QUEUE -> if (queueCount > 0) "Sıra $queueCount" else "Sıra"
-                            RoomTab.MEMBERS -> "Üyeler $membersCount"
+                            RoomTab.MEMBERS -> "Üyeler { $membersCount }"
                         }
                         Box(
                             contentAlignment = Alignment.Center,
@@ -1656,7 +1645,7 @@ private fun RoomSocialPanel(
                     Icon(
                         imageVector = Icons.Rounded.Add,
                         contentDescription = stringResource(R.string.cd_add_video),
-                        tint = Color.White,
+                        tint = CoralPrimary,
                         modifier = Modifier.size(22.dp)
                     )
                 }
