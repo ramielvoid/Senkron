@@ -547,27 +547,14 @@ fun DirectVideoPlayer(
                 }
 
                 // Center play/pause control (±10s handled via double-tap on left/right sides)
-                Surface(
-                    color = if (canControl) CoralPrimary else Color.White.copy(alpha = 0.25f),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(58.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = canControl) {
-                            onTogglePlayPause(localPosMs)
-                        }
-                        .testTag("player_play_pause_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (room.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = stringResource(R.string.cd_play_pause),
-                            tint = Color.White,
-                            modifier = Modifier.size(34.dp)
-                        )
-                    }
-                }
+                PlayPauseButton(
+                    isPlaying = room.playing,
+                    canControl = canControl,
+                    onClick = { onTogglePlayPause(localPosMs) },
+                    modifier = Modifier.align(Alignment.Center).testTag("player_play_pause_button"),
+                    size = 58.dp,
+                    iconSize = 34.dp
+                )
 
                 val effectiveDurMs = if (localDurMs > 0L) localDurMs else room.durationMs
 

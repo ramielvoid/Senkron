@@ -656,30 +656,19 @@ fun WebVideoSyncPlayer(
                 }
 
                 // Centered single Play/Pause button (left/right ±10s handled via double-tap)
-                Surface(
-                    color = CoralPrimary,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(58.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            val nextAction = if (isPlaying) "pause" else "play"
-                            isPlaying = !isPlaying
-                            webViewRef?.evaluateJavascript(buildWebVideoCommandJs(nextAction), null)
-                            controlsVisible = true
-                        }
-                        .testTag("web_play_pause_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "Duraklat" else "Oynat",
-                            tint = Color.White,
-                            modifier = Modifier.size(34.dp)
-                        )
-                    }
-                }
+                PlayPauseButton(
+                    isPlaying = isPlaying,
+                    canControl = true,
+                    onClick = {
+                        val nextAction = if (isPlaying) "pause" else "play"
+                        isPlaying = !isPlaying
+                        webViewRef?.evaluateJavascript(buildWebVideoCommandJs(nextAction), null)
+                        controlsVisible = true
+                    },
+                    modifier = Modifier.align(Alignment.Center).testTag("web_play_pause_button"),
+                    size = 58.dp,
+                    iconSize = 34.dp
+                )
 
                 // Compact bottom seekbar & utilities hugging the bottom edge
                 Column(
