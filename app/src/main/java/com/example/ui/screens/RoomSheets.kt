@@ -172,7 +172,14 @@ fun AddVideoSheet(
         }
     }
 
-    BackHandler(onBack = onDismiss)
+    val handleBack: () -> Unit = {
+        when (selectedTab) {
+            AddVideoTab.FILM_EKLE -> if (filmEkleController.selected != null) filmEkleController.clearSelection() else onDismiss()
+            AddVideoTab.YOUTUBE -> if (youtubeSearchController.selected != null) youtubeSearchController.clearSelection() else onDismiss()
+            else -> onDismiss()
+        }
+    }
+    BackHandler(onBack = handleBack)
     // Full-screen page (no bottom-sheet slide). Keeps the same content and IME padding.
     Box(
         modifier = Modifier
@@ -180,7 +187,7 @@ fun AddVideoSheet(
             .background(MaterialTheme.colorScheme.surfaceContainer)
     ) {
         IconButton(
-            onClick = onDismiss,
+            onClick = handleBack,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(4.dp)
