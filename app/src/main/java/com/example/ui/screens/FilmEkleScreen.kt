@@ -290,15 +290,14 @@ private fun FilmGridCard(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.45f)
+                    .fillMaxHeight(0.6f)
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
-                            0.55f to Color.Transparent,
-                            1.0f to Color(0xD9000000)
+                            1.0f to Color(0xF2000000)
                         )
                     )
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
@@ -306,9 +305,9 @@ private fun FilmGridCard(
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.SemiBold,
                             shadow = Shadow(
-                                color = Color.Black.copy(alpha = 0.6f),
-                                offset = Offset(0f, 2f),
-                                blurRadius = 2f
+                                color = Color.Black.copy(alpha = 0.55f),
+                                offset = Offset(0f, 1f),
+                                blurRadius = 3f
                             )
                         ),
                         color = Color.White,
@@ -320,12 +319,12 @@ private fun FilmGridCard(
                             text = subtitle,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 shadow = Shadow(
-                                    color = Color.Black.copy(alpha = 0.6f),
-                                    offset = Offset(0f, 2f),
-                                    blurRadius = 2f
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    offset = Offset(0f, 1f),
+                                    blurRadius = 3f
                                 )
                             ),
-                            color = Color.White.copy(alpha = 0.9f),
+                            color = Color.White.copy(alpha = 0.85f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
