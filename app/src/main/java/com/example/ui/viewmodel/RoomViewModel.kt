@@ -305,13 +305,8 @@ class RoomViewModel(
             return
         }
         val cleanTitle = title.trim().ifBlank { "YouTube videosu" }.take(160)
-        val media = ParsedMedia(
-            sourceType = VideoSourceType.YOUTUBE,
-            canonicalUrl = "https://www.youtube.com/watch?v=$videoId",
-            title = cleanTitle,
-            youtubeId = videoId
-        )
-        playMedia(media)
+        // Use the same parse path as Link Ekle so a YouTube URL is handled like a pasted link.
+        setMediaAndPlay("https://www.youtube.com/watch?v=$videoId", cleanTitle)
     }
 
     fun playFromQueue(item: QueueItem) {
