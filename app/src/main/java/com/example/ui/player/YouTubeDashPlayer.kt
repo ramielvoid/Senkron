@@ -63,6 +63,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1045,10 +1046,14 @@ private fun YouTubeBottomControlBar(
                     modifier = Modifier.size(22.dp)
                 )
             }
+            }
 
             IconButton(
                 onClick = onToggleFullscreen,
-                modifier = Modifier.testTag("player_fullscreen_button")
+                enabled = !trailerMode,
+                modifier = Modifier
+                    .testTag("player_fullscreen_button")
+                    .alpha(if (trailerMode) 0f else 1f)
             ) {
                 Icon(
                     imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
@@ -1056,7 +1061,6 @@ private fun YouTubeBottomControlBar(
                     tint = Color.White,
                     modifier = Modifier.size(22.dp)
                 )
-            }
             }
         }
     }
