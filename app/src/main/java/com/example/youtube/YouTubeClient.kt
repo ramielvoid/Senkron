@@ -59,6 +59,8 @@ object YouTubeClient {
         com.metrolist.innertubex.extraction.YouTubeStreams(innerTube, tokenProvider = tokenProvider)
     }
 
+    private val prewarmed = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun init(context: Context) {
         if (appContext == null) appContext = context.applicationContext
     }
@@ -226,6 +228,24 @@ object YouTubeClient {
                 true,
                 true
             )
+            val primaryDirectHints = ContentHints(
+                wantVideo = true,
+                sabrFirst = false,
+                playbackClientOverrideId = "ANDROID_VR_1_65_10"
+            ).withStreamCapabilities(
+                true,
+                false,
+                true,
+                true,
+                true
+            )
+            if (prewarmed.compareAndSet(false, true)) {
+                try {
+                    kotlinx.coroutines.runBlocking { streams.prewarm(primaryDirectHints) }
+                } catch (e: Throwable) {
+                    android.util.Log.w("YouTubeResolve", "prewarm failed", e)
+                }
+            }
             val directClientIds = listOf("ANDROID_VR_1_65_10", "IOS")
             val playable = try {
                 var directResult: PlayableStream? = null
@@ -271,6 +291,39 @@ object YouTubeClient {
             } catch (e: Throwable) {
                 streams.resolve(videoId = videoId, hints = sabrHints)
             }
+            val streamType = when (playable) {
+                is PlayableStream.Direct -> "Direct"
+                is PlayableStream.Hls -> "Hls"
+                is PlayableStream.Sabr -> "Sabr"
+                else -> "Unknown"
+            }
+            val profileId = when (playable) {
+                is PlayableStream.Direct -> playable.stream.profileId
+                is PlayableStream.Hls -> playable.stream.profileId
+                is PlayableStream.Sabr -> playable.stream.profileId
+                else -> null
+            }
+            val streamHeight = when (playable) {
+                is PlayableStream.Direct -> playable.stream.videoHeight
+                is PlayableStream.Hls -> playable.stream.videoHeight
+                is PlayableStream.Sabr -> playable.bootstrap.selectedVideoHeight
+                else -> null
+            }
+            val hasVideoUrl = when (playable) {
+                is PlayableStream.Direct -> !playable.videoUrl.isNullOrBlank()
+                is PlayableStream.Hls -> true
+                is PlayableStream.Sabr -> false
+                else -> false
+            }
+            val hasAudioUrl = when (playable) {
+                is PlayableStream.Direct -> !playable.audioUrl.isNullOrBlank()
+                is PlayableStream.Sabr -> true
+                else -> false
+            }
+            android.util.Log.d(
+                "YouTubeResolve",
+                "videoId=$videoId type=$streamType profile=$profileId height=$streamHeight videoUrl=$hasVideoUrl audioUrl=$hasAudioUrl"
+            )
             when (playable) {
                 is PlayableStream.Direct -> {
                     val audioUrl = playable.audioUrl

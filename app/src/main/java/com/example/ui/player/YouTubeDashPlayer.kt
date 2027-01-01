@@ -195,6 +195,7 @@ fun YouTubeDashPlayer(
     }
 
     fun requestSabrSeek(targetMs: Long) {
+        android.util.Log.d("YouTubeDash", "sabr seek targetMs=$targetMs")
         val playback = currentPlayback ?: return
         val session = playback.sabrSession ?: return
         isPreparing = true
@@ -332,6 +333,10 @@ fun YouTubeDashPlayer(
             }
         }
         result.onSuccess { playback ->
+            android.util.Log.d(
+                "YouTubeDash",
+                "loaded video=$safeVideoId sabr=${playback.sabrSession != null} height=${playback.height} directUrl=${!playback.fallbackUrl.isNullOrBlank()} audioUrl=${!playback.audioUrl.isNullOrBlank()}"
+            )
             try {
                 currentPlayback = playback
                 currentHeight = playback.height
