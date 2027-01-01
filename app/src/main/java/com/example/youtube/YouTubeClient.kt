@@ -233,69 +233,14 @@ object YouTubeClient {
                 true,
                 true
             )
-            val primaryDirectHints = ContentHints(
-                wantVideo = true,
-                sabrFirst = false,
-                playbackClientOverrideId = "ANDROID_VR_1_65_10"
-            ).withStreamCapabilities(
-                true,
-                false,
-                true,
-                true,
-                true
-            )
             if (prewarmed.compareAndSet(false, true)) {
                 try {
-                    kotlinx.coroutines.runBlocking { streams.prewarm(primaryDirectHints) }
+                    kotlinx.coroutines.runBlocking { streams.prewarm(sabrHints) }
                 } catch (e: Throwable) {
                     android.util.Log.w("YouTubeResolve", "prewarm failed", e)
                 }
             }
-            val directClientIds = listOf("ANDROID_VR_1_65_10", "IOS")
-            val playable = try {
-                var directResult: PlayableStream? = null
-                var lastDirectError: Throwable? = null
-                for (clientId in directClientIds) {
-                    try {
-                        val directHints = ContentHints(
-                            wantVideo = true,
-                            sabrFirst = false,
-                            playbackClientOverrideId = clientId
-                        ).withStreamCapabilities(
-                            true,
-                            false,
-                            true,
-                            true,
-                            true
-                        )
-                        val candidate = streams.resolve(videoId = videoId, hints = directHints)
-                        if (candidate is PlayableStream.Direct) {
-                            if (candidate.audioUrl.isNullOrBlank()) {
-                                throw IllegalStateException("Doğrudan ses akışı bulunamadı.")
-                            }
-                            directResult = candidate
-                            break
-                        }
-                        if (candidate is PlayableStream.Hls) {
-                            if (candidate.url.isBlank()) {
-                                throw IllegalStateException("Doğrudan HLS akışı bulunamadı.")
-                            }
-                            directResult = candidate
-                            break
-                        }
-                        throw IllegalStateException("Doğrudan akış bulunamadı.")
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        lastDirectError = e
-                    }
-                }
-                directResult ?: throw (lastDirectError ?: IllegalStateException("Doğrudan akış bulunamadı."))
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                streams.resolve(videoId = videoId, hints = sabrHints)
-            }
+            val playable = streams.resolve(videoId = videoId, hints = sabrHints)
             val streamType = when (playable) {
                 is PlayableStream.Direct -> "Direct"
                 is PlayableStream.Hls -> "Hls"
@@ -400,6 +345,9 @@ object YouTubeClient {
                     )
                 }
             }
+        }.recoverCatching { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
+            throw IllegalStateException("YouTube videosu açılamadı. Tekrar dene.", err)
         }
     }
 

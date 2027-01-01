@@ -237,12 +237,7 @@ fun YouTubeDashPlayer(
                     requestReload(true)
                 } else {
                     val code = findHttpStatusException(error)?.responseCode
-                    playbackError = when (code) {
-                        403 -> "YouTube akışı erişim engeli verdi (403). Tekrar dene."
-                        404 -> "Bu video akışı şu an açılamıyor (404). Tekrar dene."
-                        429 -> "YouTube yoğun (429). Biraz bekleyip tekrar dene."
-                        else -> "YouTube akışı açılamadı. Tekrar dene."
-                    }
+                    playbackError = "YouTube videosu açılamadı. Tekrar dene."
                 }
             }
         }
