@@ -151,6 +151,7 @@ import com.example.ui.components.SourceTypeBadge
 import com.example.ui.components.UserAvatar
 import com.example.ui.player.PipController
 import com.example.ui.player.DirectVideoPlayer
+import com.example.ui.player.SenkronPlayer
 import com.example.youtube.YouTubePlaybackDiagnostics
 import com.example.ui.player.WebVideoSyncPlayer
 import com.example.ui.player.YouTubeDashPlayer
@@ -1462,7 +1463,7 @@ private fun RoomVideoViewport(
                 }
             )
         } else {
-            DirectVideoPlayer(
+            SenkronPlayer(
                 room = room,
                 canControl = canControl,
                 isFullscreen = isFullscreen,
