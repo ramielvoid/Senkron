@@ -150,10 +150,9 @@ import com.example.ui.components.LiveSyncPill
 import com.example.ui.components.SourceTypeBadge
 import com.example.ui.components.UserAvatar
 import com.example.ui.player.PipController
-import com.example.ui.player.DirectVideoPlayer
+import com.example.ui.player.SenkronPlayer
 import com.example.youtube.YouTubePlaybackDiagnostics
-import com.example.ui.player.WebVideoSyncPlayer
-import com.example.ui.player.YouTubeDashPlayer
+
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CoralPrimaryContainer
@@ -1426,43 +1425,8 @@ private fun RoomVideoViewport(
                     }
                 }
             }
-        } else if (room.sourceTypeEnum == VideoSourceType.YOUTUBE) {
-            YouTubeDashPlayer(
-                room = room,
-                canControl = canControl,
-                isFullscreen = isFullscreen,
-                subtitlesEnabled = subtitlesEnabled,
-                fullscreenLocked = fullscreenLocked,
-                onToggleSubtitles = onToggleSubtitles,
-                onToggleFullscreen = onToggleFullscreen,
-                onTogglePlayPause = onTogglePlayPause,
-                onSeekTo = onSeekTo,
-                onProgress = onProgress,
-                onControlsVisibilityChanged = onControlsVisibilityChanged,
-                modifier = if (isFullscreen) {
-                    Modifier.fillMaxSize()
-                } else {
-                    Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                }
-            )
-        } else if (WebEmbedHelper.isWebPlayerUrl(room.mediaUrl)) {
-            WebVideoSyncPlayer(
-                room = room,
-                isFullscreen = isFullscreen,
-                fullscreenLocked = fullscreenLocked,
-                onToggleFullscreen = onToggleFullscreen,
-                modifier = if (isFullscreen) {
-                    Modifier.fillMaxSize()
-                } else {
-                    Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                }
-            )
         } else {
-            DirectVideoPlayer(
+            SenkronPlayer(
                 room = room,
                 canControl = canControl,
                 isFullscreen = isFullscreen,

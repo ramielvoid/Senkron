@@ -84,7 +84,7 @@ import com.example.data.MediaUrlParser
 import com.example.data.Room
 import com.example.data.VideoSourceType
 import com.example.nuvio.TmdbSearchItem
-import com.example.ui.player.YouTubeDashPlayer
+import com.example.ui.player.SenkronPlayer
 
 // Shared corner shapes for the Add Video panel: pill for controls/chips, 20dp for cards/posters.
 internal val AddVideoPillShape = RoundedCornerShape(percent = 50)
@@ -429,7 +429,7 @@ private fun FilmDetailView(
                             .background(Color(0xFF0B0E14))
                     }
                 ) {
-                    YouTubeDashPlayer(
+                    SenkronPlayer(
                         room = trailerRoomState.value,
                         canControl = true,
                         isFullscreen = trailerFullscreen.value,
